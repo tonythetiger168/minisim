@@ -1,11 +1,13 @@
-// Which code coverage msim writes: the metrics (-cm) and the part of the
-// design (-cm_hier). One selection, read from three vendors' notations:
-//   - metrics: VCS words joined by + (line+cond+fsm+tgl+branch), Xcelium
-//     letters joined by : (b:e:t:f, or all / A), Questa +cover letters (bcesftx);
-//   - scope file: VCS -cm_hier lines (+tree tb.dut [depth], -tree, +module,
-//     -module, +file, -file) and Xcelium covfile commands (select_coverage /
-//     deselect_coverage -block -expr -toggle -fsm -all  -instance tb.dut[...]
-//     | -module m, set_expr_coverable_operators -all).
+// Which code coverage msim writes: the metrics (-cov_metrics) and the part of
+// the design (-cov_scope). A scope file has one rule per line:
+//     include|exclude tree <instance> [<depth>] [metrics=line,branch,cond,toggle,fsm]
+//     include|exclude instance <instance> [metrics=...]   that instance only
+//     include|exclude module <module> [metrics=...]
+//     include|exclude file <file> [metrics=...]
+//     cond_operators all                                  as -cov_cond allops
+// The vendor build also reads VCS -cm_hier lines (+tree, -module, ...) and
+// Xcelium covfile commands (select_coverage ...), and the other simulators'
+// -cm metric notations (parseMetrics, used by src/compat/msim_flags.inc).
 // Only code coverage is selected: covergroups and assertions are always written.
 #pragma once
 #include <cstdint>
@@ -19,6 +21,7 @@ namespace covsel {
 
 enum : uint32_t { LINE = 1, BRANCH = 2, COND = 4, TGL = 8, FSM = 16, ALL = 31 };
 
+#if MINISIM_VENDOR_COMPAT
 // The metrics of a -cm value; false (and err set) when it names none we know.
 inline bool parseMetrics(std::string_view v, uint32_t& mask, std::string& err) {
     auto lower = [](std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; };
@@ -84,6 +87,7 @@ inline bool parseMetrics(std::string_view v, uint32_t& mask, std::string& err) {
     mask = m;
     return true;
 }
+#endif
 
 struct Rule {
     bool include = true;
@@ -152,6 +156,66 @@ struct Selection {
 
     bool readLine(const std::vector<std::string>& w, const std::string& where, std::string& err) {
         const std::string& c = w[0];
+        if (c == "include" || c == "exclude") {
+            Rule r;
+            r.include = c == "include";
+            const std::string k = w.size() > 1 ? w[1] : "";
+            if (k == "tree" || k == "instance") r.kind = Rule::Tree;
+            else if (k == "module") r.kind = Rule::Module;
+            else if (k == "file") r.kind = Rule::File;
+            else { err = where + c + " tree|instance|module|file <name>"; return false; }
+            if (w.size() < 3) { err = where + c + " " + k + " needs a name"; return false; }
+            r.name = w[2];
+            if (k == "instance") r.depth = 1;
+            for (size_t i = 3; i < w.size(); i++) {
+                const std::string& o = w[i];
+                if (o.starts_with("metrics=")) {
+                    uint32_t m = 0;
+                    std::istringstream ms(o.substr(8));
+                    for (std::string x; std::getline(ms, x, ',');) {
+                        if (x == "line") m |= LINE;
+                        else if (x == "branch") m |= BRANCH;
+                        else if (x == "cond") m |= COND;
+                        else if (x == "toggle") m |= TGL;
+                        else if (x == "fsm") m |= FSM;
+                        else if (x == "all") m |= ALL;
+                        else { err = where + "unknown metric '" + x + "' (line, branch, cond, toggle, fsm, all)"; return false; }
+                    }
+                    r.mask = m ? m : ALL;
+                } else if (k == "tree" && !o.empty() && o.find_first_not_of("0123456789") == std::string::npos) {
+                    r.depth = std::atoi(o.c_str());
+                } else { err = where + "unexpected '" + o + "'"; return false; }
+            }
+            rules.push_back(r);
+            return true;
+        }
+        if (c == "cond_operators") {
+            if (w.size() != 2 || w[1] != "all") { err = where + "cond_operators all"; return false; }
+            allops = true;
+            return true;
+        }
+#if MINISIM_VENDOR_COMPAT
+        if (readVendorLine(w, where, err)) return true;
+        if (!err.empty()) return false;
+#else
+        if (c.size() > 1 && (c[0] == '+' || c[0] == '-')) {
+            err = where + "'" + c + "' is VCS's -cm_hier notation: write include or exclude tree|module|file <name>";
+            return false;
+        }
+        if (c == "select_coverage" || c == "deselect_coverage" || c.starts_with("set_")) {
+            err = where + c + " is Xcelium's covfile notation: write include or exclude instance|tree|module <name> metrics=...";
+            return false;
+        }
+#endif
+        err = where + "unknown line '" + c + "' (include, exclude, cond_operators)";
+        return false;
+    }
+
+#if MINISIM_VENDOR_COMPAT
+    // VCS -cm_hier lines and Xcelium covfile commands (vendor build only).
+    // True when w was one of them; false with err empty when it was not.
+    bool readVendorLine(const std::vector<std::string>& w, const std::string& where, std::string& err) {
+        const std::string& c = w[0];
         if (c == "+tree" || c == "-tree" || c == "+module" || c == "-module" || c == "+file" || c == "-file" ||
             c == "+moduletree" || c == "-moduletree") {
             if (w.size() < 2) { err = where + c + " needs a name"; return false; }
@@ -211,9 +275,9 @@ struct Selection {
             notes.push_back(where + "ignored covfile command " + c);
             return true;
         }
-        err = where + "unknown line '" + c + "' (+tree, -tree, +module, -module, +file, -file, select_coverage, deselect_coverage)";
         return false;
     }
+#endif
 };
 
 }  // namespace covsel

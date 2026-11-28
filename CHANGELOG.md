@@ -8,6 +8,7 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Changed
+- msim `-cov_scope` files and `-xprop=<file>` configurations have their own notation: `include|exclude tree|instance|module|file <name> [metrics=...]` and `mode merge`, `on|off tree|instance|module <names>`. VCS `-cm_hier` lines, Xcelium covfile commands and VCS xprop configurations (`merge = tmerge;`, `{xpropOn}`) are read only in the vendor build (`-DMINISIM_VENDOR_COMPAT=ON`); the default build names the notation to write instead.
 - The shared Tcl interpreter no longer ignores the Synopsys shell words
   `suppress_message`, `unsuppress_message`, `set_message_info`, `redirect`
   and `date` in the default build: they are unknown commands unless built

@@ -57,4 +57,21 @@ execute_process(COMMAND ${MSIM} off.sv -xprop=nonsense RESULT_VARIABLE rc OUTPUT
 if(NOT rc EQUAL 2)
   message(FATAL_ERROR "msim -xprop=nonsense exited ${rc}, expected 2")
 endif()
+# VCS's configuration notation: the same result in the vendor build, a usage
+# error that says what to write in the default build.
+file(MAKE_DIRECTORY ${OUT}/vcs)
+file(WRITE ${OUT}/vcs/config.cfg "merge = tmerge;\ntree {top} {xpropOn};\ntree {top.s} {xpropOff};\n"
+                                 "instance {top.u1} {xpropOff};\nmodule {ffb} {xpropOn};\n")
+file(COPY ${SRC}/tests/xprop/config.sv DESTINATION ${OUT}/vcs)
+execute_process(COMMAND ${MSIM} config.sv -xprop=config.cfg OUTPUT_VARIABLE vgot ERROR_VARIABLE verr
+                RESULT_VARIABLE rc WORKING_DIRECTORY ${OUT}/vcs)
+execute_process(COMMAND ${MSIM} config.sv -xprop=config.cfg OUTPUT_VARIABLE ngot
+                WORKING_DIRECTORY ${SRC}/tests/xprop)
+if(COMPAT)
+  if(NOT rc EQUAL 0 OR NOT vgot STREQUAL ngot)
+    message(FATAL_ERROR "VCS configuration notation (${rc}): ${verr}\n${vgot}")
+  endif()
+elseif(NOT rc EQUAL 2 OR NOT verr MATCHES "VCS's configuration notation: write one statement per line")
+  message(FATAL_ERROR "VCS configuration notation in the default build: ${rc} ${verr}")
+endif()
 message(STATUS "xprop: every test matches in every mode")

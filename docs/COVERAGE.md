@@ -180,6 +180,27 @@ passing (XPASS). `-sim iverilog` runs the same suite on Icarus.
 | Annex J | Foreign code on the command line | ✅ | `-sv_lib`, `-sv_root`, `-sv_liblist`; msim also builds `.c` / `.cpp` files given on the command line (`-CFLAGS`, `-LDFLAGS`) and writes C prototypes with `-dpiheader`. Tested by the `msim_dpi` ctest |
 | Annex D | Optional system tasks and functions | ✅ | All of D.2-D.14. `$countdrivers` (scalar nets: result, forced, 0/1/x counts; a force is not a driver and a three-state gate is one, `D.2-countdrivers-force-tristate`), `$getpattern`, `$sreadmemb` / `$sreadmemh`, `$scale` (one time unit of the named module in this module's units, rounded), `$scope` / `$showscopes [(n)]` / `$showvars [(vars)]` / `$list [(scope)]` on an interactive scope that starts at the first top-level module, `$log` / `$nolog` (a copy of the standard output; `$log` with no file and none open writes `msim.log`). `$reset [(stop, value, diag)]` and `$restart` run msim again with the same arguments: `$reset_count` / `$reset_value` carry over, and `$restart` runs muted up to the `$save` / `$incsave` its checkpoint file names, which gives the saved state because a run is deterministic. msim has no interactive mode, so `$key` / `$nokey` write no key file, `$input` warns, and `$reset` always carries on processing. A design that uses these runs on the interpreter under `-compile`. `D-optional-tasks`, `D.8-reset-save` |
 
+## Code coverage selection (`-cov_metrics`, `-cov_scope`)
+
+`msim -cov <db.json>` writes line, branch, condition, toggle and FSM
+coverage of the whole design. `-cov_metrics=line,branch,cond,toggle,fsm`
+(or `all`, `none`) picks the metrics, and `-cov_scope <file>` the part of
+the design. Covergroups and assertions are always written. The scope file
+has one rule per line; `#` or `//` starts a comment:
+
+```
+include tree tb.dut 2               # tb.dut and one level below it (no depth: all below)
+exclude instance tb.dut.u_rom       # that instance only
+exclude module sync_fifo metrics=toggle
+include file rtl/alu.sv metrics=line,branch
+cond_operators all                  # as -cov_cond allops
+```
+
+For each metric of each instance the last matching rule decides; with no
+match the code is written unless some `include` rule exists for that
+metric. The vendor build also reads VCS `-cm_hier` lines and Xcelium
+covfile commands (docs/compat/COMPAT.md).
+
 ## Next up
 
 In order of how often typical testbenches hit them:

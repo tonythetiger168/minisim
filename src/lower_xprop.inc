@@ -39,14 +39,16 @@ struct XpRegionRec { std::string where, what, why; bool ok = false; };
 static int& xpropMode() { static int m = 0; return m; }   // 0 off, 1 tmerge, 2 xmerge
 static std::vector<XpRegionRec>& xpReport() { static std::vector<XpRegionRec> v; return v; }
 
-// ---- the configuration file (msim -xprop=<file>, as VCS's) ----
-//     merge = tmerge | xmerge | vmerge;
-//     tree     {top.dut ...}  {xpropOn | xpropOff};   an instance and all below it
-//     instance {top.dut.u1}   {xpropOn | xpropOff};   that instance only
-//     module   {fifo ...}     {xpropOn | xpropOff};   every instance of a module
+// ---- the configuration file (msim -xprop=<file>) ----
+// One statement per line; # and // start a comment:
+//     mode merge                 merge | pessimistic | off
+//     on  tree     top.dut ...   an instance and all below it
+//     off instance top.dut.u1    that instance only
+//     on  module   fifo ...      every instance of a module
 // Names may use * and ?. An instance rule wins over a module rule, which
 // wins over tree rules; among trees the deepest match wins, and among equal
-// ones the last. Instances that no rule names are on.
+// ones the last. Instances that no rule names are on. The vendor build also
+// reads VCS's notation (merge = tmerge; tree {top} {xpropOn};).
 struct XpRule { int kind = 0; std::string pat; bool on = true; size_t order = 0; };   // kind 0 tree, 1 instance, 2 module
 static std::vector<XpRule>& xpRules() { static std::vector<XpRule> v; return v; }
 static bool xpGlob(const char* p, const char* s) {
@@ -61,20 +63,10 @@ static bool xpGlob(const char* p, const char* s) {
     }
     return !*s;
 }
-// Reads a configuration file into xpRules() and xpropMode(); "" when it is
-// fine, else what is wrong with it.
-static std::string xpReadConfig(const std::string& path) {
-    std::ifstream f(path);
-    if (!f) return "cannot read " + path;
-    std::string text, line;
-    while (std::getline(f, line)) {
-        size_t c = line.find("//");
-        if (c != std::string::npos) line.resize(c);
-        if (size_t h = line.find('#'); h != std::string::npos) line.resize(h);
-        text += line + "\n";
-    }
-    xpRules().clear();
-    if (!xpropMode()) xpropMode() = 1;
+#if MINISIM_VENDOR_COMPAT
+// VCS's notation, vendor build only: merge = tmerge | xmerge | vmerge;
+// tree|instance|module {names} {xpropOn|xpropOff};
+static std::string xpReadVcsConfig(const std::string& text) {
     size_t at = 0, n = 0;
     auto trim = [](std::string s) {
         size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
@@ -108,6 +100,53 @@ static std::string xpReadConfig(const std::string& path) {
             if (nm.back() == ',') nm.pop_back();
             if (!nm.empty()) xpRules().push_back({kind, nm, on, xpRules().size()});
         }
+    }
+    return "";
+}
+#endif
+// Reads a configuration file into xpRules() and xpropMode(); "" when it is
+// fine, else what is wrong with it.
+static std::string xpReadConfig(const std::string& path) {
+    std::ifstream f(path);
+    if (!f) return "cannot read " + path;
+    std::string text, line;
+    while (std::getline(f, line)) {
+        size_t c = line.find("//");
+        if (c != std::string::npos) line.resize(c);
+        if (size_t h = line.find('#'); h != std::string::npos) line.resize(h);
+        text += line + "\n";
+    }
+    xpRules().clear();
+    if (!xpropMode()) xpropMode() = 1;
+    if (text.find('{') != std::string::npos || text.find(';') != std::string::npos) {
+#if MINISIM_VENDOR_COMPAT
+        return xpReadVcsConfig(text);
+#else
+        return path + ": braces and ';' are VCS's configuration notation: write one statement per line "
+                      "(mode merge, on tree top, off instance top.u1; docs/XPROP.md)";
+#endif
+    }
+    std::istringstream lines(text);
+    size_t no = 0;
+    for (std::string line; std::getline(lines, line);) {
+        no++;
+        std::istringstream ls(line);
+        std::vector<std::string> w;
+        for (std::string t; ls >> t;) w.push_back(t);
+        if (w.empty()) continue;
+        std::string where = path + ":" + std::to_string(no) + ": ";
+        if (w[0] == "mode") {
+            if (w.size() != 2) return where + "mode merge, pessimistic or off";
+            if (w[1] == "merge") xpropMode() = 1;
+            else if (w[1] == "pessimistic") xpropMode() = 2;
+            else if (w[1] == "off") xpropMode() = 0;
+            else return where + w[1] + " is not merge, pessimistic or off";
+            continue;
+        }
+        if (w[0] != "on" && w[0] != "off") return where + "expected mode, on or off, not " + w[0];
+        int kind = w.size() < 3 ? -1 : w[1] == "tree" ? 0 : w[1] == "instance" ? 1 : w[1] == "module" ? 2 : -1;
+        if (kind < 0) return where + w[0] + " tree|instance|module <names>";
+        for (size_t i = 2; i < w.size(); i++) xpRules().push_back({kind, w[i], w[0] == "on", xpRules().size()});
     }
     return "";
 }
