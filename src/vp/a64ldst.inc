@@ -322,8 +322,7 @@ inline void Machine::atomic(Cpu& c, uint32_t i, uint64_t pc) {
     };
     if (mt && h) {  // a compare-and-swap loop on host memory
         uint8_t* p = h + (pa & 0xfff);
-        uint64_t old = 0;
-        memcpy(&old, p, n);
+        uint64_t old = ramLoad(p, n);
         while (!hostCas(p, n, old, op(old) & m)) {}
         setX(c, rt, old, size == 3);
         return;

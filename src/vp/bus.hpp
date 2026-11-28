@@ -20,6 +20,27 @@
 
 namespace vp {
 
+// A load or store of 1, 2, 4 or 8 bytes of guest RAM as one host access
+// (single-copy atomic, as both architectures want of an aligned access):
+// memcpy with a size known only at run time may copy in two overlapping
+// parts, and with -mt another processor's store can land between them.
+inline uint64_t ramLoad(const uint8_t* p, unsigned n) {
+    switch (n) {
+        case 1: return *p;
+        case 2: { uint16_t v; memcpy(&v, p, 2); return v; }
+        case 4: { uint32_t v; memcpy(&v, p, 4); return v; }
+        default: { uint64_t v; memcpy(&v, p, 8); return v; }
+    }
+}
+inline void ramStore(uint8_t* p, uint64_t v, unsigned n) {
+    switch (n) {
+        case 1: *p = (uint8_t)v; break;
+        case 2: { const uint16_t x = (uint16_t)v; memcpy(p, &x, 2); break; }
+        case 4: { const uint32_t x = (uint32_t)v; memcpy(p, &x, 4); break; }
+        default: memcpy(p, &v, 8); break;
+    }
+}
+
 enum class Acc : uint8_t { Ok, Fault, Pending, PageFault };
 
 // Who is asking: the hart and its own cycle count, so a device that reports
