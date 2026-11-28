@@ -41,6 +41,13 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- `mvplat`: 3D `virtio-gpu` (`"renderer": "gfxstream"`): VIRGL, RESOURCE_BLOB and
+  CONTEXT_INIT passed to the user's gfxstream library (loaded at run time),
+  host-visible memory as shared memory region 1 in a 64-bit PCI BAR (the
+  `pcie` host's new `mmio64` window), fenced replies. Android's Vulkan and
+  GLES run on the host (`GPU=gfxstream` in tests/vplat/android/run.sh); the
+  AArch64 boot completes in 23 instead of 37 minutes on a 4-core host with
+  lavapipe (docs/ANDROID.md).
 - mvplat: AArch64 code is translated to x86-64 host code (`src/vp/a64jit.inc`):
   hot blocks of decoded instructions, with the integer, branch and
   general-register load and store forms as host instructions and the rest
