@@ -8,7 +8,12 @@ void trap(int kind, struct frame* f) { (void)f; puts_("trap "); putd(kind); puts
 extern char _secondary[];
 #define N 20000
 // in .data: processor 0 clears .bss after the others may have started counting
-static volatile uint64_t ll_count = 1, lse_count = 1, cas_count = 1, locked_count = 1, lock = 0, done_mask = 1;
+static volatile uint64_t ll_count = 1, lse_count = 1, cas_count = 1, done_mask = 1;
+// On a page of its own, away from the code (whose page faults on every
+// store while it is watched): stores to it run back to back, so a store
+// done in two parts by the simulator loses increments here first.
+static volatile uint64_t locked_count __attribute__((aligned(4096))) = 1;
+static volatile uint64_t lock = 0;
 static volatile uint64_t pair[2] __attribute__((aligned(16))) = {1, 1};
 
 static void ll_add(volatile uint64_t* p, uint64_t v) {

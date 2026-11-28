@@ -403,8 +403,7 @@ public:
     bool phys(uint64_t pa, unsigned n, uint64_t& v) {
         Device* d = bus.find(pa);
         if (!d || !d->memory() || pa + n > d->base + d->size) return false;
-        v = 0;
-        memcpy(&v, d->memory() + (pa - d->base), n);
+        v = ramLoad(d->memory() + (pa - d->base), n);
         return true;
     }
     uint8_t* hostPage(uint64_t pa) {
@@ -516,14 +515,13 @@ public:
         }
         const uint64_t key = (va >> 12) << 1 | (c.el == 0 || asEl0);
         Cpu::Fast& f = c.fastR[(va >> 12) & (Cpu::FAST_N - 1)];
-        if (f.key == key) { v = 0; memcpy(&v, f.host + (va & 0xfff), n); return true; }
+        if (f.key == key) { v = ramLoad(f.host + (va & 0xfff), n); return true; }
         uint64_t pa;
         uint8_t* h;
         if (!xlate(c, va, 0, asEl0, pa, h)) return false;
         if (h) {
             f = {key, h, pa & ~0xfffull};
-            v = 0;
-            memcpy(&v, h + (pa & 0xfff), n);
+            v = ramLoad(h + (pa & 0xfff), n);
             return true;
         }
         v = 0;
@@ -543,7 +541,7 @@ public:
         Cpu::Fast& f = c.fastW[(va >> 12) & (Cpu::FAST_N - 1)];
         if (f.key == key) {
             if (monitors_) clearMonitors(c, f.pa | (va & 0xfff), n);
-            memcpy(f.host + (va & 0xfff), &v, n);
+            ramStore(f.host + (va & 0xfff), v, n);
             return true;
         }
         uint64_t pa;
@@ -552,7 +550,7 @@ public:
         if (monitors_) clearMonitors(c, pa, n);
         if (h) {
             f = {key, h, pa & ~0xfffull};
-            memcpy(h + (pa & 0xfff), &v, n);
+            ramStore(h + (pa & 0xfff), v, n);
             return true;
         }
         return devAccess(c, va, pa, n, v, true);

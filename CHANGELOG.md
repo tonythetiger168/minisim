@@ -515,6 +515,11 @@ Spec references are IEEE 1800-2023 clauses.
 - mlint: the formal-assisted checks are about 6x faster (Ibex: 0.43 s to 0.07 s, the whole run 0.55 s to 0.2 s) with the same findings: a case's items are checked in one pass, independent path conditions are not multiplied in, and case-item matches are remembered per block. `-set formal.fast=0` gives the plain search, which the tests compare against.
 
 ### Fixed
+- mvplat `-mt`: loads and stores of plain memory are one host access each.
+  A store whose size was known only at run time could be copied in two
+  overlapping parts, and another processor's store landing between them
+  was lost (an AArch64 spin lock let two processors in about one run in
+  80 under load; RISC-V's interpreter paths had the same copy).
 - `mvplat -mt`: Linux on several harts lost its timer ticks on all but one
   hart for about 17 minutes of simulated time (soft and hard lockup
   reports; long Android boots hung or panicked). Within a round the harts'

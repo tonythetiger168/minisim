@@ -992,13 +992,12 @@ public:
         const uint8_t* p = h.cPtr + (a - h.cBase);
         uint64_t t = 0;
         if (!h.par || h.ov.empty()) {
-            memcpy(&t, p, n);
-            v = t;
+            v = ramLoad(p, n);
             return Acc::Ok;
         }
         if (((a & 4095) + n) <= 4096) {
             Overlay::Page* pg = h.ov.find(a >> 12);
-            if (!pg) { memcpy(&t, p, n); v = t; return Acc::Ok; }
+            if (!pg) { v = ramLoad(p, n); return Acc::Ok; }
             unsigned o = a & 4095;
             for (unsigned i = 0; i < n; i++)
                 t |= (uint64_t)(pg->has(o + i) ? pg->d[o + i] : p[i]) << (8 * i);
@@ -1019,12 +1018,12 @@ public:
             if (h.par) return Acc::Pending;
             std::unique_lock<std::mutex> lk(devMu_, std::defer_lock);
             if (mt) lk.lock();
-            memcpy(h.cPtr + (a - h.cBase), &v, n);
+            ramStore(h.cPtr + (a - h.cBase), v, n);
             htif(h);
             return Acc::Ok;
         }
         if (!h.par) {
-            memcpy(h.cPtr + (a - h.cBase), &v, n);
+            ramStore(h.cPtr + (a - h.cBase), v, n);
             return Acc::Ok;
         }
         if (((a & 4095) + n) <= 4096) {
@@ -1048,9 +1047,7 @@ public:
     __attribute__((always_inline)) inline Acc load(Hart& h, uint64_t a, unsigned n, uint64_t& v) {
         if (__builtin_expect(watches.empty() && !(h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) &&
                              a >= h.cBase && a + n <= h.cEnd && (!h.par || h.ov.empty()), 1)) {
-            uint64_t t = 0;
-            memcpy(&t, h.cPtr + (a - h.cBase), n);
-            v = t;
+            v = ramLoad(h.cPtr + (a - h.cBase), n);
             return Acc::Ok;
         }
         return loadSlow(h, a, n, v);
@@ -1059,7 +1056,7 @@ public:
         if (__builtin_expect(watches.empty() && !(h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) &&
                              a >= h.cBase && a + n <= h.cEnd && h.cRw && !h.par &&
                              !(tohost && a + n > tohost && a < tohost + 8), 1)) {
-            memcpy(h.cPtr + (a - h.cBase), &v, n);
+            ramStore(h.cPtr + (a - h.cBase), v, n);
             return Acc::Ok;
         }
         return storeSlow(h, a, n, v);
@@ -1098,9 +1095,7 @@ public:
             Acc r = Acc::Ok;
             if (dataPage(h, a, false, p, r)) {
                 if (!p) return r;
-                uint64_t t = 0;
-                memcpy(&t, p, n);
-                v = t;
+                v = ramLoad(p, n);
                 return Acc::Ok;
             }
         }
@@ -1124,7 +1119,7 @@ public:
             Acc r = Acc::Ok;
             if (dataPage(h, a, true, p, r)) {
                 if (!p) return r;
-                memcpy(p, &v, n);
+                ramStore(p, v, n);
                 return Acc::Ok;
             }
         }
