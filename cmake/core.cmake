@@ -131,6 +131,7 @@ set(MINISIM_CORE_VP_HEADERS
     ext.hpp
     fdt.hpp
     fpu.hpp
+    gfxstream.hpp
     jit.hpp
     json.hpp
     machine.hpp
