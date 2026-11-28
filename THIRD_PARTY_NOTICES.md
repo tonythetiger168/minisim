@@ -60,6 +60,16 @@ THE SOFTWARE.
   number of Verible's lint rules and name them in `mlint -explain`. They
   are written for slang's syntax tree; no Verible source is included.
 
+## Libraries loaded at run time, not shipped
+
+- gfxstream (https://github.com/google/gfxstream, Apache-2.0): `mvplat`'s
+  3D `virtio-gpu` (`src/vp/gfxstream.hpp`) opens the user's own
+  `libgfxstream_backend.so` with `dlopen` when a platform asks for it. No
+  gfxstream code or header is in the tree; the few declarations of its
+  `stream_renderer` C interface are written from its published layout.
+  Mesa's lavapipe (MIT), which gfxstream may draw with, is found by the
+  Vulkan loader and is not used by minisim directly.
+
 ## VS Code language client and its dependencies (editors/vscode)
 
 - Packages (npm, pinned in `editors/vscode/package-lock.json`):

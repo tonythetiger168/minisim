@@ -14,6 +14,12 @@
 //   0x2000  device-specific configuration (4.1.4.6)
 //   0x3000  notifications (4.1.4.4): queue n at 0x3000 + 4n
 //
+// A device with a shared memory region (virtio-gpu 3D's host-visible
+// memory, 4.1.4.7) also has a 64-bit prefetchable BAR2 the size of the
+// region, which the operating system assigns in the host's 64-bit window
+// ("mmio64"). That window is plain host memory reserved for the run, so
+// what the device maps into the region the CPUs reach as they reach RAM.
+//
 // Interrupts are INTx, level, as on a board without MSI: INTA of device d
 // is PLIC source irq + d % 4 (the usual swizzle, given to the kernel as an
 // interrupt-map), shared by the devices on that line.
@@ -22,6 +28,8 @@
 // the PCI registers onto theirs, so a disk, a console or a random number
 // source behaves the same on either transport.
 #pragma once
+
+#include <sys/mman.h>
 
 #include <array>
 #include <cstdint>
@@ -38,6 +46,8 @@ class PcieHost : public Device {
 public:
     // The memory window BARs are assigned in (the "ranges" of the host).
     uint64_t mmioBase = 0x40000000, mmioSize = 0x40000000;
+    // The 64-bit prefetchable window (0 size: none), for shared memory BARs.
+    uint64_t mmio64Base = 0, mmio64Size = 0;
     unsigned buses = 1;  // ECAM size: 1 MiB a bus
     unsigned irq = 0;    // INTA of device 0; four lines from here
 
@@ -66,6 +76,34 @@ public:
         return w;
     }
 
+    // The device tree's "ranges": the 32-bit window (64-bit space when it
+    // reaches past 4 GiB) and the 64-bit prefetchable one, if any.
+    std::vector<uint32_t> ranges() const {
+        std::vector<uint32_t> r;
+        auto add = [&](uint32_t sp, uint64_t b, uint64_t n) {
+            for (uint32_t c : {sp, (uint32_t)(b >> 32), (uint32_t)b, (uint32_t)(b >> 32), (uint32_t)b, (uint32_t)(n >> 32), (uint32_t)n})
+                r.push_back(c);
+        };
+        add(mmioBase + mmioSize > (1ull << 32) ? 0x03000000u : 0x02000000u, mmioBase, mmioSize);
+        if (mmio64Size) add(0x43000000u, mmio64Base, mmio64Size);
+        return r;
+    }
+
+    // The 64-bit window, when there is one: reserved host memory.
+    std::unique_ptr<Device> window64() {
+        if (!mmio64Size) return nullptr;
+        auto w = std::make_unique<Window64>();
+        w->name = name + ".mmio64";
+        w->type = "pcie-mmio64";
+        w->base = mmio64Base;
+        w->size = mmio64Size;
+        void* m = mmap(nullptr, mmio64Size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (m == MAP_FAILED) throw std::runtime_error("cannot reserve the PCIe 64-bit window of " + name);
+        w->mem = static_cast<uint8_t*>(m);
+        mem64_ = w->mem;
+        return w;
+    }
+
     Acc read(uint64_t off, unsigned n, uint64_t& v, const Who& w) override {
         if (!w.serial) return Acc::Pending;
         Fn* f = fnAt(off);
@@ -89,6 +127,14 @@ public:
             f->proxy.real = p;
             f->dev->p = &f->proxy;
             f->dev->irq = 1;  // any source: the proxy turns it into INTx
+            if (f->shm) {
+                Fn* fp = f.get();
+                f->dev->shmHost = [this, fp]() -> uint8_t* {
+                    uint64_t a = fp->bar2Addr();
+                    if (!fp->memOn() || !mem64_ || a < mmio64Base || a + fp->shm > mmio64Base + mmio64Size) return nullptr;
+                    return mem64_ + (a - mmio64Base);
+                };
+            }
             f->dev->start();
         }
     }
@@ -114,6 +160,10 @@ public:
         for (auto& f : fns_) f->drive();
     }
     void finish() override { for (auto& f : fns_) f->dev->finish(); }
+    bool checkpointable() const override {
+        for (auto& f : fns_) if (!f->dev->checkpointable()) return false;
+        return true;
+    }
     bool live() const override {
         for (auto& f : fns_) if (f->dev->live()) return true;
         return false;
@@ -157,6 +207,7 @@ private:
         bool level = false;
         uint32_t qsel = 0;
         std::array<uint16_t, MAXQ> qsize{};
+        uint64_t shm = 0;  // the shared memory region's size (BAR2), 0: none
 
         void put16(unsigned o, uint16_t v) { cfg[o] = (uint8_t)v; cfg[o + 1] = (uint8_t)(v >> 8); }
         void put32(unsigned o, uint32_t v) { for (int i = 0; i < 4; i++) cfg[o + i] = (uint8_t)(v >> (8 * i)); }
@@ -192,6 +243,19 @@ private:
             cap(0x60, 0x70, 4, 0x2000, 0x1000, 16);  // device
             cap(0x70, 0x00, 2, 0x3000, 4 * MAXQ, 20);  // notify
             put32(0x80, 4);                // notify_off_multiplier
+            uint64_t len = dev->shmLen(1);
+            if (len && host->mmio64Size) {
+                // region 1 in BAR2, a power of two: virtio_pci_cap64 (4.1.4.7)
+                shm = 4096;
+                while (shm < len) shm <<= 1;
+                cfg[0x71] = 0x88;
+                cfg[0x88] = 0x09; cfg[0x89] = 0x00; cfg[0x8a] = 24; cfg[0x8b] = 8;  // SHARED_MEMORY_CFG
+                cfg[0x8c] = 2;  // BAR2
+                cfg[0x8d] = 1;  // shmid 1
+                put32(0x90, 0); put32(0x94, (uint32_t)len);
+                put32(0x98, 0); put32(0x9c, (uint32_t)(len >> 32));
+                put32(0x18, 0xc);  // memory, 64-bit, prefetchable
+            }
             resetQueues();
         }
         void resetQueues() {
@@ -222,12 +286,19 @@ private:
             else if (r == 0x10) cfg[r] = 0x04;           // memory, 64-bit, not prefetchable
             else if (r == 0x11) cfg[r] = v & (uint8_t)~((BAR_SIZE - 1) >> 8);
             else if (r >= 0x12 && r < 0x18) cfg[r] = v;
+            else if (r >= 0x18 && r < 0x20 && shm) {
+                // BAR2: bits below its size read 0
+                cfg[r] = v;
+                uint64_t b = ((uint64_t)get32(0x1c) << 32 | get32(0x18)) & ~(shm - 1);
+                put32(0x18, (uint32_t)b | 0xc); put32(0x1c, (uint32_t)(b >> 32));
+            }
             else if (r == 0x3c) cfg[r] = v;              // interrupt line
         }
         void cfgWritten(unsigned r, unsigned n) {
             if (r <= 0x05 && r + n > 0x04) drive();
         }
         uint64_t barAddr() const { return ((uint64_t)get32(0x14) << 32) | (get32(0x10) & ~0xfu); }
+        uint64_t bar2Addr() const { return ((uint64_t)get32(0x1c) << 32) | (get32(0x18) & ~0xfu); }
         bool memOn() const { return cfg[0x04] & 0x02; }
 
         // The INTx line, unless the command register disables it.
@@ -330,6 +401,24 @@ private:
         }
     };
 
+    // The 64-bit window: plain memory (its pages are what the devices map
+    // there; the rest reads 0).
+    struct Window64 : Device {
+        uint8_t* mem = nullptr;
+        ~Window64() override { if (mem) munmap(mem, size); }
+        uint8_t* memory() override { return mem; }
+        bool ordered() const override { return false; }
+        Acc read(uint64_t off, unsigned n, uint64_t& v, const Who&) override {
+            v = 0;
+            memcpy(&v, mem + off, n);
+            return Acc::Ok;
+        }
+        Acc write(uint64_t off, unsigned n, uint64_t v, const Who&) override {
+            memcpy(mem + off, &v, n);
+            return Acc::Ok;
+        }
+    };
+
     Fn* fnAt(uint64_t off) {
         unsigned bus = (unsigned)(off >> 20), dev = (unsigned)(off >> 15) & 31, fn = (unsigned)(off >> 12) & 7;
         if (bus != 0 || fn != 0) return nullptr;
@@ -352,6 +441,7 @@ private:
     }
 
     std::vector<std::unique_ptr<Fn>> fns_;
+    uint8_t* mem64_ = nullptr;
 };
 
 }  // namespace vp

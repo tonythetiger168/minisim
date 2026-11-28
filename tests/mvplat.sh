@@ -195,6 +195,41 @@ nf=$(ls fr | grep -c '^s-[0-9]\{9\}\.ppm$')
 [ "$nf" -ge 1 ] && cmp -s "fr/$(ls fr | tail -1)" gpu.ppm && ok "virtio-gpu frames: $nf frame(s), the last one the final picture" \
   || { bad "virtio-gpu frames"; ls fr; }
 
+# virtio-gpu 3D over PCI, with a stand-in for the gfxstream renderer
+# (fakegfx.c, built here): capability sets, a context, command buffers, a
+# fenced reply that waits for the renderer's fence, a blob mapped into the
+# host-visible region (BAR2) that guest and renderer share, and a 3D
+# resource on the scanout, read back for the screen file.
+CC_=${CC:-cc}
+if command -v "$CC_" > /dev/null 2>&1 && "$CC_" -O2 -shared -fPIC "$T/fakegfx.c" -o libfakegfx.so -lpthread 2> fakegfx.err; then
+  sed "s|\"LIB\"|\"$PWD/libfakegfx.so\"|; s|\"height\": 32,|\"height\": 32, \"screen\": \"gpu3d.ppm\",|" "$T/gpu3d.json" > gpu3d.json
+  "$MVPLAT" -platform gpu3d.json "$E/gpu3d64.elf" -q > gpu3d.out 2>&1; rc=$?
+  expect "virtio-gpu 3D: capsets, contexts, fences, host-visible blobs, 3D scanout" 0 gpu3d.out "gpu3d: all checks passed"
+  if command -v python3 > /dev/null 2>&1; then
+    python3 - <<'P' && ok "virtio-gpu 3D: the screen is the renderer's picture" || bad "virtio-gpu 3D screen file"
+b = open('gpu3d.ppm', 'rb').read()
+h = b'P6\n64 32\n255\n'
+assert b[:len(h)] == h, b[:20]
+p = b[len(h):]
+for y in range(32):
+    for x in range(64):
+        got = tuple(p[3 * (y * 64 + x):3 * (y * 64 + x) + 3])
+        assert got == (0x40, 4 * y, 2 * x), (x, y, got)
+P
+  fi
+  "$MVPLAT" -platform gpu3d.json -dump-dtb gpu3d.dtb "$E/gpu3d64.elf" -q > /dev/null 2>&1
+  python3 -c "import sys; sys.exit(b'\x43\x00\x00\x00\x00\x00\x00\x02' not in open('gpu3d.dtb','rb').read())" &&
+    ok "the device tree has the 64-bit prefetchable window" || bad "the 64-bit window in the device tree"
+  sed 's/"renderer_lib": "[^"]*"/"renderer_lib": "nonexistent-gfx.so"/' gpu3d.json > gpu3dno.json
+  "$MVPLAT" -platform gpu3dno.json "$E/gpu3d64.elf" -q > gpu3dno.out 2>&1; rc=$?
+  expect "virtio-gpu 3D: a missing renderer is an error that says what to do" 2 gpu3dno.out "github.com/google/gfxstream"
+  sed 's/"mmio64": "[^"]*", "mmio64_size": "[^"]*",//' gpu3d.json > gpu3dnw.json
+  "$MVPLAT" -platform gpu3dnw.json "$E/gpu3d64.elf" -q > gpu3dnw.out 2>&1; rc=$?
+  expect "virtio-gpu 3D: refused without a 64-bit window" 2 gpu3dnw.out "mmio64"
+else
+  ok "virtio-gpu 3D: skipped (no C compiler for the stand-in renderer)"
+fi
+
 # The Android recipe's image tools (tests/vplat/android), on small made-up
 # images: the initrd is vendor ramdisk + ramdisk + a bootconfig trailer, and
 # the disk is a GPT with the images at their partitions.

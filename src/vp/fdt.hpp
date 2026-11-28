@@ -224,7 +224,7 @@ inline std::vector<uint8_t> makeDeviceTree(const Bus& bus, unsigned harts, bool 
             f.end();
         } else if (d->type == "pcie") {
             // As QEMU's virt board gives it: a generic ECAM host, one 32-bit
-            // memory window, INTx through an interrupt-map (swizzled by slot).
+            // memory window (and a 64-bit prefetchable one), INTx through an interrupt-map (swizzled by slot).
             auto* h = static_cast<const PcieHost*>(d.get());
             f.begin(hexName("pci", d->base));
             f.propStr("compatible", {"pci-host-ecam-generic"});
@@ -236,10 +236,7 @@ inline std::vector<uint8_t> makeDeviceTree(const Bus& bus, unsigned harts, bool 
             f.propU32("linux,pci-domain", {0});
             f.propEmpty("dma-coherent");
             f.reg(d->base, d->size);
-            const uint32_t sp = h->mmioBase + h->mmioSize > (1ull << 32) ? 0x03000000u : 0x02000000u;
-            f.propU32("ranges", {sp, (uint32_t)(h->mmioBase >> 32), (uint32_t)h->mmioBase,
-                                 (uint32_t)(h->mmioBase >> 32), (uint32_t)h->mmioBase,
-                                 (uint32_t)(h->mmioSize >> 32), (uint32_t)h->mmioSize});
+            f.propU32("ranges", h->ranges());
             if (h->irq) {
                 std::vector<uint32_t> im;
                 for (uint32_t slot = 0; slot < 4; slot++)

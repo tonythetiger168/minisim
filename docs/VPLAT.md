@@ -252,8 +252,8 @@ it). It is the address map most RISC-V bare-metal software already targets.
 | `virtio-console` | virtio over MMIO, version 2, one port | a console (Linux's `hvc0`): output to stdout, `input` typed once the guest has printed and been quiet for 100 ms of simulated time. `output`: a file for the output instead, or `none`. `socket`: a Unix stream socket a host program already listens on (relative to the platform file); the output is sent to it and what it sends is the guest's input, read between quanta, so such a run is not repeatable. Android's emulated HALs reach their host this way (`tests/vplat/android/cfhost.py`) |
 | `virtio-rng` | virtio over MMIO, version 2, one queue (5.4) | random bytes (Linux's `hw_random`, Android's entropy): the same every run for a `seed` |
 | `goldfish-rtc` | `TIME_LOW` / `TIME_HIGH` at 0x00 / 0x04, alarm at 0x08 / 0x0c, `IRQ_ENABLED` 0x10, `CLEAR_ALARM` 0x14, `ALARM_STATUS` 0x18, `CLEAR_INTERRUPT` 0x1c | the real-time clock of Android's emulator boards (Linux's `rtc-goldfish`, device tree `google,goldfish-rtc`): nanoseconds since 1970, `epoch` (seconds, default 2026-01-01) plus simulated time; `irq` for the alarm |
-| `virtio-gpu` | virtio over MMIO, version 2, a control and a cursor queue (5.7, 2D only: no 3D capability sets, no blobs, no EDID) | a display of `width` x `height` (default 720 x 1280), one scanout: GET_DISPLAY_INFO, RESOURCE_CREATE_2D / UNREF, ATTACH / DETACH_BACKING, TRANSFER_TO_HOST_2D, SET_SCANOUT, RESOURCE_FLUSH, fences; cursor commands are taken and not drawn. `screen`: a PPM file the scanout is written to when the run ends. `frames`: a file prefix the scanout is also written to every `frame_ms` (default 1000) of simulated time while it changes, as `PREFIX-<simulated ms>.ppm` (for watching a boot). Linux's `virtio_gpu` (DRM, dumb buffers), so Android's minigbm allocator and composer |
-| `pcie` | PCI Express host, ECAM (PCIe 6.0, 7.2.2), `buses` × 1 MiB at `base`; a memory window `mmio` / `mmio_size` (default 0x40000000, 1 GiB) | `devices`: virtio-blk, virtio-net, virtio-console, virtio-rng or virtio-gpu entries (no `base`), on bus 0 at 01.0 up, each with a 64-bit 16 KiB BAR0 holding the virtio PCI structures (VIRTIO 1.2, 4.1, modern only: common configuration, ISR, device configuration, notifications); INTx level interrupts, INTA of device *d* on PLIC source `irq` + *d* % 4, given to the kernel as an `interrupt-map`. What Android's kernels (no virtio-mmio) need |
+| `virtio-gpu` | virtio over MMIO or PCI, version 2, a control and a cursor queue (5.7; 2D by default, 3D with `renderer`; no EDID) | a display of `width` x `height` (default 720 x 1280), one scanout: GET_DISPLAY_INFO, RESOURCE_CREATE_2D / UNREF, ATTACH / DETACH_BACKING, TRANSFER_TO_HOST_2D, SET_SCANOUT, RESOURCE_FLUSH, fences; cursor commands are taken and not drawn. `screen`: a PPM file the scanout is written to when the run ends. `frames`: a file prefix the scanout is also written to every `frame_ms` (default 1000) of simulated time while it changes, as `PREFIX-<simulated ms>.ppm` (for watching a boot). Linux's `virtio_gpu` (DRM, dumb buffers), so Android's minigbm allocator and composer. `"renderer": "gfxstream"` (behind a `pcie` host with an `mmio64` window): 3D, see [virtio-gpu 3D](#virtio-gpu-3d) |
+| `pcie` | PCI Express host, ECAM (PCIe 6.0, 7.2.2), `buses` × 1 MiB at `base`; a memory window `mmio` / `mmio_size` (default 0x40000000, 1 GiB), and a 64-bit prefetchable one `mmio64` / `mmio64_size` (none by default) for a 3D virtio-gpu's host-visible memory BAR | `devices`: virtio-blk, virtio-net, virtio-console, virtio-rng or virtio-gpu entries (no `base`), on bus 0 at 01.0 up, each with a 64-bit 16 KiB BAR0 holding the virtio PCI structures (VIRTIO 1.2, 4.1, modern only: common configuration, ISR, device configuration, notifications); INTx level interrupts, INTA of device *d* on PLIC source `irq` + *d* % 4, given to the kernel as an `interrupt-map`. What Android's kernels (no virtio-mmio) need |
 | `mvp` | the library's own map (`mvp_add_device`) | see below |
 | `rtl` | whatever the RTL decodes | see below |
 
@@ -751,7 +751,7 @@ checkpoints (`-profile` works).
   value exactly half way). Bare-metal software, RTOSes (FreeRTOS, Zephyr),
   OpenSBI, Linux with an rv64gc user space and the architecture tests run.
 - Of virtio, the block, network, console, entropy and GPU (2D) devices: no
-  9p, input or sound devices yet, no 3D GPU (virgl, Venus), no console multiport, and no indirect descriptors, `EVENT_IDX`, checksum or segmentation
+  9p, input or sound devices yet, 3D GPU only through gfxstream (no virgl or Venus renderer), no console multiport, and no indirect descriptors, `EVENT_IDX`, checksum or segmentation
   offload, or multiqueue. Disk images are raw (no qcow2). The `user` network
   answers ARP and ping only; there is no NAT to the host or a TAP back end.
 - No hardware triggers, no Smepmp (`mseccfg`).
@@ -764,3 +764,62 @@ checkpoints (`-profile` works).
 - Checkpoints exclude `mvp` libraries and RTL windows.
 - The commit log follows spike's layout but has not been compared with spike
   line by line in CI.
+
+## virtio-gpu 3D
+
+With `"renderer": "gfxstream"` the `virtio-gpu` device is a 3D one: it
+offers `VIRGL`, `RESOURCE_BLOB` and `CONTEXT_INIT` (VIRTIO 1.2, 5.7) and
+passes contexts, 3D resources, command buffers, blobs and fences to
+[gfxstream](https://github.com/google/gfxstream) (Apache-2.0), the host
+renderer of Android's virtual devices. The guest's Vulkan and OpenGL ES run
+on the host: on its GPU, or on Mesa's lavapipe (Vulkan on the CPU) when it
+has none, instead of on software rasterizers inside the simulated CPUs.
+Android's own guest drivers (`vulkan.ranchu`, and ANGLE on top of it for
+GLES) talk to it as they do on Cuttlefish.
+
+gfxstream is not part of minisim and is not linked: mvplat loads
+`libgfxstream_backend.so` when a platform asks for it, from
+`"renderer_lib"`, `$MVPLAT_GFXSTREAM`, or the library path. To build it and
+the CPU Vulkan driver on Ubuntu 24.04:
+
+```
+sudo apt-get install meson ninja-build libvulkan-dev mesa-vulkan-drivers libdrm-dev libegl-dev libgles-dev python3-mako
+git clone https://github.com/google/gfxstream && cd gfxstream
+meson setup -Dgfxstream-build=host --buildtype=release build && ninja -C build
+export MVPLAT_GFXSTREAM=$PWD/build/host/libgfxstream_backend.so
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json   # lavapipe, when the host has no GPU
+```
+
+| Key | Meaning |
+|---|---|
+| `renderer` | `"gfxstream"` for 3D, `"none"` (the default) for 2D |
+| `renderer_lib` | the library's path (relative to the platform file) |
+| `renderer_flags` | gfxstream's renderer flags; default 104 = Vulkan (32) + external blobs (64) + surfaceless (8) |
+| `gles` | `true` adds host OpenGL ES (flags 16 + 1), for the guest's `libEGL_emulation` instead of ANGLE |
+| `renderer_features` | gfxstream feature overrides, `Name:enabled,Name:disabled` |
+| `shm_size` | the host-visible region (default 1 GiB) |
+
+Host-visible memory, which the guest maps (`RESOURCE_MAP_BLOB`, for
+Vulkan's coherent memory and gfxstream's command rings), is shared memory
+region 1. On PCI it is BAR2, 64-bit prefetchable, the size of the region
+rounded up to a power of two, which the kernel assigns in the PCIe host's
+`mmio64` window; the device tree gives that window as a second `ranges`
+entry. The window is plain host memory reserved for the run, and a mapped
+blob is gfxstream's own memory mapped into it (`mmap` of the file
+descriptor gfxstream exports), so the guest's CPUs, under `-mt` too, and
+the renderer share it with no copies and no exits. A platform with a 3D
+virtio-gpu must give the host an `mmio64` window at least `shm_size` long.
+
+A fenced command (`VIRTIO_GPU_FLAG_FENCE`, and per context ring with
+`INFO_RING_IDX`) is passed on at once but its reply waits until gfxstream
+reaches the fence; the device gives such replies back between quanta.
+`SET_SCANOUT` and `SET_SCANOUT_BLOB` show a 3D resource or a blob; the
+picture for `screen` and `frames` is read back from the renderer when one
+is written. 2D resources keep working beside the 3D ones (the kernel's
+console and dumb buffers use them).
+
+The renderer works on host threads at host speed, so a 3D run is not
+repeatable instruction for instruction as a 2D one is, and it cannot be
+checkpointed. `MVPLAT_GFX_DEBUG=1` prints gfxstream's errors and warnings.
+tests/vplat/gpu3d.c tests the device with a stand-in renderer
+(tests/vplat/fakegfx.c), so the tests need neither gfxstream nor Vulkan.
