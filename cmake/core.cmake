@@ -119,6 +119,7 @@ set(MINISIM_CORE_VP_HEADERS
     a64dec.inc
     a64fp.hpp
     a64gic.hpp
+    a64jit.inc
     a64ldst.inc
     a64machine.hpp
     a64prof.hpp
