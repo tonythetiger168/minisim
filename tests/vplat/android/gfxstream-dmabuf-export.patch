@@ -1,0 +1,25 @@
+diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
+index acbd330..e48d108 100644
+--- a/host/vulkan/vk_common_operations.cpp
++++ b/host/vulkan/vk_common_operations.cpp
+@@ -1171,6 +1171,20 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
+         deviceInfos[i].supportsDmaBuf =
+             vk_util::extensionSupported(deviceExts, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) &&
+             !dmaBufBlockList;
++        // A driver may import dma-bufs without exporting them (lavapipe without
++        // udmabuf): then asking for the dma-buf handle type on export is invalid.
++        if (deviceInfos[i].supportsDmaBuf && ivk->vkGetPhysicalDeviceExternalBufferProperties) {
++            VkPhysicalDeviceExternalBufferInfo bufferInfo = {
++                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, nullptr, 0,
++                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
++            VkExternalBufferProperties bufferProps = {VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
++            ivk->vkGetPhysicalDeviceExternalBufferProperties(physicalDevices[i], &bufferInfo, &bufferProps);
++            if (!(bufferProps.externalMemoryProperties.externalMemoryFeatures &
++                  VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
++                deviceInfos[i].supportsDmaBuf = false;
++            }
++        }
+ #endif
+ 
+         deviceInfos[i].hasSamplerYcbcrConversionExtension =

@@ -5,8 +5,9 @@
 // answers in ways the test can see:
 //   capset 3, version 1, 8 bytes "FAKECAPS"
 //   a fence is reached on another thread, a moment later
-//   a blob is a memfd filled with 0xb10b0000 + word index; export_blob
-//     gives it (shared memory)
+//   a blob is a memfd with a header page in front of its data (as lavapipe
+//     has it), the data filled with 0xb10b0000 + word index; export_blob
+//     gives the memfd
 //   a command buffer is 32-bit words: {1, x} writes x to the first word of
 //     resource 5's blob; {2, x} fails unless that word is x (so the guest's
 //     writes are seen); anything else is accepted
@@ -33,6 +34,7 @@ static fence_cb cb;
 static void* user;
 static int blobFd[64];
 static uint64_t blobSize[64];
+static uint8_t* blobMap[64];  // header page + data, kept mapped
 
 int stream_renderer_init(struct param* p, uint64_t n) {
     for (uint64_t i = 0; i < n; i++) {
@@ -51,7 +53,10 @@ int stream_renderer_context_create(uint32_t ctx, uint32_t nlen, const char* name
 void stream_renderer_context_destroy(uint32_t ctx) { (void)ctx; }
 int stream_renderer_resource_create(void* a, struct iovec* iov, uint32_t n) { (void)a; (void)iov; (void)n; return 0; }
 void stream_renderer_resource_unref(uint32_t r) {
-    if (r < 64 && blobFd[r] > 0) { close(blobFd[r]); blobFd[r] = 0; }
+    if (r < 64 && blobFd[r] > 0) {
+        close(blobFd[r]); blobFd[r] = 0;
+        munmap(blobMap[r], blobSize[r] + 4096); blobMap[r] = 0;
+    }
 }
 int stream_renderer_resource_attach_iov(int r, struct iovec* iov, int n) { (void)r; (void)iov; (void)n; return 0; }
 void stream_renderer_resource_detach_iov(int r, struct iovec** iov, int* n) { (void)r; *iov = 0; *n = 0; }
@@ -76,9 +81,9 @@ int stream_renderer_transfer_read_iov(uint32_t h, uint32_t c, uint32_t l, uint32
     return 0;
 }
 static uint32_t* blobWords(uint32_t r, void** m) {
-    if (r >= 64 || blobFd[r] <= 0) return 0;
-    *m = mmap(0, blobSize[r], PROT_READ | PROT_WRITE, MAP_SHARED, blobFd[r], 0);
-    return *m == MAP_FAILED ? 0 : (uint32_t*)*m;
+    *m = 0;
+    if (r >= 64 || !blobMap[r]) return 0;
+    return (uint32_t*)(blobMap[r] + 4096);
 }
 int stream_renderer_submit_cmd(struct command* c) {
     if (c->cmd_size < 8) return 0;
@@ -91,7 +96,7 @@ int stream_renderer_submit_cmd(struct command* c) {
     int r = 0;
     if (w[0] == 1) p[0] = w[1];
     else r = p[0] == w[1] ? 0 : -1;
-    munmap(m, blobSize[5]);
+    (void)m;
     return r;
 }
 int stream_renderer_create_blob(uint32_t ctx, uint32_t r, const struct create_blob* b, const struct iovec* iov,
@@ -99,12 +104,14 @@ int stream_renderer_create_blob(uint32_t ctx, uint32_t r, const struct create_bl
     (void)ctx; (void)iov; (void)n; (void)h;
     if (r >= 64 || !b->size) return -1;
     int fd = memfd_create("fakeblob", 0);
-    if (fd < 0 || ftruncate(fd, (off_t)b->size)) return -1;
+    if (fd < 0 || ftruncate(fd, (off_t)b->size + 4096 + 32)) return -1;
     blobFd[r] = fd; blobSize[r] = b->size;
+    blobMap[r] = mmap(0, b->size + 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (blobMap[r] == MAP_FAILED) { blobMap[r] = 0; return -1; }
+    memset(blobMap[r], 0xee, 4096);  // the header, which the guest must not see
     void* m;
     uint32_t* p = blobWords(r, &m);
     for (uint64_t i = 0; i < b->size / 4; i++) p[i] = 0xb10b0000u + (uint32_t)i;
-    munmap(m, b->size);
     return 0;
 }
 int stream_renderer_export_blob(uint32_t r, struct handle* h) {

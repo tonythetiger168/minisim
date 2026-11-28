@@ -1329,7 +1329,8 @@ private:
                              "give it \"renderer_flags\" with the external blob bit (64)");
                     return ERR_UNSPEC;
                 }
-                void* m = mmap(base + off, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)hd.os_handle, 0);
+                const off_t fo = dataOffset((int)hd.os_handle, h->size);
+                void* m = mmap(base + off, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)hd.os_handle, fo);
                 close((int)hd.os_handle);
                 if (m == MAP_FAILED) return ERR_UNSPEC;
                 h->mapped = base + off; h->mappedLen = len;
@@ -1410,6 +1411,16 @@ private:
         iovec v{hostPix_.pix.data(), hostPix_.pix.size()};
         gfx::Box b{0, 0, 0, h->w, h->h, 1};
         gx_->transfer_read_iov(scanoutRes_, 0, 0, (uint32_t)row, 0, &b, 0, &v, 1);
+    }
+    // Where a blob's data start in the file it was exported as. An opaque
+    // descriptor may hold more than the data: lavapipe's has a header page
+    // in front of them. The data are the file's last `size` bytes, from a
+    // page boundary; a file no longer than the blob (shared memory, a
+    // dma-buf) starts with them.
+    static off_t dataOffset(int fd, uint64_t size) {
+        struct stat st;
+        if (fstat(fd, &st) || (uint64_t)st.st_size <= size) return 0;
+        return (off_t)(((uint64_t)st.st_size - size) & ~4095ull);
     }
     static void warnOnce(const char* m) {
         static bool said = false;
