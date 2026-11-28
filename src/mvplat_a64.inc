@@ -130,6 +130,7 @@ void buildA64(A64Board& b, const json::Value& pl, const fs::path& dir, const Opt
             h->size = (uint64_t)h->buses << 20;
             h->mmioBase = d.get("mmio") ? d.get("mmio")->u64() : 0x10000000;
             h->mmioSize = d.get("mmio_size") ? d.get("mmio_size")->u64() : 0x2eff0000;
+            parsePcie64(*h, d);
             if (!d.get("irq")) throw std::runtime_error(d.where() + "'" + name + "' has no \"irq\" (the first of four SPIs for INTA to INTD)");
             h->irq = (unsigned)d.get("irq")->u64();
             if (const json::Value* fs_ = d.get("devices")) {
@@ -143,9 +144,11 @@ void buildA64(A64Board& b, const json::Value& pl, const fs::path& dir, const Opt
                     h->addVirtio(std::move(v));
                 }
             }
+            checkPcie64(*h, d);
             auto w = h->window();
             w->p = &m;
             m.bus.add(std::move(w));
+            if (auto w64 = h->window64()) { w64->p = &m; m.bus.add(std::move(w64)); }
             dev = std::move(h);
         } else {
             throw std::runtime_error(d.where() + "'" + name + "': type '" + type +
@@ -301,9 +304,7 @@ std::vector<uint8_t> a64DeviceTree(A64Board& b, const std::string& bootargs, uin
             f.propU32("linux,pci-domain", {0});
             f.propEmpty("dma-coherent");
             f.reg(d->base, d->size);
-            const uint32_t sp = h->mmioBase + h->mmioSize > (1ull << 32) ? 0x03000000u : 0x02000000u;
-            f.propU32("ranges", {sp, (uint32_t)(h->mmioBase >> 32), (uint32_t)h->mmioBase, (uint32_t)(h->mmioBase >> 32),
-                                 (uint32_t)h->mmioBase, (uint32_t)(h->mmioSize >> 32), (uint32_t)h->mmioSize});
+            f.propU32("ranges", h->ranges());
             std::vector<uint32_t> im;
             for (uint32_t sl = 0; sl < 4; sl++)
                 for (uint32_t pin = 1; pin <= 4; pin++)

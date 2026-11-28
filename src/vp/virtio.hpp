@@ -31,12 +31,16 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vp/bus.hpp"
+#include "vp/gfxstream.hpp"
 
 namespace vp {
 
@@ -128,6 +132,11 @@ public:
     }
     uint64_t requests() const { return requests_; }
     uint32_t deviceIdPublic() const { return deviceId(); }
+    // Shared memory regions (2.10): the length of region `id` (0: there is
+    // none), and where the transport placed it in host memory (nullptr while
+    // the driver has not placed it). Only the PCI transport offers them.
+    virtual uint64_t shmLen(unsigned /*id*/) const { return 0; }
+    std::function<uint8_t*()> shmHost;
     unsigned queueCount() const { return (unsigned)queues_.size(); }
 
 protected:
@@ -161,6 +170,8 @@ protected:
     virtual void saveDevice(Writer&) const {}
     virtual void loadDevice(Reader&) {}
     virtual void resetDevice() {}
+    // DEVICE_NEEDS_RESET: a bad chain stopped the device.
+    bool broken() const { return status_ & 0x40; }
 
     // Guest memory, through the platform (plain memory directly).
     bool readMem(uint64_t a, void* dst, uint64_t n) {
@@ -746,34 +757,68 @@ private:
     uint64_t state_ = 0;
 };
 
-// virtio-gpu (5.7), 2D: a control queue and a cursor queue, one scanout of
-// `width` x `height`, no 3D (no capability sets), no blobs. The guest makes
-// resources (2D images held by the device), backs them with its own pages,
-// copies pages into them (TRANSFER_TO_HOST_2D), shows one on the scanout
-// (SET_SCANOUT) and says when a rectangle changed (RESOURCE_FLUSH). The
-// device keeps the scanout's image; `screen` names a PPM file it is written
-// to when the run ends; `frames` names a file prefix the image is also
-// written to every `framePs` of simulated time while it changes
+// virtio-gpu (5.7): a control queue and a cursor queue, one scanout of
+// `width` x `height`.
+//
+// 2D (the default): no capability sets, no blobs. The guest makes resources
+// (2D images held by the device), backs them with its own pages, copies
+// pages into them (TRANSFER_TO_HOST_2D), shows one on the scanout
+// (SET_SCANOUT) and says when a rectangle changed (RESOURCE_FLUSH). Linux's
+// virtio_gpu driver (DRM, dumb buffers) works on it, which is what Android's
+// minigbm allocator and hardware composer need for software rendering.
+//
+// 3D (`renderer` = "gfxstream"): the device also offers VIRGL (3D commands),
+// RESOURCE_BLOB and CONTEXT_INIT, and passes contexts, 3D resources, command
+// buffers, blobs and fences to the gfxstream host renderer (gfxstream.hpp),
+// which runs the guest's Vulkan (and, with GLES on, OpenGL ES) on the host:
+// on the host's GPU, or on lavapipe without one. Android's own gfxstream
+// guest drivers (vulkan.ranchu, libEGL_emulation) talk to it, as on
+// Cuttlefish. Host-visible memory, which the guest maps (RESOURCE_MAP_BLOB),
+// is shared memory region 1 (5.7.5 "host visible"): the PCI transport puts
+// it in a 64-bit BAR inside the host's 64-bit window, and a mapped blob is
+// the renderer's own memory, mapped there (mmap of its file descriptor), so
+// the guest's CPUs and the renderer share it without copies. A fenced
+// command's reply waits for the renderer to reach the fence (5.7.6.7).
+// The renderer works on host threads, at host speed, so a 3D run is not
+// repeatable instruction for instruction and cannot be checkpointed.
+//
+// The device keeps the scanout's image; `screen` names a PPM file it is
+// written to when the run ends; `frames` names a file prefix the image is
+// also written to every `framePs` of simulated time while it changes
 // (PREFIX-SSSSSS.ppm, the name holding the simulated time in milliseconds),
-// for watching a boot. Linux's virtio_gpu driver (DRM, dumb buffers) works
-// on it, which is what Android's minigbm allocator and hardware composer
-// need.
+// for watching a boot.
 class VirtioGpu : public VirtioMmio {
 public:
     VirtioGpu() : VirtioMmio(2) { type = "virtio-gpu"; }
+    ~VirtioGpu() override {
+        for (auto& [id, h] : host_) unmapBlob(h);
+    }
     uint32_t width = 720, height = 1280;
     std::string screen;          // PPM written by finish(), if set
     std::string frames;          // prefix of the PPMs written while running
     uint64_t framePs = 1000000000000ull;  // one frame a simulated second
-    uint64_t maxBytes = 512ull << 20;  // host memory all resources may use
+    uint64_t maxBytes = 512ull << 20;  // host memory all 2D resources may use
+    // 3D: the renderer ("" for 2D, "gfxstream"), its library ("" for the
+    // default search), its flags (gfx::FLAGS_*: Vulkan by default; GLES adds
+    // the host OpenGL ES the guest's libEGL_emulation needs), gfxstream
+    // feature overrides ("Name:enabled,..."), and the size of the
+    // host-visible region.
+    std::string renderer, rendererLib, rendererFeatures;
+    uint32_t rendererFlags = gfx::FLAGS_USE_VK | gfx::FLAGS_USE_EXTERNAL_BLOB | gfx::FLAGS_USE_SURFACELESS;
+    uint64_t shmSize = 1ull << 30;
+    bool is3d() const { return !renderer.empty(); }
     uint64_t flushes() const { return flushes_; }
+    uint64_t shmLen(unsigned id) const override { return is3d() && id == 1 ? shmSize : 0; }
 
     // The scanout as RGB, row by row (black while nothing is shown).
     std::vector<uint8_t> rgb() const {
         std::vector<uint8_t> o((size_t)width * height * 3, 0);
+        const Res* rp = nullptr;
         auto it = res_.find(scanoutRes_);
-        if (it == res_.end()) return o;
-        const Res& r = it->second;
+        if (it != res_.end()) rp = &it->second;
+        else if (host_.count(scanoutRes_)) rp = &hostPix_;
+        if (!rp) return o;
+        const Res& r = *rp;
         int ri, gi, bi;
         order(r.format, ri, gi, bi);
         for (uint32_t y = 0; y < height; y++) {
@@ -789,7 +834,8 @@ public:
         }
         return o;
     }
-    void writePpm(const std::string& path) const {
+    void writePpm(const std::string& path) {
+        readBack();
         FILE* f = fopen(path.c_str(), "wb");
         if (!f) throw std::runtime_error("cannot write " + path);
         fprintf(f, "P6\n%u %u\n255\n", width, height);
@@ -797,16 +843,24 @@ public:
         fwrite(o.data(), 1, o.size(), f);
         fclose(f);
     }
+    void start() override {
+        VirtioMmio::start();
+        if (is3d()) startRenderer();
+    }
     void finish() override {
         if (!screen.empty()) writePpm(screen);
         frame(now_);  // and the last picture, if it is new
     }
     void advance(uint64_t now) override {
         now_ = now;
+        if (is3d()) completeFences();
         if (frames.empty() || now < nextFrame_) return;
         nextFrame_ = (now / framePs + 1) * framePs;
         frame(now);
     }
+    // While a fenced reply waits for the renderer, time has to go on.
+    bool live() const override { return !held_.empty(); }
+    bool checkpointable() const override { return !is3d(); }
 
 protected:
     uint32_t deviceId() const override { return 16; }
@@ -818,24 +872,31 @@ protected:
         snprintf(n, sizeof n, "-%09llu.ppm", (unsigned long long)(now / 1000000000ull));
         writePpm(frames + n);
     }
-    uint64_t features() const override { return F_VERSION_1; }
+    // VIRTIO_GPU_F_VIRGL, F_RESOURCE_BLOB, F_CONTEXT_INIT in 3D.
+    uint64_t features() const override {
+        return F_VERSION_1 | (is3d() ? (1ull << 0) | (1ull << 3) | (1ull << 4) : 0);
+    }
     // events_read, events_clear, num_scanouts, num_capsets (5.7.4)
     uint8_t configByte(uint64_t o) const override {
-        uint32_t f[4] = {0, 0, 1, 0};
+        uint32_t f[4] = {0, 0, 1, (uint32_t)caps_.size()};
         return o < 16 ? (uint8_t)(f[o / 4] >> (8 * (o % 4))) : 0;
     }
-    uint32_t request(unsigned qi, const std::vector<Buf>& chain) override {
-        std::vector<uint8_t> in = gather(chain);
-        if (qi == 1) return 0;  // cursor: no image to draw it on, no reply
-        std::vector<uint8_t> out(24, 0);
-        uint32_t resp = command(in, out);
-        // The reply's header: its type, and the request's fence (5.7.6.7).
-        uint32_t flags = in.size() >= 24 ? u32(in, 4) & 1 : 0;
-        put32(out, 0, resp);
-        put32(out, 4, flags);
-        if (flags) for (int i = 8; i < 24; i++) out[i] = in[i];  // fence_id, ctx_id, ring_idx
-        return fill(chain, out.data(), (uint32_t)out.size());
+    // Every chain is answered at once but a fenced one in 3D, whose reply is
+    // held until the renderer reaches its fence (completeFences).
+    void notify(unsigned qi) override {
+        uint16_t head;
+        std::vector<Buf> chain;
+        while (pop(qi, head, chain)) {
+            bool hold = false;
+            Held h;
+            uint32_t written = request(qi, chain, &hold, &h);
+            if (broken()) return;
+            if (hold) { h.qi = qi; h.head = head; h.written = written; held_.push_back(h); continue; }
+            push(qi, head, written);
+        }
+        kick(qi);
     }
+    uint32_t request(unsigned qi, const std::vector<Buf>& chain) override { return request(qi, chain, nullptr, nullptr); }
     void saveDevice(Writer& w) const override {
         w.u64(flushes_); w.u32(scanoutRes_); w.u32(sx_); w.u32(sy_); w.u32(sw_); w.u32(sh_);
         w.u64(res_.size());
@@ -861,6 +922,12 @@ protected:
     }
     void resetDevice() override {
         res_.clear(); used_ = 0; scanoutRes_ = 0; sx_ = sy_ = sw_ = sh_ = 0;
+        held_.clear();
+        if (gx_) {
+            for (auto& [id, h] : host_) { unmapBlob(h); gx_->resource_unref(id); }
+            for (uint32_t c : ctxs_) gx_->context_destroy(c);
+        }
+        host_.clear(); ctxs_.clear(); hostDirty_ = false;
     }
 
 private:
@@ -869,10 +936,35 @@ private:
         std::vector<std::pair<uint64_t, uint32_t>> backing;  // guest address, length
         std::vector<uint8_t> pix;                            // w x h x 4 bytes
     };
-    enum : uint32_t {
-        OK = 0x1100, OK_DISPLAY_INFO = 0x1101,
-        ERR_UNSPEC = 0x1200, ERR_OOM = 0x1201, ERR_SCANOUT = 0x1202, ERR_RES = 0x1203, ERR_PARAM = 0x1205,
+    // A resource the renderer holds: a 3D one (format, size) or a blob.
+    struct HostRes {
+        uint32_t format = 0, w = 0, h = 0;
+        bool blob = false;
+        uint32_t blobMem = 0;
+        uint64_t size = 0;
+        std::vector<iovec> iov;           // its guest backing, in host memory
+        uint8_t* mapped = nullptr;        // where it is mapped in the region
+        uint64_t mappedLen = 0;
+        // SET_SCANOUT_BLOB: the scanout's stride and offset in the blob
+        uint32_t stride = 0, offset = 0;
     };
+    // A reply waiting for its fence.
+    struct Held {
+        unsigned qi = 0;
+        uint16_t head = 0;
+        uint32_t written = 0;
+        uint32_t ctx = 0;
+        uint8_t ring = 0;
+        uint64_t fence = 0;
+    };
+    struct Cap { uint32_t id, maxVer, maxSize; };
+    enum : uint32_t {
+        OK = 0x1100, OK_DISPLAY_INFO = 0x1101, OK_CAPSET_INFO = 0x1102, OK_CAPSET = 0x1103, OK_MAP_INFO = 0x1106,
+        ERR_UNSPEC = 0x1200, ERR_OOM = 0x1201, ERR_SCANOUT = 0x1202, ERR_RES = 0x1203, ERR_CTX = 0x1204,
+        ERR_PARAM = 0x1205,
+    };
+    static constexpr uint32_t MAP_CACHE_CACHED = 0x01;
+
     static uint32_t u32(const std::vector<uint8_t>& b, size_t o) {
         uint32_t v = 0;
         if (o + 4 <= b.size()) memcpy(&v, &b[o], 4);
@@ -888,7 +980,8 @@ private:
         memcpy(&b[o], &v, 4);
     }
     // Byte positions of red, green and blue in a pixel of a format (5.7.6.8:
-    // the names give the bytes' order in memory).
+    // the names give the bytes' order in memory). Virgl's format numbers
+    // for these are the same.
     static bool order(uint32_t f, int& r, int& g, int& b) {
         switch (f) {
             case 1: case 2: r = 2; g = 1; b = 0; return true;      // B8G8R8A8, B8G8R8X8
@@ -909,6 +1002,32 @@ private:
         }
         return n == 0;
     }
+
+    uint32_t request(unsigned qi, const std::vector<Buf>& chain, bool* hold, Held* h) {
+        std::vector<uint8_t> in = gather(chain);
+        if (qi == 1) return 0;  // cursor: no image to draw it on, no reply
+        std::vector<uint8_t> out(24, 0);
+        uint32_t resp = command(in, out);
+        // The reply's header: its type, and the request's fence (5.7.6.7).
+        uint32_t flags = in.size() >= 24 ? u32(in, 4) & 3 : 0;
+        put32(out, 0, resp);
+        put32(out, 4, flags);
+        if (flags & 1) for (int i = 8; i < 24; i++) out[i] = in[i];  // fence_id, ctx_id, ring_idx
+        if ((flags & 1) && gx_ && hold) {
+            // The renderer signals the fence when the work before it is done.
+            gfx::Fence f{};
+            f.flags = gfx::FENCE_FLAG | ((flags & 2) ? gfx::FENCE_FLAG_RING_IDX : 0);
+            f.fence_id = u64(in, 8);
+            f.ctx_id = (flags & 2) ? u32(in, 16) : 0;
+            f.ring_idx = (flags & 2) ? in[20] : 0;
+            if (gx_->create_fence(&f) == 0) {
+                *hold = true;
+                h->ctx = f.ctx_id; h->ring = f.ring_idx; h->fence = f.fence_id;
+            }
+        }
+        return fill(chain, out.data(), (uint32_t)out.size());
+    }
+
     uint32_t command(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
         if (in.size() < 24) return ERR_UNSPEC;
         const uint32_t type = u32(in, 0);
@@ -916,6 +1035,10 @@ private:
         auto rect = [&](size_t o, uint32_t& x, uint32_t& y, uint32_t& w, uint32_t& h) {
             x = u32(in, o); y = u32(in, o + 4); w = u32(in, o + 8); h = u32(in, o + 12);
         };
+        if (gx_) {
+            uint32_t r = command3d(type, in, out);
+            if (r) return r;
+        }
         switch (type) {
             case 0x0100: {  // GET_DISPLAY_INFO: 16 pmodes; scanout 0 enabled
                 out.assign(24 + 16 * 24, 0);
@@ -927,7 +1050,7 @@ private:
             case 0x0101: {  // RESOURCE_CREATE_2D
                 uint32_t id = u32(in, B), fmt = u32(in, B + 4), w = u32(in, B + 8), h = u32(in, B + 12);
                 int a, b, c;
-                if (!id || res_.count(id)) return ERR_RES;
+                if (!id || res_.count(id) || host_.count(id)) return ERR_RES;
                 if (!order(fmt, a, b, c) || !w || !h || w > 16384 || h > 16384) return ERR_PARAM;
                 uint64_t bytes = (uint64_t)w * h * 4;
                 if (used_ + bytes > maxBytes) return ERR_OOM;
@@ -998,9 +1121,327 @@ private:
         }
     }
 
+    // ---- 3D --------------------------------------------------------------
+
+    void startRenderer() {
+        gx_ = &gfx::load(rendererLib);
+        static VirtioGpu* owner = nullptr;
+        if (owner) throw std::runtime_error("virtio-gpu: one 3D virtio-gpu a run (the renderer is one per process)");
+        owner = this;
+        std::vector<gfx::Param> ps = {
+            {gfx::PARAM_USER_DATA, (uint64_t)(uintptr_t)this},
+            {gfx::PARAM_RENDERER_FLAGS, rendererFlags},
+            {gfx::PARAM_FENCE_CALLBACK, (uint64_t)(uintptr_t)&VirtioGpu::fenceCb},
+            {gfx::PARAM_DEBUG_CALLBACK, (uint64_t)(uintptr_t)&VirtioGpu::debugCb},
+        };
+        if (!rendererFeatures.empty()) ps.push_back({gfx::PARAM_RENDERER_FEATURES, (uint64_t)(uintptr_t)rendererFeatures.c_str()});
+        if (int e = gx_->init(ps.data(), ps.size()))
+            throw std::runtime_error("virtio-gpu: gfxstream did not start (" + std::to_string(e) +
+                                     "); is there a Vulkan driver (lavapipe: mesa-vulkan-drivers)?");
+        // The capability sets it has: gfxstream's Vulkan (3), GLES (8) and
+        // composer (9) among the virtio-gpu capset numbers.
+        for (uint32_t id = 1; id < 16; id++) {
+            uint32_t v = 0, n = 0;
+            gx_->get_cap_set(id, &v, &n);
+            if (n) caps_.push_back({id, v, n});
+        }
+    }
+    static void fenceCb(void* user, gfx::Fence* f) {
+        auto* g = static_cast<VirtioGpu*>(user);
+        std::lock_guard<std::mutex> l(g->fmu_);
+        bool rg = (f->flags & gfx::FENCE_FLAG_RING_IDX) != 0;
+        g->signalled_.push_back({rg ? f->ctx_id : 0u, (f->flags & gfx::FENCE_FLAG_RING_IDX) ? f->ring_idx : (uint8_t)0, f->fence_id,
+                                 (f->flags & gfx::FENCE_FLAG_RING_IDX) != 0});
+    }
+    static void debugCb(void*, gfx::Debug* d) {
+        if (d && d->message && d->debug_type <= 2 && getenv("MVPLAT_GFX_DEBUG")) fprintf(stderr, "gfxstream: %s\n", d->message);
+    }
+    // Give back the replies whose fences the renderer has reached: a fence
+    // on a timeline (context, ring) passes every earlier one on it.
+    void completeFences() {
+        std::vector<Signal> s;
+        {
+            std::lock_guard<std::mutex> l(fmu_);
+            s.swap(signalled_);
+        }
+        if (s.empty() || held_.empty()) return;
+        bool any[2] = {false, false};
+        for (auto it = held_.begin(); it != held_.end();) {
+            bool done = false;
+            for (auto& x : s)
+                if (x.ctx == it->ctx && x.ring == it->ring && x.fence >= it->fence) { done = true; break; }
+            if (done) {
+                push(it->qi, it->head, it->written);
+                any[it->qi & 1] = true;
+                it = held_.erase(it);
+            } else
+                ++it;
+        }
+        for (unsigned q = 0; q < 2; q++) if (any[q]) kick(q);
+    }
+    // Guest memory as host iovecs (RAM is plain host memory).
+    bool iovs(const std::vector<uint8_t>& in, size_t at, uint32_t n, std::vector<iovec>& v) {
+        v.clear();
+        if (in.size() < at + 16ull * n) return false;
+        for (uint32_t i = 0; i < n; i++) {
+            uint64_t a = u64(in, at + 16 * i);
+            uint32_t len = u32(in, at + 8 + 16 * i);
+            uint8_t* p = this->p->memSpan(a, len, true);
+            if (!p) return false;
+            v.push_back({p, len});
+        }
+        return true;
+    }
+    void unmapBlob(HostRes& h) {
+        if (!h.mapped) return;
+        // back to empty pages, so the region stays plain memory
+        mmap(h.mapped, h.mappedLen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+        h.mapped = nullptr; h.mappedLen = 0;
+    }
+    // A 3D-mode command, or 0 for the 2D ones (served by command()).
+    uint32_t command3d(uint32_t type, const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
+        const size_t B = 24;
+        const uint32_t ctx = u32(in, 16);
+        auto hres = [&](uint32_t id) -> HostRes* { auto it = host_.find(id); return it == host_.end() ? nullptr : &it->second; };
+        auto box = [&](size_t o) { return gfx::Box{u32(in, o), u32(in, o + 4), u32(in, o + 8), u32(in, o + 12), u32(in, o + 16), u32(in, o + 20)}; };
+        switch (type) {
+            case 0x0108: {  // GET_CAPSET_INFO
+                uint32_t i = u32(in, B);
+                out.assign(24 + 16, 0);
+                if (i >= caps_.size()) return ERR_PARAM;
+                put32(out, 24, caps_[i].id); put32(out, 28, caps_[i].maxVer); put32(out, 32, caps_[i].maxSize);
+                return OK_CAPSET_INFO;
+            }
+            case 0x0109: {  // GET_CAPSET
+                uint32_t id = u32(in, B), ver = u32(in, B + 4);
+                for (auto& c : caps_)
+                    if (c.id == id) {
+                        out.assign(24 + c.maxSize, 0);
+                        gx_->fill_caps(id, ver, out.data() + 24);
+                        return OK_CAPSET;
+                    }
+                return ERR_PARAM;
+            }
+            case 0x0200: {  // CTX_CREATE: nlen, context_init (the capset), debug_name
+                uint32_t nlen = std::min<uint32_t>(u32(in, B), 64), init = u32(in, B + 4);
+                std::string name(in.size() >= B + 8 + nlen ? std::string((const char*)&in[B + 8], nlen) : std::string());
+                if (!ctx || ctxs_.count(ctx)) return ERR_CTX;
+                if (gx_->context_create(ctx, (uint32_t)name.size(), name.c_str(), init)) return ERR_CTX;
+                ctxs_.insert(ctx);
+                return OK;
+            }
+            case 0x0201:  // CTX_DESTROY
+                if (!ctxs_.erase(ctx)) return ERR_CTX;
+                gx_->context_destroy(ctx);
+                return OK;
+            case 0x0202: case 0x0203: {  // CTX_ATTACH_RESOURCE, CTX_DETACH_RESOURCE
+                uint32_t id = u32(in, B);
+                if (!ctxs_.count(ctx)) return ERR_CTX;
+                if (!hres(id)) return res_.count(id) ? OK : ERR_RES;  // a 2D image: nothing to share
+                if (type == 0x0202) gx_->ctx_attach_resource((int)ctx, (int)id);
+                else gx_->ctx_detach_resource((int)ctx, (int)id);
+                return OK;
+            }
+            case 0x0204: {  // RESOURCE_CREATE_3D
+                gfx::ResourceCreateArgs a{};
+                a.handle = u32(in, B); a.target = u32(in, B + 4); a.format = u32(in, B + 8); a.bind = u32(in, B + 12);
+                a.width = u32(in, B + 16); a.height = u32(in, B + 20); a.depth = u32(in, B + 24);
+                a.array_size = u32(in, B + 28); a.last_level = u32(in, B + 32); a.nr_samples = u32(in, B + 36);
+                a.flags = u32(in, B + 40);
+                if (!a.handle || res_.count(a.handle) || host_.count(a.handle)) return ERR_RES;
+                if (gx_->resource_create(&a, nullptr, 0)) return ERR_PARAM;
+                HostRes& h = host_[a.handle];
+                h.format = a.format; h.w = a.width; h.h = a.height;
+                return OK;
+            }
+            case 0x0102: {  // RESOURCE_UNREF
+                uint32_t id = u32(in, B);
+                HostRes* h = hres(id);
+                if (!h) return 0;
+                unmapBlob(*h);
+                gx_->resource_unref(id);
+                host_.erase(id);
+                if (scanoutRes_ == id) scanoutRes_ = 0;
+                return OK;
+            }
+            case 0x0106: {  // RESOURCE_ATTACH_BACKING
+                HostRes* h = hres(u32(in, B));
+                if (!h) return 0;
+                if (!iovs(in, B + 8, u32(in, B + 4), h->iov)) return ERR_PARAM;
+                return gx_->resource_attach_iov((int)u32(in, B), h->iov.data(), (int)h->iov.size()) ? ERR_UNSPEC : OK;
+            }
+            case 0x0107: {  // RESOURCE_DETACH_BACKING
+                HostRes* h = hres(u32(in, B));
+                if (!h) return 0;
+                iovec* v = nullptr;
+                int n = 0;
+                gx_->resource_detach_iov((int)u32(in, B), &v, &n);
+                h->iov.clear();
+                return OK;
+            }
+            case 0x0105: {  // TRANSFER_TO_HOST_2D on a 3D resource
+                uint32_t id = u32(in, B + 24);
+                if (!hres(id)) return 0;
+                gfx::Box b{u32(in, B), u32(in, B + 4), 0, u32(in, B + 8), u32(in, B + 12), 1};
+                return gx_->transfer_write_iov(id, 0, 0, 0, 0, &b, u64(in, B + 16), nullptr, 0) ? ERR_PARAM : OK;
+            }
+            case 0x0205: case 0x0206: {  // TRANSFER_TO_HOST_3D, TRANSFER_FROM_HOST_3D
+                gfx::Box b = box(B);
+                uint64_t off = u64(in, B + 24);
+                uint32_t id = u32(in, B + 32), level = u32(in, B + 36), stride = u32(in, B + 40), lstride = u32(in, B + 44);
+                if (!hres(id)) return ERR_RES;
+                int e = type == 0x0205 ? gx_->transfer_write_iov(id, ctx, (int)level, stride, lstride, &b, off, nullptr, 0)
+                                       : gx_->transfer_read_iov(id, ctx, level, stride, lstride, &b, off, nullptr, 0);
+                return e ? ERR_PARAM : OK;
+            }
+            case 0x0207: {  // SUBMIT_3D: size, then the command buffer
+                uint32_t n = u32(in, B);
+                if (in.size() < B + 8 + (uint64_t)n) return ERR_PARAM;
+                if (!ctxs_.count(ctx)) return ERR_CTX;
+                gfx::Command c{};
+                c.ctx_id = ctx; c.cmd_size = n; c.cmd = const_cast<uint8_t*>(in.data() + B + 8);
+                return gx_->submit_cmd(&c) ? ERR_PARAM : OK;
+            }
+            case 0x010c: {  // RESOURCE_CREATE_BLOB
+                uint32_t id = u32(in, B), mem = u32(in, B + 4), fl = u32(in, B + 8), n = u32(in, B + 12);
+                if (!id || res_.count(id) || host_.count(id)) return ERR_RES;
+                gfx::CreateBlob cb{mem, fl, u64(in, B + 16), u64(in, B + 24)};
+                std::vector<iovec> v;
+                if (!iovs(in, B + 32, n, v)) return ERR_PARAM;
+                if (gx_->create_blob(ctx, id, &cb, v.empty() ? nullptr : v.data(), (uint32_t)v.size(), nullptr))
+                    return ERR_PARAM;
+                HostRes& h = host_[id];
+                h.blob = true; h.blobMem = mem; h.size = cb.size; h.iov = std::move(v);
+                return OK;
+            }
+            case 0x0208: {  // RESOURCE_MAP_BLOB: resource, offset in the region
+                uint32_t id = u32(in, B);
+                uint64_t off = u64(in, B + 8);
+                out.assign(24 + 8, 0);
+                HostRes* h = hres(id);
+                if (!h || !h->blob || h->mapped) return ERR_RES;
+                uint8_t* base = shmHost ? shmHost() : nullptr;
+                uint64_t len = (h->size + 4095) & ~4095ull;
+                if (!base || off & 4095 || off + len > shmSize || off + len < off) return ERR_PARAM;
+                gfx::Handle hd{-1, 0};
+                if (gx_->export_blob(id, &hd) || hd.os_handle < 0) {
+                    warnOnce("virtio-gpu: the renderer gave a blob without a file descriptor; "
+                             "give it \"renderer_flags\" with the external blob bit (64)");
+                    return ERR_UNSPEC;
+                }
+                const off_t fo = dataOffset((int)hd.os_handle, h->size);
+                void* m = mmap(base + off, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)hd.os_handle, fo);
+                close((int)hd.os_handle);
+                if (m == MAP_FAILED) return ERR_UNSPEC;
+                h->mapped = base + off; h->mappedLen = len;
+                uint32_t info = MAP_CACHE_CACHED;
+                if (gx_->resource_map_info) gx_->resource_map_info(id, &info);
+                put32(out, 24, info);
+                return OK_MAP_INFO;
+            }
+            case 0x0209: {  // RESOURCE_UNMAP_BLOB
+                HostRes* h = hres(u32(in, B));
+                if (!h || !h->mapped) return ERR_RES;
+                unmapBlob(*h);
+                return OK;
+            }
+            case 0x0103: {  // SET_SCANOUT with a 3D resource
+                uint32_t id = u32(in, B + 20);
+                HostRes* h = hres(id);
+                if (!h) return 0;
+                if (u32(in, B + 16) != 0) return ERR_SCANOUT;
+                scanoutRes_ = id; sx_ = u32(in, B); sy_ = u32(in, B + 4); sw_ = u32(in, B + 8); sh_ = u32(in, B + 12);
+                h->stride = h->w * 4; h->offset = 0;
+                hostDirty_ = true;
+                return OK;
+            }
+            case 0x010d: {  // SET_SCANOUT_BLOB: r, scanout_id, resource_id, width, height, format, padding, strides[4], offsets[4]
+                uint32_t sid = u32(in, B + 16), id = u32(in, B + 20);
+                if (sid != 0) return ERR_SCANOUT;
+                if (id == 0) { scanoutRes_ = 0; return OK; }
+                HostRes* h = hres(id);
+                if (!h) return ERR_RES;
+                h->w = u32(in, B + 24); h->h = u32(in, B + 28); h->format = u32(in, B + 32);
+                h->stride = u32(in, B + 40); h->offset = u32(in, B + 56);
+                scanoutRes_ = id; sx_ = u32(in, B); sy_ = u32(in, B + 4); sw_ = u32(in, B + 8); sh_ = u32(in, B + 12);
+                hostDirty_ = true;
+                return OK;
+            }
+            case 0x0104: {  // RESOURCE_FLUSH of a 3D resource
+                uint32_t id = u32(in, B + 16);
+                if (!hres(id)) return 0;
+                if (gx_->flush) gx_->flush(id);
+                if (id == scanoutRes_) { flushes_++; hostDirty_ = true; }
+                return OK;
+            }
+            default:
+                return 0;
+        }
+    }
+    // The scanout's pixels, when it shows a resource the renderer holds:
+    // read back once a picture is wanted, not at every flush.
+    void readBack() {
+        if (!gx_ || !hostDirty_) return;
+        HostRes* h = nullptr;
+        auto it = host_.find(scanoutRes_);
+        if (it != host_.end()) h = &it->second;
+        if (!h || !h->w || !h->h) return;
+        hostDirty_ = false;
+        hostPix_.format = h->format; hostPix_.w = h->w; hostPix_.h = h->h;
+        hostPix_.pix.assign((size_t)h->w * h->h * 4, 0);
+        const size_t row = (size_t)h->w * 4;
+        if (h->blob) {
+            // a blob: its rows, from where the guest or the renderer has it
+            const uint32_t stride = h->stride ? h->stride : (uint32_t)row;
+            for (uint32_t y = 0; y < h->h; y++) {
+                uint64_t o = h->offset + (uint64_t)y * stride;
+                uint8_t* d = &hostPix_.pix[y * row];
+                if (h->mapped) { if (o + row <= h->mappedLen) memcpy(d, h->mapped + o, row); continue; }
+                uint64_t k = o, left = row;
+                for (auto& v : h->iov) {
+                    if (!left) break;
+                    if (k >= v.iov_len) { k -= v.iov_len; continue; }
+                    uint64_t c = std::min<uint64_t>(v.iov_len - k, left);
+                    memcpy(d + (row - left), (uint8_t*)v.iov_base + k, c);
+                    left -= c; k = 0;
+                }
+            }
+            return;
+        }
+        iovec v{hostPix_.pix.data(), hostPix_.pix.size()};
+        gfx::Box b{0, 0, 0, h->w, h->h, 1};
+        gx_->transfer_read_iov(scanoutRes_, 0, 0, (uint32_t)row, 0, &b, 0, &v, 1);
+    }
+    // Where a blob's data start in the file it was exported as. An opaque
+    // descriptor may hold more than the data: lavapipe's has a header page
+    // in front of them. The data are the file's last `size` bytes, from a
+    // page boundary; a file no longer than the blob (shared memory, a
+    // dma-buf) starts with them.
+    static off_t dataOffset(int fd, uint64_t size) {
+        struct stat st;
+        if (fstat(fd, &st) || (uint64_t)st.st_size <= size) return 0;
+        return (off_t)(((uint64_t)st.st_size - size) & ~4095ull);
+    }
+    static void warnOnce(const char* m) {
+        static bool said = false;
+        if (!said) { said = true; fprintf(stderr, "%s\n", m); }
+    }
+
     std::map<uint32_t, Res> res_;
     uint64_t used_ = 0, flushes_ = 0;
     uint32_t scanoutRes_ = 0, sx_ = 0, sy_ = 0, sw_ = 0, sh_ = 0;
+
+    // 3D
+    struct Signal { uint32_t ctx; uint8_t ring; uint64_t fence; bool ringed; };
+    const gfx::Api* gx_ = nullptr;
+    std::vector<Cap> caps_;
+    std::map<uint32_t, HostRes> host_;
+    std::set<uint32_t> ctxs_;
+    std::deque<Held> held_;
+    std::mutex fmu_;
+    std::vector<Signal> signalled_;  // from the renderer's threads, under fmu_
+    Res hostPix_;                    // the scanout's last read-back picture
+    bool hostDirty_ = false;
 };
 
 }  // namespace vp

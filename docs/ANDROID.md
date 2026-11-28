@@ -123,7 +123,8 @@ Not yet:
 - One 4-hart run in five stopped with a kernel oops at 637 s; being looked at.
 - No `adb` over the network (the virtio-net `user` back end has no NAT), no
   touch or keyboard input device, no audio.
-- 3D: only CPU rendering (ANGLE on SwiftShader), no virgl.
+- 3D on the simulated CPUs (ANGLE on SwiftShader) unless `GPU=gfxstream`
+  (below).
 
 ## AArch64
 
@@ -159,3 +160,48 @@ boot at 592 s):
 
 As on riscv64, the radio, Bluetooth and UWB HALs crash for want of their
 host programs; nothing else does.
+
+## 3D on the host: GPU=gfxstream
+
+By default the guest draws everything itself: ANGLE on SwiftShader, a
+software Vulkan running on the simulated CPUs, which takes a good share of
+them during the boot (the boot animation alone keeps two busy). With
+`GPU=gfxstream`, `run.sh` makes the `virtio-gpu` a 3D one (VPLAT.md,
+"virtio-gpu 3D") and switches the guest to Cuttlefish's gfxstream drivers,
+which the image already has: `androidboot.hardware.vulkan=ranchu`,
+`gltransport=virtio-gpu-asg`, `opengles.version=196609`, ANGLE on top for
+OpenGL ES. Android's Vulkan and GLES then run on the host through
+gfxstream, on its GPU or on lavapipe without one. SurfaceFlinger reports
+the renderer as `ANGLE (Mesa, Vulkan 1.3.275 (Virtio-GPU GFXStream
+(llvmpipe ...)))`. The initrd for this mode is `android-gfxstream.initrd`
+and the platform gets an `mmio64` window for the host-visible memory.
+
+```
+export MVPLAT_GFXSTREAM=/path/to/gfxstream/build/host/libgfxstream_backend.so
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json   # no host GPU: lavapipe
+GPU=gfxstream tests/vplat/android/run.sh IMAGES WORK
+```
+
+gfxstream's own `main` (513f2e4, November 2026) asks lavapipe for memory
+exportable both as an opaque descriptor and as a dma-buf, which lavapipe
+cannot export without `/dev/udmabuf`; the boot then crashes in
+`vkFreeMemory` a few minutes in. Build gfxstream with
+`gfxstream-dmabuf-export.patch` (beside `run.sh`; it asks for dma-bufs only
+from a driver that can export them) until the fix is upstream:
+`git apply .../gfxstream-dmabuf-export.patch` in the gfxstream tree.
+
+The AArch64 image, `-harts 4 -mt`, on one 4-core host (no GPU, lavapipe
+sharing the cores with the simulated CPUs), the same build, the same
+options:
+
+| | `sys.boot_completed=1`, simulated | host time to it | MIPS over the run |
+|---|---|---|---|
+| SwiftShader in the guest (default) | 615 s | 37 min | 88 |
+| `GPU=gfxstream`, lavapipe on the host | 565 s | 23 min | 120 |
+
+The lock screen drawn by the host (`screen.ppm` at 1000 s):
+
+![lock screen, gfxstream](images/android-lockscreen-arm64-gfxstream.png)
+
+A 3D run is not repeatable instruction for instruction (the renderer works
+at host speed on its own threads) and cannot be checkpointed.

@@ -24,9 +24,19 @@ else
   bc="androidboot.console=ttyAMA0 androidboot.boot_devices=pci0000:00/0000:00:01.0,3f000000.pcie"
 fi
 
+# GPU=gfxstream: virtio-gpu 3D. Android's Vulkan (vulkan.ranchu) and ANGLE's
+# OpenGL ES on top of it are drawn on the host by gfxstream, on the host's
+# GPU or on lavapipe (set MVPLAT_GFXSTREAM to its libgfxstream_backend.so).
+# Unset, the guest draws with SwiftShader on the simulated CPUs.
+initrd=android.initrd
+if [ "${GPU:-}" = gfxstream ]; then
+  initrd=android-gfxstream.initrd
+  bc="$bc androidboot.hardware.vulkan=ranchu androidboot.hardware.gltransport=virtio-gpu-asg androidboot.opengles.version=196609"
+fi
+
 cd "$work"
 [ -f android.disk ] || python3 -I "$here/mkdisk.py" android.disk "$img"
-[ -f android.initrd ] || python3 -I "$here/mkinitrd.py" android.initrd "$img/init_boot.img" "$img/vendor_boot.img" $bc
+[ -f $initrd ] || python3 -I "$here/mkinitrd.py" $initrd "$img/init_boot.img" "$img/vendor_boot.img" $bc
 [ -f kernel ] || python3 -I - "$img/boot.img" <<'P'
 import struct, sys
 b = open(sys.argv[1], 'rb').read()
@@ -39,6 +49,10 @@ cp "$here/$plat" .
 if [ -n "${FRAMES:-}" ]; then
   mkdir -p frames
   sed -i "s|\"screen\": \"screen.ppm\"|&, \"frames\": \"frames/screen\", \"frame_ms\": $FRAMES|" "$plat"
+fi
+if [ "${GPU:-}" = gfxstream ]; then
+  # the renderer, and the 64-bit PCIe window its host-visible memory BAR goes in
+  sed -i 's|"type": "virtio-gpu"|&, "renderer": "gfxstream"|; s|"mmio_size": "[^"]*"|&, "mmio64": "0x8000000000", "mmio64_size": "0x80000000"|' "$plat"
 fi
 # The host end of the console ports the HALs talk to (cfhost.py).
 mkdir -p cf
@@ -57,6 +71,6 @@ stop='for p in $(getprop | grep -E "^.init.svc.[^]]*.: .restarting" | sed -E "s/
 if [ "${STOP_LOOP:-1}" != 0 ]; then
   for s in $(seq 400 25 2000); do set -- -input-at "$s:$stop" "$@"; done
 fi
-"$mvplat" -platform $plat -harts ${HARTS:-4} $boot -kernel kernel -initrd android.initrd \
+"$mvplat" -platform $plat -harts ${HARTS:-4} $boot -kernel kernel -initrd $initrd \
   -append "printk.devkmsg=on audit=0 panic=-1 binder.impl=rust cma=0 firmware_class.path=/vendor/etc/ loop.max_part=7 init=/init bootconfig $con" \
   "$@" > console.log 2>&1

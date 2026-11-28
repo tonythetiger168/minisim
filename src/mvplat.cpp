@@ -141,6 +141,22 @@ struct Options {
     std::vector<std::pair<double, std::string>> inputAt;
 };
 
+// A PCIe host's 64-bit prefetchable window ("mmio64", "mmio64_size"), where
+// shared memory BARs go (a 3D virtio-gpu's host-visible memory).
+void parsePcie64(PcieHost& h, const json::Value& d) {
+    if (d.get("mmio64")) h.mmio64Base = d.get("mmio64")->u64();
+    if (d.get("mmio64_size")) h.mmio64Size = d.get("mmio64_size")->u64();
+    if (h.mmio64Size && (!h.mmio64Base || ((h.mmio64Base | h.mmio64Size) & 0xfffff)))
+        throw std::runtime_error(d.where() + "PCIe \"mmio64\" and \"mmio64_size\" are 1 MiB aligned");
+}
+void checkPcie64(const PcieHost& h, const json::Value& d) {
+    uint64_t need = 0;
+    for (size_t i = 0; i < h.count(); i++) need += h.virtio(i)->shmLen(1);
+    if (need && h.mmio64Size < need)
+        throw std::runtime_error(d.where() + "a 3D virtio-gpu needs the PCIe host's \"mmio64\" window (\"mmio64\", "
+                                 "\"mmio64_size\" of at least its shm_size), for its host-visible memory BAR");
+}
+
 // A virtio device from its entry: on the bus at `at`, or behind a
 // PCIe host (at 0).
 std::unique_ptr<VirtioMmio> makeVirtioDev(const json::Value& d, const std::string& t, const std::string& name,
@@ -187,6 +203,23 @@ std::unique_ptr<VirtioMmio> makeVirtioDev(const json::Value& d, const std::strin
             uint64_t ms = d.get("frame_ms")->u64();
             if (ms == 0) throw std::runtime_error(d.where() + "'" + name + "': frame_ms must be at least 1");
             v->framePs = ms * 1000000000ull;
+        }
+        if (d.get("renderer")) {
+            v->renderer = d.get("renderer")->str();
+            if (v->renderer != "gfxstream" && v->renderer != "none")
+                throw std::runtime_error(d.where() + "'" + name + "': \"renderer\" is \"gfxstream\" (3D) or \"none\" (2D)");
+            if (v->renderer == "none") v->renderer.clear();
+            if (!v->renderer.empty() && at)
+                throw std::runtime_error(d.where() + "'" + name + "': a 3D virtio-gpu sits behind a PCIe host with an \"mmio64\" window");
+        }
+        if (d.get("renderer_lib")) v->rendererLib = rel(d.get("renderer_lib")->str());
+        if (d.get("renderer_features")) v->rendererFeatures = d.get("renderer_features")->str();
+        if (d.get("renderer_flags")) v->rendererFlags = (uint32_t)d.get("renderer_flags")->u64();
+        if (d.get("gles") && d.get("gles")->b) v->rendererFlags |= gfx::FLAGS_USE_GLES | gfx::FLAGS_USE_EGL;
+        if (d.get("shm_size")) {
+            v->shmSize = d.get("shm_size")->u64();
+            if (v->shmSize < (1ull << 20) || (v->shmSize & 4095))
+                throw std::runtime_error(d.where() + "'" + name + "': shm_size is at least 1M and a multiple of 4K");
         }
         return std::unique_ptr<VirtioMmio>(std::move(v));
     } else if (t == "virtio-net") {
@@ -361,6 +394,7 @@ void build(Machine& m, const json::Value& pl, const fs::path& dir, const Options
             h->size = (uint64_t)h->buses << 20;
             if (d.get("mmio")) h->mmioBase = d.get("mmio")->u64();
             if (d.get("mmio_size")) h->mmioSize = d.get("mmio_size")->u64();
+            parsePcie64(*h, d);
             h->irq = d.get("irq") ? (unsigned)d.get("irq")->u64() : 0;
             if (const json::Value* fs = d.get("devices")) {
                 for (auto& c : fs->a) {
@@ -372,7 +406,9 @@ void build(Machine& m, const json::Value& pl, const fs::path& dir, const Options
                     h->addVirtio(std::move(v));
                 }
             }
+            checkPcie64(*h, d);
             m.bus.add(h->window());
+            if (auto w64 = h->window64()) m.bus.add(std::move(w64));
             dev = std::move(h);
         } else {
             Ext* x = loadExt(g_argc, g_argv, ("device type '" + type + "'").c_str());
