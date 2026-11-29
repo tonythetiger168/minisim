@@ -203,7 +203,8 @@ nf=$(ls fr | grep -c '^s-[0-9]\{9\}\.ppm$')
 CC_=${CC:-cc}
 if command -v "$CC_" > /dev/null 2>&1 && "$CC_" -O2 -shared -fPIC "$T/fakegfx.c" -o libfakegfx.so -lpthread 2> fakegfx.err; then
   sed "s|\"LIB\"|\"$PWD/libfakegfx.so\"|; s|\"height\": 32,|\"height\": 32, \"screen\": \"gpu3d.ppm\",|" "$T/gpu3d.json" > gpu3d.json
-  "$MVPLAT" -platform gpu3d.json "$E/gpu3d64.elf" -q > gpu3d.out 2>&1; rc=$?
+  # (bounded: a binary without the 3D device would wait for it forever)
+  "$MVPLAT" -platform gpu3d.json "$E/gpu3d64.elf" -q -max-cycles 1000000000 > gpu3d.out 2>&1; rc=$?
   expect "virtio-gpu 3D: capsets, contexts, fences, host-visible blobs, 3D scanout" 0 gpu3d.out "gpu3d: all checks passed"
   if command -v python3 > /dev/null 2>&1; then
     python3 - <<'P' && ok "virtio-gpu 3D: the screen is the renderer's picture" || bad "virtio-gpu 3D screen file"
@@ -221,10 +222,10 @@ P
   python3 -c "import sys; sys.exit(b'\x43\x00\x00\x00\x00\x00\x00\x02' not in open('gpu3d.dtb','rb').read())" &&
     ok "the device tree has the 64-bit prefetchable window" || bad "the 64-bit window in the device tree"
   sed 's/"renderer_lib": "[^"]*"/"renderer_lib": "nonexistent-gfx.so"/' gpu3d.json > gpu3dno.json
-  "$MVPLAT" -platform gpu3dno.json "$E/gpu3d64.elf" -q > gpu3dno.out 2>&1; rc=$?
+  "$MVPLAT" -platform gpu3dno.json "$E/gpu3d64.elf" -q -max-cycles 1000000000 > gpu3dno.out 2>&1; rc=$?
   expect "virtio-gpu 3D: a missing renderer is an error that says what to do" 2 gpu3dno.out "github.com/google/gfxstream"
   sed 's/"mmio64": "[^"]*", "mmio64_size": "[^"]*",//' gpu3d.json > gpu3dnw.json
-  "$MVPLAT" -platform gpu3dnw.json "$E/gpu3d64.elf" -q > gpu3dnw.out 2>&1; rc=$?
+  "$MVPLAT" -platform gpu3dnw.json "$E/gpu3d64.elf" -q -max-cycles 1000000000 > gpu3dnw.out 2>&1; rc=$?
   expect "virtio-gpu 3D: refused without a 64-bit window" 2 gpu3dnw.out "mmio64"
 else
   ok "virtio-gpu 3D: skipped (no C compiler for the stand-in renderer)"
