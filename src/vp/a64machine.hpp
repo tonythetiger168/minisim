@@ -770,6 +770,11 @@ public:
     void simdLdSt(Cpu& c, uint32_t i, uint64_t pc);
     void atomic(Cpu& c, uint32_t i, uint64_t pc);
     void system(Cpu& c, uint32_t i, uint64_t pc);
+    void sve(Cpu& c, uint32_t i, uint64_t pc);
+    void sveMem(Cpu& c, uint32_t i, uint64_t pc);
+    bool sveFp(Cpu& c, uint32_t i, uint64_t pc);
+    bool sve2Int(Cpu& c, uint32_t i, uint64_t pc);
+    bool sveAllowed(Cpu& c, uint64_t pc);
     bool sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint32_t i, uint64_t pc);
     void sysOp(Cpu& c, uint32_t i, uint64_t pc);
     bool firmware(Cpu& c);
@@ -792,6 +797,7 @@ inline void Machine::exec(Cpu& c, uint32_t i, uint64_t pc) {
         case 0x4: case 0x6: case 0xc: case 0xe: loadStore(c, i, pc); break;
         case 0x5: case 0xd: dpReg(c, i, pc); break;
         case 0x7: case 0xf: simdFp(c, i, pc); break;
+        case 0x2: sve(c, i, pc); break;
         default: undefined(c, i, pc); break;
     }
 }
@@ -1145,5 +1151,8 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 #include "a64ldst.inc"
 #include "a64sys.inc"
 #include "a64simd.inc"
+#include "a64sve.inc"
+#include "a64svefp.inc"
+#include "a64sve2.inc"
 #include "a64dec.inc"
 #include "a64jit.inc"

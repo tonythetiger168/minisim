@@ -1,12 +1,15 @@
 import sys, collections
 s = sys.argv[1]
 q = open('q%s.txt' % s).read().split('\n'); m = open('m%s.txt' % s).read().split('\n')
-names = ['x%d' % i for i in range(29)] + ['nzcv', 'fpsr'] + ['v%d' % i for i in range(32)]
+import os
+SVE = bool(os.environ.get('SVE'))
+L = 6 if SVE else 5  # lines per block
+names = ['x%d' % i for i in range(29)] + ['nzcv', 'fpsr'] + [('z%d' if SVE else 'v%d') % i for i in range(32)] + ['p%d' % i for i in range(16)] + ['ffr']
 blocks = open('blocks-%s.txt' % s).read().split('block ')[1:]
 bad = 0
 by = collections.OrderedDict()
 for b in range(len(blocks)):
-    qa = ' '.join(q[5 * b:5 * b + 5]).split(); ma = ' '.join(m[5 * b:5 * b + 5]).split()
+    qa = ' '.join(q[L * b:L * b + L]).split(); ma = ' '.join(m[L * b:L * b + L]).split()
     if qa != ma:
         bad += 1
         ins = blocks[b].strip().split('\n')[1:]

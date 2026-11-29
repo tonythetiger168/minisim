@@ -46,6 +46,15 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- mvplat AArch64: SVE and SVE2 at a vector length of 128 bits (FEAT_SVE,
+  FEAT_SVE2): the Z / P / FFR registers, the CPACR_EL1.ZEN trap, ZCR_EL1;
+  integer, predicate, permute and reduction instructions; all loads and
+  stores including first-faulting, non-faulting, gathers and scatters;
+  floating point in half, single and double precision (FpCore gains
+  half-precision arithmetic and FPCR.FZ16); SVE2's integer instructions,
+  dot products and two-register TBL / SPLICE / EXT. Linux reports `sve` and
+  `sve2`. Test `tests/vplat/a64/sve.c`; random SVE blocks agree with
+  qemu-aarch64 (`SVE=1` in tests/vplat/a64/difftest).
 - mvplat AArch64: pointer authentication (FEAT_PAuth: PACIA .. XPACD,
   PACGA, the PAC hints, RETAA, BRAA, BLRAA, ERETAA, LDRAA, the keys) and
   branch target identification (FEAT_BTI: guarded pages, landing pads, the

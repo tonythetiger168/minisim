@@ -44,7 +44,7 @@ using u128 = unsigned __int128;
 
 // Exception classes (ESR_ELx.EC, D23.2.41).
 enum : uint32_t {
-    EC_UNKNOWN = 0x00, EC_WFX = 0x01, EC_FP = 0x07, EC_ILLEGAL = 0x0e, EC_SVC = 0x15, EC_HVC = 0x16,
+    EC_UNKNOWN = 0x00, EC_WFX = 0x01, EC_FP = 0x07, EC_SVE = 0x19, EC_ILLEGAL = 0x0e, EC_SVC = 0x15, EC_HVC = 0x16,
     EC_BTI = 0x0d, EC_SMC = 0x17, EC_SYS = 0x18, EC_IABT_LOW = 0x20, EC_IABT_CUR = 0x21, EC_PC_ALIGN = 0x22,
     EC_DABT_LOW = 0x24, EC_DABT_CUR = 0x25, EC_SP_ALIGN = 0x26, EC_FP_EXC = 0x2c, EC_BRK = 0x3c,
 };
@@ -96,6 +96,9 @@ struct Cpu {
     // SIMD and floating point
     u128 v[32] = {};
     uint32_t fpcr = 0, fpsr = 0;
+    // SVE (a64sve.inc), 128-bit vectors: the Z registers are v[]
+    uint16_t p[16] = {}, ffr = 0;
+    uint64_t zcr = 0;
     // EL1 system registers
     uint64_t sctlr = 0x30d00800, actlr = 0, cpacr = 0, ttbr0 = 0, ttbr1 = 0, tcr = 0, mair = 0, amair = 0,
              vbar = 0, elr = 0, spsr = 0, esr = 0, far = 0, par = 0, tpidr1 = 0, tpidr0 = 0, tpidrro0 = 0,
