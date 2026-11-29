@@ -56,6 +56,7 @@ set(CASES
   "-x-assign 0 -x-initial 0 examples/seqsys.sv"
   "-x-assign 0 -x-initial 0 examples/xassign.sv"
   "-x-assign 0 -x-initial 0 examples/xinit2state.sv"
+  "examples/widesel.sv"
   "-cfiles 3 examples/atstarpriv.sv"
   "-cfiles 3 examples/seqtemp.sv"
   "examples/shareinst.sv"
@@ -231,6 +232,24 @@ foreach(c IN LISTS CASES)
     if(w4 MATCHES "4-state")
       message(FATAL_ERROR "${c}: the cycle domain stays 4-state\n${w4}")
     endif()
+  endif()
+  # Shifted wide vectors sliced to 64 bits: from 64-bit words (wshf, all
+  # three shift kinds), the same answer as the interpreter and Icarus.
+  if(c STREQUAL "examples/widesel.sv")
+    if(NOT got MATCHES "acc=bbf717d4")
+      message(FATAL_ERROR "${c}: wrong field of a shifted wide vector\n${got}")
+    endif()
+    file(GLOB srcs ${OUT}/c${n}/*.cpp)
+    set(gen "")
+    foreach(f ${srcs})
+      file(READ ${f} t)
+      string(APPEND gen "${t}")
+    endforeach()
+    foreach(k 0 1 2)
+      if(NOT gen MATCHES "wshf\\(W_, [0-9]+, [0-9]+, ${k},")
+        message(FATAL_ERROR "${c}: shift kind ${k} still goes through Val")
+      endif()
+    endforeach()
   endif()
   # u0's debug registers: written only while a waveform watches (deadSeq).
   if(c STREQUAL "examples/deadseq.sv")
