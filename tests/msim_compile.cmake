@@ -57,6 +57,7 @@ set(CASES
   "-x-assign 0 -x-initial 0 examples/xassign.sv"
   "-x-assign 0 -x-initial 0 examples/xinit2state.sv"
   "examples/widesel.sv"
+  "examples/wideops.sv"
   "-cfiles 3 examples/atstarpriv.sv"
   "-cfiles 3 examples/seqtemp.sv"
   "examples/shareinst.sv"
@@ -248,6 +249,24 @@ foreach(c IN LISTS CASES)
     foreach(k 0 1 2)
       if(NOT gen MATCHES "wshf\\(W_, [0-9]+, [0-9]+, ${k},")
         message(FATAL_ERROR "${c}: shift kind ${k} still goes through Val")
+      endif()
+    endforeach()
+  endif()
+  # 2-state operators on values wider than 64 bits computed in words (WV<N>,
+  # codegen fxW): the same answer as the interpreter and Icarus.
+  if(c STREQUAL "examples/wideops.sv")
+    if(NOT got MATCHES "acc=372a1b20")
+      message(FATAL_ERROR "${c}: wrong wide 2-state result\n${got}")
+    endif()
+    file(GLOB srcs ${OUT}/c${n}/*.cpp)
+    set(gen "")
+    foreach(f ${srcs})
+      file(READ ${f} t)
+      string(APPEND gen "${t}")
+    endforeach()
+    foreach(k wvAdd wvAnd wvCmp wvEq wvAny wvAll wvParity wvShift wvPutW wvMul wvSlice vShlField)
+      if(NOT gen MATCHES "${k}[<(]")
+        message(FATAL_ERROR "${c}: ${k} not used: the wide operator still goes through Val")
       endif()
     endforeach()
   endif()

@@ -244,6 +244,127 @@ inline uint64_t wshf(const uint64_t* a, int n, int vw, int kind, bool big, uint6
     }
     return r;
 }
+// ---- 2-state values wider than 64 bits in compiled code (codegen fxW) ----
+// N words, bits at and above the width w kept 0. The width travels in the
+// generated code as a constant; these helpers take it where they need it.
+template <int N> struct WV { uint64_t w[N]; };
+template <int N> inline uint64_t wvTop(int w) { const int r = w - 64 * (N - 1); return r >= 64 ? ~0ULL : (1ULL << r) - 1; }
+template <int N> inline WV<N> wvFix(WV<N> a, int w) { a.w[N - 1] &= wvTop<N>(w); return a; }
+// From up to 64 bits: zero- or sign-extended from width fw to w.
+template <int N> inline WV<N> wvFrom(uint64_t v, int fw, bool sx, int w) {
+    WV<N> r{};
+    const bool neg = sx && fw >= 1 && ((v >> (fw - 1)) & 1);
+    if (fw < 64) v = neg ? v | ~((1ULL << fw) - 1) : v & ((1ULL << fw) - 1);
+    r.w[0] = v;
+    for (int i = 1; i < N; i++) r.w[i] = neg ? ~0ULL : 0;
+    return wvFix(r, w);
+}
+// Resize from M words (width fw) to N words (width w), zero- or sign-extending.
+template <int N, int M> inline WV<N> wvExt(const WV<M>& a, int fw, bool sx, int w) {
+    WV<N> r{};
+    const bool neg = sx && ((a.w[(fw - 1) >> 6] >> ((fw - 1) & 63)) & 1);
+    for (int i = 0; i < N; i++) {
+        uint64_t v = i < M ? a.w[i] : 0;
+        if (neg) {
+            if (i * 64 >= fw) v = ~0ULL;
+            else if (i * 64 + 64 > fw) v |= ~((1ULL << (fw - i * 64)) - 1);
+        }
+        r.w[i] = v;
+    }
+    return wvFix(r, w);
+}
+template <int N> inline WV<N> wvAnd(const WV<N>& a, const WV<N>& b) { WV<N> r; for (int i = 0; i < N; i++) r.w[i] = a.w[i] & b.w[i]; return r; }
+template <int N> inline WV<N> wvOr(const WV<N>& a, const WV<N>& b) { WV<N> r; for (int i = 0; i < N; i++) r.w[i] = a.w[i] | b.w[i]; return r; }
+template <int N> inline WV<N> wvXor(const WV<N>& a, const WV<N>& b) { WV<N> r; for (int i = 0; i < N; i++) r.w[i] = a.w[i] ^ b.w[i]; return r; }
+template <int N> inline WV<N> wvNot(const WV<N>& a, int w) { WV<N> r; for (int i = 0; i < N; i++) r.w[i] = ~a.w[i]; return wvFix(r, w); }
+template <int N> inline WV<N> wvAdd(const WV<N>& a, const WV<N>& b, bool sub, int w) {
+    WV<N> r;
+    unsigned __int128 c = sub ? 1 : 0;
+    for (int i = 0; i < N; i++) {
+        c += (unsigned __int128)a.w[i] + (sub ? ~b.w[i] : b.w[i]);
+        r.w[i] = (uint64_t)c;
+        c >>= 64;
+    }
+    return wvFix(r, w);
+}
+template <int N> inline WV<N> wvMul(const WV<N>& a, const WV<N>& b, int w) {
+    WV<N> r{};
+    for (int i = 0; i < N; i++) {
+        if (!a.w[i]) continue;
+        unsigned __int128 c = 0;
+        for (int j = 0; i + j < N; j++) {
+            c += (unsigned __int128)a.w[i] * b.w[j] + r.w[i + j];
+            r.w[i + j] = (uint64_t)c;
+            c >>= 64;
+        }
+    }
+    return wvFix(r, w);
+}
+template <int N> inline bool wvAny(const WV<N>& a) { uint64_t o = 0; for (int i = 0; i < N; i++) o |= a.w[i]; return o != 0; }
+template <int N> inline bool wvAll(const WV<N>& a, int w) {
+    for (int i = 0; i < N - 1; i++) if (a.w[i] != ~0ULL) return false;
+    return a.w[N - 1] == wvTop<N>(w);
+}
+template <int N> inline uint64_t wvParity(const WV<N>& a) { uint64_t p = 0; for (int i = 0; i < N; i++) p ^= a.w[i]; return (uint64_t)__builtin_parityll(p); }
+template <int N> inline bool wvEq(const WV<N>& a, const WV<N>& b) { uint64_t d = 0; for (int i = 0; i < N; i++) d |= a.w[i] ^ b.w[i]; return d == 0; }
+// -1, 0, 1: a below, equal to, above b; signed: the top bit (w - 1) is the sign.
+template <int N> inline int wvCmp(const WV<N>& a, const WV<N>& b, bool sg, int w) {
+    if (sg) {
+        const int t = (w - 1) >> 6, s = (w - 1) & 63;
+        const bool na = (a.w[t] >> s) & 1, nb = (b.w[t] >> s) & 1;
+        if (na != nb) return na ? -1 : 1;
+    }
+    for (int i = N - 1; i >= 0; i--) if (a.w[i] != b.w[i]) return a.w[i] < b.w[i] ? -1 : 1;
+    return 0;
+}
+// Bits [lo, lo + w) of a (M words) as N words; past the source width they read 0.
+template <int N, int M> inline WV<N> wvSlice(const WV<M>& a, int lo, int w) {
+    WV<N> r;
+    for (int i = 0; i < N; i++) r.w[i] = wext(a.w, M, (uint64_t)lo + 64 * (uint64_t)i, 64);
+    return wvFix(r, w);
+}
+// Places the low pw bits of v at bit off of r (r's bits there are 0).
+template <int N> inline void wvPut(WV<N>& r, int off, uint64_t v, int pw) {
+    if (pw < 64) v &= (1ULL << pw) - 1;
+    const int wi = off >> 6, sh = off & 63;
+    if (wi < N) r.w[wi] |= v << sh;
+    if (sh && sh + pw > 64 && wi + 1 < N) r.w[wi + 1] |= v >> (64 - sh);
+}
+template <int N, int M> inline void wvPutW(WV<N>& r, int off, const WV<M>& p, int pw) {
+    for (int i = 0; i < M && i * 64 < pw; i++) wvPut(r, off + i * 64, p.w[i], pw - i * 64 < 64 ? pw - i * 64 : 64);
+}
+// a << n, a >> n, a >>> n (kind 0 >>, 1 <<, 2 >>> signed), width w; big: n past 2^64.
+template <int N> inline WV<N> wvShift(const WV<N>& a, int kind, bool big, uint64_t n, int w) {
+    WV<N> r;
+    for (int i = 0; i < N; i++) {
+        const int fw = 64 * i + 64 > w ? w - 64 * i : 64;
+        r.w[i] = wshf(a.w, N, w, kind, big, n, 64 * (uint64_t)i, fw);
+    }
+    return r;
+}
+// As a Val of width w (2-state), for a write to a wide signal.
+template <int N> inline Val wvVal(const WV<N>& a, int w, bool sg) {
+    Val r{a.w[0], 0, w, 0, sg};
+    if (N > 1) {
+        r.hi.resize(N - 1);
+        for (int i = 1; i < N; i++) r.hi[i - 1] = Limb{a.w[i], 0, 0};
+    }
+    return r;
+}
+// {0, x} << n as a w-bit Val: the low xw bits of x at bit n (2-state).
+inline Val vShlField(uint64_t x, int xw, uint64_t n, int w) {
+    Val r{0, 0, w, 0, false};
+    const int nl = limbCount(w);
+    if (nl > 1) r.hi.resize(nl - 1);
+    if (xw < 64) x &= (1ULL << xw) - 1;
+    if (n >= (uint64_t)w || !x) return r;
+    auto put = [&](int l, uint64_t v) { if (l >= nl) return; v &= limbMask(w, l); if (l == 0) r.v |= v; else r.hi[l - 1].v |= v; };
+    const int wi = (int)(n >> 6), sh = (int)(n & 63);
+    put(wi, x << sh);
+    if (sh && sh + xw > 64) put(wi + 1, x >> (64 - sh));
+    return r;
+}
+template <int N> inline WV<N> wvMux(bool c, const WV<N>& a, const WV<N>& b) { return c ? a : b; }
 inline uint64_t limbV(const Val& a, int i) {
     if (i <= 0) return a.v;
     return i - 1 < (int)a.hi.size() ? a.hi[i - 1].v : 0;
