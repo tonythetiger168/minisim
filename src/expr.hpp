@@ -1684,6 +1684,13 @@ inline TimeFmt& timeFmt() { static TimeFmt t; return t; }
 // A fixed-size unpacked array (IEEE 1800-2023 7.4) is `count` consecutive
 // signals starting at `base`, one per element, in row-major order. Each
 // dimension keeps its declared [left:right]; offset 0 is the left bound.
+// -x-assign 0: an array read with an index outside the array (or with x/z
+// bits) gives 0, as Verilator's --x-assign 0 does, not the X of 7.4.6.
+// firtool's Verilog reads _GEN[i] of tables narrower than i's range.
+inline bool g_oobZero = false;
+// -x-initial 0: every variable starts at 0, also those -compile makes itself
+// (the pieces of a split register, codegen.hpp PINIT).
+inline bool g_xInit0 = false;
 struct ArrShape {
     int base = -1;
     int count = 0;
@@ -3334,7 +3341,7 @@ inline Val eval(const E& e, const Reader& rd) {
             // An index with x/z bits, or one outside the bounds, reads the
             // element type's default: X for 4-state, 0 for 2-state (7.4.6).
             const ArrShape& a = *e->arr;
-            Val bad = a.twoState ? make(0, 0, a.elemW, 0, a.sgn) : xfill(a.elemW, a.sgn);
+            Val bad = a.twoState || g_oobZero ? make(0, 0, a.elemW, 0, a.sgn) : xfill(a.elemW, a.sgn);
             std::vector<int64_t> idx;
             for (size_t i = 0; i < e->kids.size(); i++) {
                 Val v = k((int)i);

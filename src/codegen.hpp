@@ -459,13 +459,13 @@ public:
              "}\n"
              "static inline Val AREAD(const ArrShape& a, std::initializer_list<Val> ix) {\n"
              "    int s = AOFF(a, ix);\n"
-             "    if (s < 0) return a.twoState ? make(0, 0, a.elemW, 0, a.sgn) : xfill(a.elemW, a.sgn);\n"
+             "    if (s < 0) return a.twoState || g_oobZero ? make(0, 0, a.elemW, 0, a.sgn) : xfill(a.elemW, a.sgn);\n"
              "    Val r = S.get(s); r.sgn = a.sgn; return r;\n"
              "}\n"
              "// The same for an array whose elements are private (PA, from the first one's slot).\n"
              "static inline Val APRV(const ArrShape& a, std::initializer_list<Val> ix, const PSig* p0) {\n"
              "    int s = AOFF(a, ix);\n"
-             "    if (s < 0) return a.twoState ? make(0, 0, a.elemW, 0, a.sgn) : xfill(a.elemW, a.sgn);\n"
+             "    if (s < 0) return a.twoState || g_oobZero ? make(0, 0, a.elemW, 0, a.sgn) : xfill(a.elemW, a.sgn);\n"
              "    return PR(p0[s - a.base], a.elemW, a.sgn);\n"
              "}\n"
              "static inline Val DSL(const Val& a, const Val& i, int w, bool down) {\n"
@@ -609,6 +609,10 @@ public:
             for (size_t x = 0; x < priv_.size(); x++)
                 if (priv_[x]) {
                     const bool k = x < sigs.size() && sigs[x].init && !sigNet_[x];
+                    if (!k && g_xInit0 && !sigNet_[x]) {   // -x-initial 0
+                        o << (c++ ? ", " : "") << "{" << x << ", 0, 0, 0}";
+                        continue;
+                    }
                     if (auto ci = constInit_.find((int)x); ci != constInit_.end()) {   // a constant continuous assign (privateSigs)
                         o << (c++ ? ", " : "") << "{" << x << ", " << ci->second << "ULL, 0, 0}";
                         continue;
@@ -942,6 +946,7 @@ public:
              "    timeFmt().tickExp = timeFmt().units = " << precExp << ";\n"
              "    S.timescale = " << quote(timescale) << ";\n"
              "    S.threads = defaultThreads();\n"
+          << (g_oobZero ? "    g_oobZero = true;   // -x-assign 0\n" : "")
           << [] { std::string l; for (auto& p : compileDpiLibs()) l += "    cdpiLibs().push_back(" + quote(p) + ");\n"; return l; }() <<
              "    for (int i = 1; i < argc; i++) {\n"
              "        if (!std::strcmp(argv[i], \"-maxtime\") && i + 1 < argc) maxTime = std::strtoull(argv[++i], nullptr, 10);\n"
