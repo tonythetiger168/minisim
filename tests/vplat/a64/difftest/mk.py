@@ -3,8 +3,9 @@
 initial state and a dump of every register after the block."""
 import random, sys, subprocess
 seed, nb, ni = sys.argv[1:4]
-SVE = bool(__import__('os').environ.get('SVE'))
-BLK = 832 if SVE else 768  # bytes of the dump of one block
+SME = bool(__import__('os').environ.get('SME'))
+SVE = bool(__import__('os').environ.get('SVE')) or SME
+BLK = 1088 if SME else 832 if SVE else 768  # bytes of the dump of one block
 body = open(__import__('os').environ['BODY']).read() if __import__('os').environ.get('BODY') else subprocess.run([sys.executable, __import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)), 'svegen.py' if SVE else 'gen.py'), seed, nb, ni], capture_output=True, text=True, check=True).stdout
 R = random.Random(int(seed) * 7919)
 blocks = []
@@ -17,7 +18,7 @@ import tempfile, os, re
 flat = [i for b in blocks for i in b]
 with tempfile.NamedTemporaryFile('w', suffix='.S', delete=False) as t:
     t.write('\n'.join(flat) + '\n')
-r = subprocess.run(['clang', '--target=aarch64-none-elf', '-march=armv9-a+sve2' if SVE else '-march=armv8-a', '-c', '-o', os.devnull, t.name], capture_output=True, text=True)
+r = subprocess.run(['clang', '--target=aarch64-none-elf', '-march=armv9-a+sve2+sme-i16i64+sme-f64f64' if SVE else '-march=armv8-a', '-c', '-o', os.devnull, t.name], capture_output=True, text=True)
 badl = {int(m) - 1 for m in re.findall(r'\.S:(\d+):\d+: error', r.stderr)}
 # a MOVPRFX goes with the instruction after it
 badl |= {k for k in range(len(flat) - 1) if flat[k].startswith('movprfx') and k + 1 in badl}
@@ -52,9 +53,12 @@ data = ['.data', '.balign 16']
 for b, ins in enumerate(blocks):
     out += ['    adrp x29, init%d' % b, '    add x29, x29, :lo12:init%d' % b,
             '    ldr x0, [x29, #232]', '    msr nzcv, x0', '    ldr x0, [x29, #240]', '    msr fpcr, x0', '    msr fpsr, xzr']
+    if SME: out[-5:-5] = ['    smstart']
     if SVE:  # P0-P15 and FFR from the 34 bytes after the V registers
         out += ['    add x27, x29, #768', '    ldr p0, [x27, #16, mul vl]', '    wrffr p0.b']
         out += ['    ldr p%d, [x27, #%d, mul vl]' % (k, k) for k in range(16)]
+    if SME:  # ZA from the 256 bytes after the predicates
+        out += ['    add x27, x29, #816', '    mov w12, #0'] + ['    ldr za[w12, %d], [x27, #%d, mul vl]' % (k, k) for k in range(16)]
     for r in range(0, 28, 2): out.append('    ldp x%d, x%d, [x29, #%d]' % (r, r + 1, 8 * r))
     out.append('    ldr x28, [x29, #224]')
     if SVE: out += ['    adrp x28, scratch', '    add x28, x28, :lo12:scratch']
@@ -69,10 +73,16 @@ for b, ins in enumerate(blocks):
         out.append('    add x27, x29, #768')
         out += ['    str p%d, [x27, #%d, mul vl]' % (k, k) for k in range(16)]
         out += ['    rdffr p0.b', '    str p0, [x27, #16, mul vl]']
+    if SME:
+        out += ['    add x27, x29, #832', '    mov w12, #0'] + ['    str za[w12, %d], [x27, #%d, mul vl]' % (k, k) for k in range(16)]
+        out.append('    smstop')
     xs = [val64() for _ in range(29)]
     nzcv = R.randrange(16) << 28
     fpcr = R.randrange(4) << 22 | (R.random() < .2) << 25 | (R.random() < .1) << 24 | (R.random() < .2) << 26
     if SVE: fpcr |= (R.random() < .1) << 19  # FZ16
+    if SME:  # DN: the ZA arithmetic makes default NaNs (QEMU 8.2 does not); FZ16 as FZ (QEMU 8.2 flushes
+        # the half-precision inputs of the widening FMOPA by FZ)
+        fpcr = (fpcr | 1 << 25) & ~(1 << 19) | (fpcr >> 24 & 1) << 19
     vs = [val64() | val64() << 64 for _ in range(32)]
     data.append('init%d:' % b)
     data += ['    .quad 0x%x' % v for v in xs + [nzcv, fpcr, 0]]
@@ -84,6 +94,8 @@ for b, ins in enumerate(blocks):
             ps.append(R.getrandbits(16) if c < 2 else 0xffff if c == 2 else R.getrandbits(16) & R.getrandbits(16) & 0x5555)
         data.append('    .hword ' + ', '.join('0x%x' % v for v in ps))
         data.append('    .balign 16')
+    if SME:
+        for k in range(16): data.append('    .quad 0x%x, 0x%x' % (val64(), val64()))
 out += ['    adrp x9, saved', '    add x9, x9, :lo12:saved',
         '    ldp x19, x20, [x9, #0]', '    ldp x21, x22, [x9, #16]', '    ldp x23, x24, [x9, #32]',
         '    ldp x25, x26, [x9, #48]', '    ldp x27, x28, [x9, #64]', '    ldp x29, x30, [x9, #80]',

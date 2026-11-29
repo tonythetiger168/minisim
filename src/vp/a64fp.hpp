@@ -365,6 +365,8 @@ public:
         e = (int)ex - bias - (int)fbits(ft);
         return fr | (1ull << fbits(ft));
     }
+    // sign * m * 2^e rounded into format ft by FPCR (FPRound)
+    uint64_t round(bool sign, uint64_t m, int e, unsigned ft) { return pack(sign, m, e, ft, rmode(), true, false); }
 private:
     // round sign * m * 2^e into format ft (FPRoundBase); fzOut: FPCR.FZ
     // applies; alt: the alternative half-precision format

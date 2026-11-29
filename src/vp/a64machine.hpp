@@ -775,6 +775,12 @@ public:
     bool sveFp(Cpu& c, uint32_t i, uint64_t pc);
     bool sve2Int(Cpu& c, uint32_t i, uint64_t pc);
     bool sveAllowed(Cpu& c, uint64_t pc);
+    void sme(Cpu& c, uint32_t i, uint64_t pc);
+    bool smeInSve(Cpu& c, uint32_t i, uint64_t pc);
+    bool smeAllowed(Cpu& c, uint64_t pc, bool fp);
+    bool smeCheck(Cpu& c, uint64_t pc, bool needSm, bool needZa);
+    void setSvcr(Cpu& c, unsigned v);
+    bool streamingTrap(Cpu& c, uint32_t i, uint64_t pc);
     bool sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint32_t i, uint64_t pc);
     void sysOp(Cpu& c, uint32_t i, uint64_t pc);
     bool firmware(Cpu& c);
@@ -791,6 +797,7 @@ public:
 
 inline void Machine::exec(Cpu& c, uint32_t i, uint64_t pc) {
     c.curPc = pc;
+    if ((c.svcr & 1) && !(c.smcr >> 31) && streamingTrap(c, i, pc)) return;  // streaming mode without FA64
     switch ((i >> 25) & 0xf) {
         case 0x8: case 0x9: dpImm(c, i, pc); break;
         case 0xa: case 0xb: branchSys(c, i, pc); break;
@@ -798,6 +805,7 @@ inline void Machine::exec(Cpu& c, uint32_t i, uint64_t pc) {
         case 0x5: case 0xd: dpReg(c, i, pc); break;
         case 0x7: case 0xf: simdFp(c, i, pc); break;
         case 0x2: sve(c, i, pc); break;
+        case 0x0: if (i >> 31) sme(c, i, pc); else undefined(c, i, pc); break;
         default: undefined(c, i, pc); break;
     }
 }
@@ -1154,5 +1162,6 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 #include "a64sve.inc"
 #include "a64svefp.inc"
 #include "a64sve2.inc"
+#include "a64sme.inc"
 #include "a64dec.inc"
 #include "a64jit.inc"
