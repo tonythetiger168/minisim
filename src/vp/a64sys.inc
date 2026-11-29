@@ -43,6 +43,7 @@ inline void Machine::system(Cpu& c, uint32_t i, uint64_t pc) {
                 setSvcr(c, (c.svcr & ~which) | (val & which));
                 return;
             }
+            if (op1 == 3 && op2 == 4 && mteOn) { c.tco = crm & 1; return; }  // TCO (FEAT_MTE)
             if (c.el == 0 && !(op1 == 3 && (op2 == 6 || op2 == 7) && (c.sctlr >> 9 & 1))) { undefined(c, i, pc); return; }
             switch (op1 << 3 | op2) {
                 case 0x05: c.spsel = crm & 1; return;                        // SPSel
@@ -86,6 +87,7 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
                 ok = true; break;                                                  // NZCV, FPCR, FPSR, TPIDR_EL0
             case SR(3, 3, 13, 0, 3): ok = !write; break;                           // TPIDRRO_EL0
             case SR(3, 3, 4, 2, 2): ok = true; break;                              // SVCR (SMEN checked below)
+            case SR(3, 3, 4, 2, 7): ok = mteOn; break;                             // TCO
             case SR(3, 3, 13, 0, 5): ok = c.sctlr >> 60 & 1; break;                // TPIDR2_EL0 (EnTP2)
             case SR(3, 3, 4, 2, 1): ok = c.sctlr >> 9 & 1; break;                  // DAIF (UMA)
             case SR(3, 3, 0, 0, 1): ok = !write && (c.sctlr >> 15 & 1); break;     // CTR_EL0 (UCT)
@@ -118,7 +120,8 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 0, 0, 4, 4): ok = ro(1); break;                    // ID_AA64ZFR0_EL1: SVE2
         case SR(3, 0, 0, 6, 0): ok = ro(2u << 20 | 1u << 16); break;  // ID_AA64ISAR0_EL1: LSE atomics, CRC32
         case SR(3, 0, 0, 6, 1): ok = ro(1u << 28 | 1u << 8); break;   // ID_AA64ISAR1_EL1: GPI, API (PAuth, IMPLEMENTATION DEFINED algorithm)
-        case SR(3, 0, 0, 4, 1): ok = ro(2u << 24 | 1); break;         // ID_AA64PFR1_EL1: SME 2 (SME2), BT
+        case SR(3, 0, 0, 4, 1): ok = ro(2u << 24 | (mteOn ? 3u << 8 : 0) | 1); break;  // ID_AA64PFR1_EL1: SME 2 (SME2), MTE 3 (MTE3, -mte), BT
+        case SR(3, 1, 0, 0, 4): ok = mteOn && ro(4); break;  // GMID_EL1: BS 4 (LDGM, STGM: 64 bytes)
         case SR(3, 0, 0, 4, 5):  // ID_AA64SMFR0_EL1: FA64, SMEver 1 (SME2), I16I64, F64F64, I16I32, I8I32, F16F32, B16F32, BI32I32, F32F32
             ok = ro(1ull << 63 | 1ull << 56 | 0xfull << 52 | 1ull << 48 | 5ull << 44 | 0xfull << 36 | 1ull << 35 | 1ull << 34 |
                     1ull << 33 | 1ull << 32);
@@ -156,6 +159,11 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
             if (write) setSvcr(c, (unsigned)v & 3); else v = c.svcr;
             break;
         case SR(3, 3, 13, 0, 5): ok = rw(c.tpidr2); break;             // TPIDR2_EL0
+        case SR(3, 3, 4, 2, 7): if (!mteOn) ok = false; else if (write) c.tco = v >> 25 & 1; else v = (uint64_t)c.tco << 25; break;  // TCO
+        case SR(3, 0, 1, 0, 5): ok = mteOn && rw(c.rgsr, 0x00ffffffffffff0full); break;  // RGSR_EL1: SEED, TAG
+        case SR(3, 0, 1, 0, 6): ok = mteOn && rw(c.gcr, 0x1ffff); break;                 // GCR_EL1: RRND, Exclude
+        case SR(3, 0, 5, 6, 0): ok = mteOn && rw(c.tfsr, 3); break;                      // TFSR_EL1: TF1, TF0
+        case SR(3, 0, 5, 6, 1): ok = mteOn && rw(c.tfsre0, 3); break;                    // TFSRE0_EL1
         case SR(3, 0, 1, 2, 0): ok = rw(c.zcr, 15); break;            // ZCR_EL1: LEN kept; the length is 128 bits
         case SR(3, 0, 2, 0, 0): ok = rw(c.ttbr0); if (write) c.flushFast(); break;
         case SR(3, 0, 2, 0, 1): ok = rw(c.ttbr1); if (write) c.flushFast(); break;
@@ -176,7 +184,7 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 0, 5, 3, 0): if (!write) v = 0; break;              // ERRIDR_EL1: no RAS records
         case SR(3, 0, 6, 0, 0): ok = rw(c.far); break;
         case SR(3, 0, 7, 4, 0): ok = rw(c.par); break;
-        case SR(3, 0, 10, 2, 0): ok = rw(c.mair); break;
+        case SR(3, 0, 10, 2, 0): ok = rw(c.mair); if (write) c.flushTlb(); break;  // (Normal Tagged pages: 0xf0)
         case SR(3, 0, 10, 3, 0): ok = rw(c.amair); break;
         case SR(3, 0, 12, 0, 0): ok = rw(c.vbar, ~0x7ffull); break;
         case SR(3, 0, 12, 1, 1): ok = ro(0); break;                    // DISR_EL1
@@ -250,8 +258,15 @@ inline void Machine::sysOp(Cpu& c, uint32_t i, uint64_t pc) {
             uint8_t* h;
             if (!xlate(c, a, 1, false, pa, h)) return;
             if (monitors_) clearMonitors(c, pa, 64);
+            if (!mteChecked(c, v, pa, 64, true)) return;  // tag checked (the tag of the address)
             if (h) memset(h + (pa & 0xfff), 0, 64);
             else for (unsigned k = 0; k < 64; k += 8) if (!wr(c, a + k, 8, 0)) return;
+            return;
+        }
+        if (op1 == 3 && crm == 4 && (op2 == 3 || op2 == 4)) {  // DC GVA, DC GZVA (FEAT_MTE)
+            if (!mteOn) { undefined(c, i, pc); return; }
+            if (c.el == 0 && !(c.sctlr >> 14 & 1)) { exception(c, EC_SYS, sysIss(i), pc); return; }
+            mteDc(c, v, op2 == 4, pc);
             return;
         }
         if (crm == 8 || crm == 9) {  // AT S1E1R/W, S1E0R/W: translate, the result in PAR_EL1
@@ -266,7 +281,9 @@ inline void Machine::sysOp(Cpu& c, uint32_t i, uint64_t pc) {
         }
         // cache maintenance: nothing to keep coherent (CTR_EL0 says DIC and IDC)
         if (c.el == 0) {
-            const bool user = op1 == 3 && ((crm == 5 && op2 == 1) || ((crm == 11 || crm == 14 || crm == 10 || crm == 12 || crm == 13) && op2 == 1));
+            // (and the tag forms DC CGVAC .. CIGDVAC, op2 3 and 5)
+            const bool user = op1 == 3 && ((crm == 5 && op2 == 1) || ((crm == 11 || crm == 14 || crm == 10 || crm == 12 || crm == 13) && op2 == 1) ||
+                                           ((crm == 10 || crm == 12 || crm == 13 || crm == 14) && (op2 == 3 || op2 == 5)));
             if (!user) { undefined(c, i, pc); return; }
             if (!(c.sctlr >> 26 & 1)) { exception(c, EC_SYS, sysIss(i), pc); return; }  // UCI
         }

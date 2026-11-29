@@ -62,8 +62,9 @@ THE SOFTWARE.
   functions of the SME and SVE instructions and writes
   `src/vp/a64sme2dec.inc` (encodings, in the specification's order) and
   `src/vp/a64sme2par.inc` (the fields and parameters of each encoding),
-  compiled into mvplat. The execute code of `src/vp/a64sme2.inc` is written
-  from the same pseudocode. No sail-arm file is copied whole.
+  compiled into mvplat. The execute code of `src/vp/a64sme2.inc`, and the
+  MTE instructions and tag checks of `src/vp/a64mte.inc`, are written from
+  the same pseudocode. No sail-arm file is copied whole.
 - License: BSD 3-Clause Clear, Copyright (c) 2023 Arm Limited (or its
   affiliates), Thomas Bauereiss, Brian Campbell, Alasdair Armstrong, Alastair
   Reid, Peter Sewell. The license text is `src/vp/SAIL-ARM-LICENSE`; the
