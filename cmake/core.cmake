@@ -127,6 +127,7 @@ set(MINISIM_CORE_VP_HEADERS
     a64simd.inc
     a64sve.inc
     a64svefp.inc
+    a64sve2.inc
     a64sys.inc
     bus.hpp
     devices.hpp

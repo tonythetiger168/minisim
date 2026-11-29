@@ -206,6 +206,51 @@ fcvtnt {c:ZZ.h&PL/m&ZZ.s,ZZ.s&PL/m&ZZ.d}
 flogb {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}
 {c:fmlalb,fmlalt,fmlslb,fmlslt} {z}.s, {z}.h, {z}.h
 {c:fmlalb,fmlalt,fmlslb,fmlslt} {z}.s, {z}.h, z{i:0:7}.h[{i:0:7}]
+{c:mul,smulh,umulh,pmul,sqdmulh,sqrdmulh} {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+{c:mul,sqdmulh,sqrdmulh,mla,mls,sqrdmlah,sqrdmlsh} {z}.h, {z}.h, z{i:0:7}.h[{i:0:7}]
+{c:mul,sqdmulh,sqrdmulh,mla,mls,sqrdmlah,sqrdmlsh} {z}.s, {z}.s, z{i:0:7}.s[{i:0:3}]
+{c:mul,sqdmulh,sqrdmulh,mla,mls,sqrdmlah,sqrdmlsh} {z}.d, {z}.d, z{i:0:15}.d[{i:0:1}]
+{c:sqrdmlah,sqrdmlsh} {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+{c:smlalb,smlalt,umlalb,umlalt,smlslb,smlslt,umlslb,umlslt,smullb,smullt,umullb,umullt,sqdmullb,sqdmullt,sqdmlalb,sqdmlalt,sqdmlslb,sqdmlslt,sqdmlalbt,sqdmlslbt,saddlb,saddlt,uaddlb,uaddlt,ssublb,ssublt,usublb,usublt,sabdlb,sabdlt,uabdlb,uabdlt,saddlbt,ssublbt,ssubltb,sabalb,sabalt,uabalb,uabalt} {c:ZZ.h&ZZ.b&ZZ.b,ZZ.s&ZZ.h&ZZ.h,ZZ.d&ZZ.s&ZZ.s}
+{c:pmullb,pmullt} {c:ZZ.h&ZZ.b&ZZ.b,ZZ.d&ZZ.s&ZZ.s}
+{c:smlalb,smlalt,umlalb,umlalt,smlslb,smlslt,umlslb,umlslt,smullb,smullt,umullb,umullt,sqdmullb,sqdmullt,sqdmlalb,sqdmlalt,sqdmlslb,sqdmlslt} {z}.s, {z}.h, z{i:0:7}.h[{i:0:7}]
+{c:smlalb,smlalt,umlalb,umlalt,smlslb,smlslt,umlslb,umlslt,smullb,smullt,umullb,umullt,sqdmullb,sqdmullt,sqdmlalb,sqdmlalt,sqdmlslb,sqdmlslt} {z}.d, {z}.s, z{i:0:15}.s[{i:0:3}]
+{c:saddwb,saddwt,uaddwb,uaddwt,ssubwb,ssubwt,usubwb,usubwt} {c:ZZ.h&ZZ.h&ZZ.b,ZZ.s&ZZ.s&ZZ.h,ZZ.d&ZZ.d&ZZ.s}
+{c:sshllb,sshllt,ushllb,ushllt} {c:ZZ.h&ZZ.b&#3,ZZ.s&ZZ.h&#11,ZZ.d&ZZ.s&#0,ZZ.d&ZZ.s&#31}
+{c:addhnb,addhnt,subhnb,subhnt,raddhnb,raddhnt,rsubhnb,rsubhnt} {c:ZZ.b&ZZ.h&ZZ.h,ZZ.h&ZZ.s&ZZ.s,ZZ.s&ZZ.d&ZZ.d}
+{c:shrnb,shrnt,rshrnb,rshrnt,sqshrnb,sqshrnt,sqrshrnb,sqrshrnt,uqshrnb,uqshrnt,uqrshrnb,uqrshrnt,sqshrunb,sqshrunt,sqrshrunb,sqrshrunt} {c:ZZ.b&ZZ.h&#1,ZZ.b&ZZ.h&#8,ZZ.h&ZZ.s&#5,ZZ.h&ZZ.s&#16,ZZ.s&ZZ.d&#1,ZZ.s&ZZ.d&#32}
+{c:sqxtnb,sqxtnt,uqxtnb,uqxtnt,sqxtunb,sqxtunt} {c:ZZ.b&ZZ.h,ZZ.h&ZZ.s,ZZ.s&ZZ.d}
+{c:sadalp,uadalp} {c:ZZ.h&PL/m&ZZ.b,ZZ.s&PL/m&ZZ.h,ZZ.d&PL/m&ZZ.s}
+{c:shadd,uhadd,shsub,uhsub,shsubr,uhsubr,srhadd,urhadd,sqadd,uqadd,sqsub,uqsub,sqsubr,uqsubr,suqadd,usqadd,sqrshl,uqrshl,srshl,urshl,sqshl,uqshl,sqrshlr,uqrshlr,srshlr,urshlr,sqshlr,uqshlr,addp,smaxp,umaxp,sminp,uminp} {z@a}.{c:b,h,s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}
+{c:sqshl,uqshl,sqshlu} {z@a}.{c:b,h,s,d@t}, {pl}/m, {=a}.{=t}, #{c:0,1,5,7}
+{c:srshr,urshr} {z@a}.{c:b,h,s,d@t}, {pl}/m, {=a}.{=t}, #{c:1,3,8}
+{c:sqabs,sqneg} {z}.{c:b,h,s,d@t}, {pl}/m, {z}.{=t}
+{c:urecpe,ursqrte} {z}.s, {pl}/m, {z}.s
+{c:saba,uaba} {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+{c:srsra,ursra,ssra,usra,sri} {z}.{c:b,h,s,d@t}, {z}.{=t}, #{c:1,2,8}
+sli {z}.{c:b,h,s,d@t}, {z}.{=t}, #{c:0,1,7}
+{c:adclb,adclt,sbclb,sbclt} {z}.{c:s,d@t}, {z}.{=t}, {z}.{=t}
+{c:eor3,bcax,bsl,bsl1n,bsl2n,nbsl} {z@a}.d, {=a}.d, {z}.d, {z}.d
+xar {z@a}.{c:b,h,s,d@t}, {=a}.{=t}, {z}.{=t}, #{c:1,2,8}
+{c:eorbt,eortb} {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+{c:cadd,sqcadd} {z@a}.{c:b,h,s,d@t}, {=a}.{=t}, {z}.{=t}, #{c:90,270}
+{c:cmla,sqrdcmlah} {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}, #{c:0,90,180,270}
+{c:cmla,sqrdcmlah} {z}.h, {z}.h, z{i:0:7}.h[{i:0:3}], #{c:0,90,180,270}
+{c:cmla,sqrdcmlah} {z}.s, {z}.s, z{i:0:15}.s[{i:0:1}], #{c:0,90,180,270}
+cdot {c:ZZ.s&ZZ.b&ZZ.b,ZZ.d&ZZ.h&ZZ.h}, #{c:0,90,180,270}
+cdot {z}.s, {z}.b, z{i:0:7}.b[{i:0:3}], #{c:0,90,180,270}
+cdot {z}.d, {z}.h, z{i:0:15}.h[{i:0:1}], #{c:0,90,180,270}
+{c:sdot,udot} {c:ZZ.s&ZZ.b&ZZ.b,ZZ.d&ZZ.h&ZZ.h}
+{c:sdot,udot} {z}.s, {z}.b, z{i:0:7}.b[{i:0:3}]
+{c:sdot,udot} {z}.d, {z}.h, z{i:0:15}.h[{i:0:1}]
+{c:match,nmatch} {p}.{c:b,h@t}, {pl}/z, {z}.{=t}, {z}.{=t}
+histcnt {z}.{c:s,d@t}, {pl}/z, {z}.{=t}, {z}.{=t}
+histseg {z}.b, {z}.b, {z}.b
+tbl {z}.{c:b,h,s,d@t}, LB{c:z0,z5,z30,z31@r}.{=t}, ZRN.{=t}RB, {z}.{=t}
+tbx {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+splice {z}.{c:b,h,s,d@t}, {pl}, LB{c:z0,z5,z30,z31@r}.{=t}, ZRN.{=t}RB
+ext {z}.b, LB{c:z0,z5,z30,z31@r}.b, ZRN.bRB, #{i:0:15}
+{c:whilege,whilegt,whilehi,whilehs} {p}.{c:b,h,s,d}, {c:x,w@r}{i:0:27}, {=r}{i:0:27}
 str {z}, [x28, #{i:0:20}, mul vl]
 ldr {z}, [x28, #{i:0:20}, mul vl]
 str {p}, [x28, #{i:0:20}, mul vl]
@@ -242,6 +287,7 @@ def inst(t):
     s = re.sub(r'\{([^}]*)\}', rep, t)
     s = re.sub(r'ZZ', lambda m: 'z%d' % R.randrange(32), s)
     s = re.sub(r'PL', lambda m: 'p%d' % R.randrange(8), s)
+    s = re.sub(r'ZRN', lambda m: 'z%d' % ((int(env['r'][1:]) + 1) % 32), s) if 'r' in env else s
     s = s.replace('&', ', ')
     # register lists: LBzN.t-REGLISTRB -> {zN.t, zN+1.t, ..}
     mm = re.search(r'LB(z\d+)\.(\w)-REGLISTRB', s)

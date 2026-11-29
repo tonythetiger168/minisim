@@ -97,7 +97,7 @@ inline void Machine::sve(Cpu& c, uint32_t i, uint64_t pc) {
         p[d] = v;
         if (flags) c.nzcv = predTest(m, v, s);
     };
-    if (sveFp(c, i, pc)) return;
+    if (sveFp(c, i, pc) || sve2Int(c, i, pc)) return;
     // the vector register as it is written: V registers are Z registers
     auto vscalar = [&](unsigned d, uint64_t v, unsigned s) { u128 r = 0; put(r, 0, s, v); z[d] = r; };
 

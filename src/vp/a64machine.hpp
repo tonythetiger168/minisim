@@ -773,6 +773,7 @@ public:
     void sve(Cpu& c, uint32_t i, uint64_t pc);
     void sveMem(Cpu& c, uint32_t i, uint64_t pc);
     bool sveFp(Cpu& c, uint32_t i, uint64_t pc);
+    bool sve2Int(Cpu& c, uint32_t i, uint64_t pc);
     bool sveAllowed(Cpu& c, uint64_t pc);
     bool sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint32_t i, uint64_t pc);
     void sysOp(Cpu& c, uint32_t i, uint64_t pc);
@@ -1152,5 +1153,6 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 #include "a64simd.inc"
 #include "a64sve.inc"
 #include "a64svefp.inc"
+#include "a64sve2.inc"
 #include "a64dec.inc"
 #include "a64jit.inc"
