@@ -45,7 +45,7 @@ using u128 = unsigned __int128;
 // Exception classes (ESR_ELx.EC, D23.2.41).
 enum : uint32_t {
     EC_UNKNOWN = 0x00, EC_WFX = 0x01, EC_FP = 0x07, EC_ILLEGAL = 0x0e, EC_SVC = 0x15, EC_HVC = 0x16,
-    EC_SMC = 0x17, EC_SYS = 0x18, EC_IABT_LOW = 0x20, EC_IABT_CUR = 0x21, EC_PC_ALIGN = 0x22,
+    EC_BTI = 0x0d, EC_SMC = 0x17, EC_SYS = 0x18, EC_IABT_LOW = 0x20, EC_IABT_CUR = 0x21, EC_PC_ALIGN = 0x22,
     EC_DABT_LOW = 0x24, EC_DABT_CUR = 0x25, EC_SP_ALIGN = 0x26, EC_FP_EXC = 0x2c, EC_BRK = 0x3c,
 };
 
@@ -89,6 +89,10 @@ struct Cpu {
     uint32_t daif = 0x3c0;    // bits 9:6 (D A I F), as in SPSR
     unsigned el = 1;
     bool spsel = true;        // SP_ELx at EL1
+    // BTYPE (FEAT_BTI): set by an indirect branch, looked at by the next
+    // instruction. 4: a BR from a page whose guard is still to be looked up
+    // (curPc is the BR); 1 when not guarded, 3 when guarded.
+    uint8_t btype = 0;
     // SIMD and floating point
     u128 v[32] = {};
     uint32_t fpcr = 0, fpsr = 0;
@@ -97,6 +101,8 @@ struct Cpu {
              vbar = 0, elr = 0, spsr = 0, esr = 0, far = 0, par = 0, tpidr1 = 0, tpidr0 = 0, tpidrro0 = 0,
              contextidr = 0, afsr0 = 0, afsr1 = 0, mdscr = 0, cntkctl = 0, csselr = 0, oslsr = 0, mdccint = 0;
     uint64_t mpidr = 0;
+    // pointer authentication keys (FEAT_PAuth): IA, IB, DA, DB, GA; lo, hi
+    uint64_t apKey[5][2] = {};
     // generic timer, EL1 physical and virtual
     uint64_t cntpCval = 0, cntvCval = 0, cntvoff = 0;
     uint32_t cntpCtl = 0, cntvCtl = 0;
@@ -130,7 +136,8 @@ struct Cpu {
         uint8_t* host = nullptr;   // RAM: where the page is
         uint16_t asid = 0;
         bool global = false;
-        uint8_t perm = 0;          // 1 EL1 r, 2 EL1 w, 4 EL1 x, 8 EL0 r, 16 EL0 w, 32 EL0 x
+        uint8_t perm = 0;          // 1 EL1 r, 2 EL1 w, 4 EL1 x, 8 EL0 r, 16 EL0 w, 32 EL0 x,
+                                   // 64 writable RAM, 128 guarded (GP, FEAT_BTI)
     };
     static constexpr unsigned TLB_N = 1024;
     Tlb tlb[TLB_N];
@@ -155,7 +162,7 @@ struct Cpu {
 
     uint64_t& spRef() { return (el && spsel) ? sp[1] : sp[0]; }
     uint64_t pstate() const {  // as SPSR keeps it
-        return nzcv | daif | (uint64_t)el << 2 | (spsel ? 1 : 0);
+        return nzcv | daif | (uint64_t)(btype & 3) << 10 | (uint64_t)el << 2 | (spsel ? 1 : 0);
     }
     uint16_t asid() const {
         const uint64_t t = (tcr >> 22 & 1) ? ttbr1 : ttbr0;

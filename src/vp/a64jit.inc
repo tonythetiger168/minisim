@@ -48,8 +48,8 @@ inline const std::unordered_map<Op::Fn, JitForm>& jitForms() {
             m[f] = JitForm{k, sf, (uint8_t)a, (uint8_t)b, (uint8_t)c};
         };
         add(&dec::nop, K::NOP); add(&dec::movConst, K::MOVC); add(&dec::adr, K::ADR); add(&dec::adrp, K::ADRP);
-        add(&dec::b, K::B); add(&dec::bl, K::BL); add(&dec::bcond, K::BCOND); add(&dec::br, K::BR);
-        add(&dec::blr, K::BLR);
+        add(&dec::b, K::B); add(&dec::bl, K::BL); add(&dec::bcond, K::BCOND); add(&dec::br, K::BR, false, 1);
+        add(&dec::ret, K::BR); add(&dec::blr, K::BLR);
         add(&dec::tbz<false>, K::TBZ, false, 0); add(&dec::tbz<true>, K::TBZ, false, 1);
 #define BOTH(tmpl, k, ...) add(&dec::tmpl<false, ##__VA_ARGS__>, k, false, ##__VA_ARGS__); \
                            add(&dec::tmpl<true, ##__VA_ARGS__>, k, true, ##__VA_ARGS__)
@@ -97,6 +97,7 @@ inline const std::unordered_map<Op::Fn, JitForm>& jitForms() {
 // pc to set before them, nothing to look at after.
 inline bool jitPure(const Op& op) {
     if (op.fn == &dec::exec || op.fn == &dec::first) return false;
+    if (op.fn == &dec::pacHint) return true;
     switch (profClass(op.insn)) {
         case PC_ADR: case PC_ADDSUB_IMM: case PC_LOGIC_IMM: case PC_MOVE_WIDE: case PC_BITFIELD: case PC_EXTRACT:
         case PC_ADDSUB_REG: case PC_LOGIC_REG: case PC_ADC: case PC_CCMP: case PC_CSEL: case PC_DP1: case PC_DP2:
@@ -117,6 +118,7 @@ inline bool Machine::jitTranslate(Cpu& c, CodePage* cp, unsigned k, uint64_t pc,
         if (op.fn == &dec::first) dec::decode(op.insn, op);
         n++;
         const ProfClass pc_ = profClass(op.insn);
+        if (pc_ == PC_SYSTEM && (op.fn == &dec::nop || op.fn == &dec::pacHint)) continue;  // hints run on
         if (pc_ == PC_B || pc_ == PC_BR || pc_ == PC_SYSTEM || pc_ == PC_EXC || pc_ == PC_OTHER) break;
     }
     using R = Jit;
@@ -132,6 +134,7 @@ inline bool Machine::jitTranslate(Cpu& c, CodePage* cp, unsigned k, uint64_t pc,
                   OFW = (int32_t)offsetof(Cpu, fastW), OEL = (int32_t)offsetof(Cpu, el),
                   OCYC = (int32_t)offsetof(Cpu, cycle),
                   OSPSEL = (int32_t)offsetof(Cpu, spsel), OIRQ = (int32_t)offsetof(Cpu, irqLine),
+                  OBT = (int32_t)offsetof(Cpu, btype),
                   OSP = (int32_t)offsetof(Cpu, sp) + ((el && spsel) ? 8 : 0);
     const int32_t OEXIT = (int32_t)offsetof(Machine, exit_), OMON = (int32_t)offsetof(Machine, monitors_);
 
@@ -444,8 +447,16 @@ inline bool Machine::jitTranslate(Cpu& c, CodePage* cp, unsigned k, uint64_t pc,
                 break;
             case K::B: stPc(at + op.imm); pcSet = true; break;
             case K::BL: pcAbs(R::RAX, at + 4); stRaw(OX + 8 * 30, R::RAX); stPc(at + op.imm); pcSet = true; break;
-            case K::BR: ldX(R::RAX, op.rn); stRaw(OPC, R::RAX); pcSet = true; break;
+            case K::BR:  // BR (a): BTYPE too, and the BR's pc when its page's guard is wanted
+                ldX(R::RAX, op.rn); stRaw(OPC, R::RAX);
+                if (f.a) {
+                    j.b(0xc6); j.mem(0, R::RBX, OBT); j.b(op.ra);
+                    if (op.ra == 4) { pcAbs(R::RCX, at); stRaw(OCUR, R::RCX); }
+                }
+                pcSet = true;
+                break;
             case K::BLR:
+                j.b(0xc6); j.mem(0, R::RBX, OBT); j.b(2);
                 ldX(R::RAX, op.rn);
                 pcAbs(R::RCX, at + 4); stRaw(OX + 8 * 30, R::RCX);
                 stRaw(OPC, R::RAX);
@@ -665,7 +676,7 @@ inline bool Machine::jitRun(Cpu& c, CodePage* cp, unsigned k, uint64_t pc, uint6
         c.insns += ran;  // (the block counts its cycles itself)
         const uint64_t npc = c.pc;
         if (((npc ^ pc) >> 12) || (npc & 3) || hop >= 255) return true;
-        if (exit_ || c.irqLine || c.wfi || c.off || WriteWatch::writes() != c.codeWrites || (mt && c.flushReq))
+        if (exit_ || c.irqLine || c.wfi || c.off || c.btype || WriteWatch::writes() != c.codeWrites || (mt && c.flushReq))
             return true;
         const Cpu::Fast& f = c.fastX[(npc >> 12) & (Cpu::FAST_N - 1)];
         if (f.key != ((npc >> 12) << 1 | (c.el == 0)) || f.code != cp || cp->jitGen != jitGen_[c.id]) return true;
