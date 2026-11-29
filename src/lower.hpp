@@ -13493,6 +13493,28 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         return varSigs.count(sg) > 0;
     }
 
+    // A continuous assignment whose right-hand side reads its own target
+    // (10.3.2: it is evaluated again when an operand changes, its own
+    // output included), as a Gray-to-binary decoder
+    // `assign b = {1'b0, b[n:1]} ^ g` does: each evaluation settles one more
+    // bit. Its process cannot wake itself (the write comes before its wait),
+    // so it runs the assignment once per bit it writes, up to 64.
+    void emitAssign(Lowerer& lw, const Instr& i) {
+        // The bits it reads of itself bound the passes: a slice b[4:1] needs
+        // 5, a whole read of b up to 64.
+        int n = 0;
+        std::function<void(const E&, const Expr*)> walk = [&](const E& e, const Expr* up) {
+            if (!e) return;
+            if (e->op == Op::Ref && !e->at && e->sig == i.sig)
+                n = std::max(n, up && up->op == Op::Slice ? up->hi + 1 : 64);
+            walk(e->at, e.get());
+            for (auto& k : e->kids) walk(k, e.get());
+        };
+        if (i.sig >= 0) walk(i.e, nullptr);
+        n = std::clamp(n, 1, 64);
+        for (int k = 0; k < n; k++) lw.prog.emit(i);
+    }
+
     // One driver, then wait on every signal the right-hand side reads.
     // Several assigns to one wire each own a driver slot and resolve.
     void finishAssign(Lowerer& lw, Instr i) {
@@ -13520,7 +13542,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         // bits (6.5), but procedures may write the other bits. Without a driver
         // slot, which would make the rest of the variable Z, it writes its bits.
         if (i.hi >= 0 && i.dly.empty() && i.s0 == STR_STRONG && i.s1 == STR_STRONG && isVarSig(i.sig)) {
-            lw.prog.emit(i);
+            emitAssign(lw, i);
             auto rs = combReadSet(lw.prog);
             bool loops = !rs.empty();
             if (loops) {
@@ -13542,7 +13564,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
             if (k->op == Op::Ref && !k->at && k->sig >= 0 && !isVarSig(k->sig))
                 out.portStr.push_back({i.sig, i.drv, k->sig, bit, false, false});
         }
-        lw.prog.emit(i);
+        emitAssign(lw, i);
         auto rs = combReadSet(lw.prog);
         bool loops = !rs.empty();
         if (loops) {

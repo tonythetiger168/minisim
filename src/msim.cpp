@@ -2721,6 +2721,8 @@ static void quietTemps(const LowerResult& lowered, std::vector<CodegenSig>& sigs
     if (std::getenv("MSIM_WHYQUIET")) std::fprintf(stderr, "quiet temporaries: %zu signals\n", k);
 }
 
+// The nets msim's net-init step set to x (main): -compile starts them so too.
+static std::set<int>& netXInit() { static std::set<int> s; return s; }
 static int runCompiled(const LowerResult& lowered, const std::string& dir, const std::string& cc,
                        std::string opt, const std::optional<std::string>& vcdPath, uint64_t maxTime,
                        const Plan& pl, int threads, bool staticPart, bool twoState, bool cycle,
@@ -2748,6 +2750,13 @@ static int runCompiled(const LowerResult& lowered, const std::string& dir, const
             for (auto& h : g.val.hi) z &= !h.v && !h.x && !h.z;
             sigs.back().zeroWide = z;
         }
+    }
+    for (int s : netXInit()) {
+        auto& g = S.sigs[(size_t)s];
+        auto& c = sigs[(size_t)s];
+        c.netInit.push_back({-1, g.val});
+        for (size_t k = 0; k < g.drv.size(); k++)
+            if (!(g.drv[k].v == allz(g.w))) c.netInit.push_back({(int)k, g.drv[k].v});
     }
     for (size_t b = 0; b < S.mirrors.size(); b++)
         for (int a : S.mirrors[b]) sigs[(size_t)a].mirror = (int)b;
@@ -4969,6 +4978,46 @@ static int msimMain(int argc, char** argv) {
         driver.syntaxTrees.clear();
         malloc_trim(0);
         phaseMark("slang AST freed");
+    }
+    // A net a continuous assignment drives starts at x, not z: that it
+    // takes its driver's value is no event when the value is x, so a
+    // process waiting on the net (an always @(a or b) whose inputs are all
+    // still x) does not run at time 0, as other simulators have it. A
+    // driver that gives a constant or z still changes it then. Undriven
+    // nets stay z.
+    // Not in a design with timing (module paths, timing checks, SDF) or VPI:
+    // there a net keeps its z until its drivers run, as the clause 30 to 32
+    // and 38 tests have it.
+    if (!getenv("MSIM_NETZ0") && pathRecs().empty() && timingChecks().empty() && sdfRequests().empty() && !sdfAtRunTime() &&
+        !vpi::st().active) {
+        std::set<int> touched, changed;
+        auto xbits = [](Val r, int hi, int lo) {   // the z bits of [hi:lo] become x
+            if (hi >= r.w) hi = r.w - 1;
+            if (r.w <= 64 && r.hi.empty()) {
+                uint64_t m = (hi - lo + 1 >= 64 ? ~0ULL : ((1ULL << (hi - lo + 1)) - 1)) << lo;
+                r.z &= ~m;
+                return r;
+            }
+            for (int b = lo; b <= hi; b++) {
+                Val k = v_slice(r, b, b);
+                if (k.z & 1) { k.z = 0; r = v_insert(r, k, b, b); }
+            }
+            return r;
+        };
+        for (auto& lp : lowered.procs) {
+            if (lp.kind != "assign") continue;
+            for (auto& i : lp.prog.code) {
+                if (i.k != IK::Assign || i.sig < 0 || (size_t)i.sig >= S.sigs.size() || i.bidx || i.arr || i.dyn >= 0 || !i.dly.empty()) continue;
+                auto& g = S.sigs[(size_t)i.sig];
+                if (!g.net || g.kind != NR_WIRE || g.val.real) continue;
+                int hi = i.hi >= 0 ? i.hi : g.w - 1, lo = i.hi >= 0 ? i.lo : 0;
+                if (i.drv >= 0 && (size_t)i.drv < g.drv.size()) { g.drv[i.drv].v = xbits(g.drv[i.drv].v, hi, lo); touched.insert(i.sig); }
+                else if (i.drv < 0) g.val = xbits(g.val, hi, lo);
+                changed.insert(i.sig);
+            }
+        }
+        for (int s : touched) { auto& g = S.sigs[s]; g.val = resolveDrives(g.drv.data(), g.drv.size(), g.w); }
+        netXInit() = std::move(changed);
     }
     if (compiled) {
         runres::R().phase = 1;   // the compiled program writes its own output: no UVM counts, no -maxtime check
