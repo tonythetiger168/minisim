@@ -128,8 +128,23 @@ template <bool nz>
 void tbz(M&, Cpu& c, const Op& op, uint64_t pc) {
     if ((M::X(c, op.rd) >> op.ra & 1) == (unsigned)nz) c.pc = pc + op.imm;
 }
-inline void br(M&, Cpu& c, const Op& op, uint64_t) { c.pc = M::X(c, op.rn); }
-inline void blr(M&, Cpu& c, const Op& op, uint64_t pc) { const uint64_t t = M::X(c, op.rn); c.x[30] = pc + 4; c.pc = t; }
+inline void ret(M&, Cpu& c, const Op& op, uint64_t) { c.pc = M::X(c, op.rn); }
+// BTYPE (FEAT_BTI): BR x16 / x17 1, other BR 1 or 3 by the page's guard (4:
+// looked up when it matters), BLR 2
+inline void br(M&, Cpu& c, const Op& op, uint64_t) { c.btype = (uint8_t)op.ra; c.pc = M::X(c, op.rn); }
+inline void blr(M&, Cpu& c, const Op& op, uint64_t pc) {
+    const uint64_t t = M::X(c, op.rn);
+    c.x[30] = pc + 4;
+    c.btype = 2;
+    c.pc = t;
+}
+// ---- pointer authentication (a64pac.hpp)
+inline void pacHint(M&, Cpu& c, const Op& op, uint64_t) { pac::hint(c, (unsigned)op.imm); }
+inline void pacDp1(M&, Cpu& c, const Op& op, uint64_t) {
+    uint64_t r;
+    pac::dp1(c, op.insn, r);
+    M::setX(c, op.rd, r, true);
+}
 
 // ---- loads and stores of the general registers
 // kind: 0 store, 1 load, 2 load sign-extended to 64 bits, 3 to 32 bits
@@ -363,17 +378,28 @@ inline void decode(uint32_t i, Op& op) {
         op.fn = (i >> 24 & 1) ? &tbz<true> : &tbz<false>;
         return;
     }
-    if ((i & 0xffbffc1f) == 0xd61f0000) {  // BR, RET (opc 0, 2)
+    if ((i & 0xfffffc1f) == 0xd61f0000) {  // BR
+        op.ra = (uint8_t)(op.rn == 16 || op.rn == 17 ? 1 : 4);
         op.fn = &br;
+        return;
+    }
+    if ((i & 0xfffffc1f) == 0xd65f0000) {  // RET
+        op.fn = &ret;
         return;
     }
     if ((i & 0xfffffc1f) == 0xd63f0000) {  // BLR
         op.fn = &blr;
         return;
     }
-    if ((i & 0xfffff01f) == 0xd503201f) {  // hints: those that do nothing
+    if ((i & 0xfffff01f) == 0xd503201f) {  // hints: those that do nothing, and the PAC ones
         const unsigned h = (i >> 5) & 0x7f;
-        if (h < 2 || h > 5) op.fn = &nop;
+        if (pac::isHint(h)) { op.imm = h; op.fn = &pacHint; }
+        else if (h < 2 || h > 5) op.fn = &nop;
+        return;
+    }
+    if ((i & 0xffff0000) == 0xdac10000) {  // PACIA .. XPACD (sf 1, opcode2 1)
+        const unsigned opc = i >> 10 & 63;
+        if (opc <= 17 && (opc < 8 || op.rn == 31)) op.fn = &pacDp1;
         return;
     }
     // loads and stores of the general registers

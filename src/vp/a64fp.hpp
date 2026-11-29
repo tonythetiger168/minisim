@@ -34,6 +34,7 @@ public:
     bool fz() const { return fpcr_ >> 24 & 1; }
     bool dn() const { return fpcr_ >> 25 & 1; }
     bool ahp() const { return fpcr_ >> 26 & 1; }
+    bool fz16() const { return fpcr_ >> 19 & 1; }  // half precision (the SVE instructions)
 
     // ------------------------------------------------------------ format
     static unsigned width(unsigned ft) { return ft == 0 ? 32 : ft == 1 ? 64 : 16; }
@@ -57,13 +58,15 @@ public:
         if (ft == 1) { double d; memcpy(&d, &a, 8); return d; }
         if (ft == 0) { float f; uint32_t u = (uint32_t)a; memcpy(&f, &u, 4); return f; }
         const int e = (int)(a >> 10 & 31), m = (int)(a & 1023);
-        const double v = e ? std::ldexp(m | 1024, e - 25) : std::ldexp(m, -24);
+        const double v = e == 31 ? (m ? __builtin_nan("") : __builtin_inf()) : e ? std::ldexp(m | 1024, e - 25) : std::ldexp(m, -24);
         return a >> 15 ? -v : v;
     }
 
-    // Input denormals become zero under FPCR.FZ (single and double only).
+    // Input denormals become zero under FPCR.FZ (single and double, setting
+    // IDC) and FPCR.FZ16 (half, no flag).
     uint64_t flushIn(uint64_t a, unsigned ft) {
         if (ft != 3 && fz() && isDenorm(a, ft)) { fpsr_ |= IDC; return a & signBit(ft); }
+        if (ft == 3 && fz16() && isDenorm(a, ft)) return a & signBit(ft);
         return a;
     }
     uint64_t procNaN(uint64_t a, unsigned ft) {
@@ -118,6 +121,17 @@ public:
             return r;
         }
         return host(ft, 5, n, m, addend);
+    }
+    // FSCALE: a * 2^s, rounded once
+    uint64_t scale(uint64_t a, int64_t s, unsigned ft) {
+        a = flushIn(a, ft);
+        if (isNaN(a, ft)) return procNaN(a, ft);
+        if (isInf(a, ft) || isZero(a, ft)) return a;
+        if (s > 4096) s = 4096;
+        if (s < -4096) s = -4096;
+        int e;
+        const uint64_t m = mantissa(a, ft, e);
+        return pack(a & signBit(ft), m, e + (int)s, ft, rmode(), true, false);
     }
     uint64_t neg(uint64_t a, unsigned ft) const { return a ^ signBit(ft); }
     uint64_t abs(uint64_t a, unsigned ft) const { return a & ~signBit(ft); }
@@ -258,30 +272,32 @@ public:
         if (isZero(a, ft)) { fpsr_ |= DZC; return inf(ft, sign); }
         const uint64_t mag = a & ~signBit(ft);
         // |a| < 2^-(2^(E-1)): the result overflows
-        const uint64_t tiny = ft == 0 ? 0x00200000ull : 0x0004000000000000ull;  // 2^-128, 2^-1024
+        const uint64_t tiny = ft == 0 ? 0x00200000ull : ft == 3 ? 0x0100 : 0x0004000000000000ull;  // 2^-128, 2^-16, 2^-1024
         if (mag < tiny) {
             fpsr_ |= OFC | IXC;
             const unsigned r = rmode();
             const bool toInf = r == 0 || (r == 1 && !sign) || (r == 2 && sign);
             return toInf ? inf(ft, sign) : maxNormal(ft, sign);
         }
-        if (fz() && ((ft == 0 && mag >= 0x7e800000ull) || (ft == 1 && mag >= 0x7fd0000000000000ull))) {  // >= 2^126, 2^1022
+        if ((ft == 3 ? fz16() : fz()) && ((ft == 0 && mag >= 0x7e800000ull) || (ft == 1 && mag >= 0x7fd0000000000000ull) ||
+                                           (ft == 3 && mag >= 0x7400))) {  // >= 2^126, 2^1022, 2^14
             fpsr_ |= UFC;
             return sign ? signBit(ft) : 0;
         }
-        uint64_t frac = ft == 0 ? (a & 0x7fffff) << 29 : a & 0xfffffffffffffull;
+        uint64_t frac = ft == 0 ? (a & 0x7fffff) << 29 : ft == 3 ? (a & 0x3ff) << 42 : a & 0xfffffffffffffull;
         int exp = (int)((a & expMask(ft)) >> fbits(ft));
         if (exp == 0) {
             if (!(frac >> 51 & 1)) { exp = -1; frac = (frac << 2) & 0xfffffffffffffull; }
             else frac = (frac << 1) & 0xfffffffffffffull;
         }
         const unsigned scaled = (unsigned)(0x100 | (frac >> 44));
-        int rexp = (ft == 0 ? 253 : 2045) - exp;
+        int rexp = (ft == 0 ? 253 : ft == 3 ? 29 : 2045) - exp;
         const unsigned est = recipEst(scaled);
         frac = (uint64_t)(est & 0xff) << 44;
         if (rexp == 0) frac = (1ull << 51) | (frac >> 1);
         else if (rexp == -1) { frac = (1ull << 50) | (frac >> 2); rexp = 0; }
         if (ft == 0) return (sign ? 0x80000000ull : 0) | (uint64_t)(rexp & 0xff) << 23 | (frac >> 29);
+        if (ft == 3) return (sign ? 0x8000ull : 0) | (uint64_t)(rexp & 0x1f) << 10 | (frac >> 42);
         return (sign ? signBit(1) : 0) | (uint64_t)(rexp & 0x7ff) << 52 | frac;
     }
     uint64_t rsqrtEstimate(uint64_t a, unsigned ft) {  // FRSQRTE
@@ -291,17 +307,18 @@ public:
         if (isZero(a, ft)) { fpsr_ |= DZC; return inf(ft, sign); }
         if (sign) { fpsr_ |= IOC; return defNaN(ft); }
         if (isInf(a, ft)) return 0;
-        uint64_t frac = ft == 0 ? (a & 0x7fffff) << 29 : a & 0xfffffffffffffull;
+        uint64_t frac = ft == 0 ? (a & 0x7fffff) << 29 : ft == 3 ? (a & 0x3ff) << 42 : a & 0xfffffffffffffull;
         int exp = (int)((a & expMask(ft)) >> fbits(ft));
         if (exp == 0) {
             while (!(frac >> 51 & 1)) { frac = (frac << 1) & 0xfffffffffffffull; exp--; }
             frac = (frac << 1) & 0xfffffffffffffull;
         }
         const unsigned scaled = (exp & 1) == 0 ? (unsigned)(0x100 | (frac >> 44)) : (unsigned)(0x80 | (frac >> 45));
-        const int num = (ft == 0 ? 380 : 3068) - exp;
+        const int num = (ft == 0 ? 380 : ft == 3 ? 44 : 3068) - exp;
         const int rexp = num >= 0 ? num / 2 : -((-num + 1) / 2);
         const unsigned est = rsqrtEst(scaled);
         if (ft == 0) return (uint64_t)(rexp & 0xff) << 23 | (uint64_t)(est & 0xff) << 15;
+        if (ft == 3) return (uint64_t)(rexp & 0x1f) << 10 | (uint64_t)(est & 0xff) << 2;
         return (uint64_t)(rexp & 0x7ff) << 52 | (uint64_t)(est & 0xff) << 44;
     }
     uint64_t recpX(uint64_t a, unsigned ft) {  // FRECPX
@@ -339,6 +356,7 @@ private:
             default: return false;  // towards zero; odd is handled by the caller
         }
     }
+public:
     // a finite non-zero value as m * 2^e
     static uint64_t mantissa(uint64_t a, unsigned ft, int& e) {
         const uint64_t ex = (a & expMask(ft)) >> fbits(ft), fr = a & fracMask(ft);
@@ -347,6 +365,7 @@ private:
         e = (int)ex - bias - (int)fbits(ft);
         return fr | (1ull << fbits(ft));
     }
+private:
     // round sign * m * 2^e into format ft (FPRoundBase); fzOut: FPCR.FZ
     // applies; alt: the alternative half-precision format
     uint64_t pack(bool sign, uint64_t m, int e, unsigned ft, unsigned r, bool fzOut, bool alt) {
@@ -356,7 +375,7 @@ private:
         const int lz = __builtin_clzll(m);
         m <<= lz;
         const int exponent = e + 63 - lz;  // value = 1.f * 2^exponent
-        if (fzOut && fz() && ft != 3 && exponent < minExp) { fpsr_ |= UFC; return sgn; }
+        if (fzOut && (ft == 3 ? fz16() : fz()) && exponent < minExp) { fpsr_ |= UFC; return sgn; }
         const int unitExp = (exponent > minExp ? exponent : minExp) - (int)F;
         const int sh = unitExp - (exponent - 63);  // > 0
         uint64_t im;
@@ -422,6 +441,7 @@ private:
     // The host's arithmetic: op 0 add, 1 sub, 2 mul, 3 div, 4 sqrt,
     // 5 fma (a * b + c), 6 (a * b + c) / 2. Inputs are not NaNs.
     uint64_t host(unsigned ft, int op, uint64_t a, uint64_t b, uint64_t c) {
+        if (ft == 3) return hostHalf(op, a, b, c);
         unsigned ex;
         uint64_t r = hostOp(ft, op, a, b, c, rmode(), ex);
         if (isNaN(r, ft)) r = defNaN(ft);  // an invalid operation
@@ -443,6 +463,26 @@ private:
         if (inexact) f |= IXC;
         fpsr_ |= f;
         return r;
+    }
+    // Half precision: the operation in double rounded to odd (towards zero,
+    // then the lowest bit set when inexact), which has room for the one
+    // rounding into half that follows (53 >= 11 + 2 bits). The operands are
+    // exact in double and no double result is tiny or huge.
+    uint64_t hostHalf(int op, uint64_t a, uint64_t b, uint64_t c) {
+        auto d = [](uint64_t h) { const double v = toDouble(h, 3); uint64_t u; memcpy(&u, &v, 8); return u; };
+        unsigned ex;
+        uint64_t r = hostOp(1, op, d(a), d(b), d(c), 3, ex);
+        if (ex & 1) { fpsr_ |= IOC; return defNaN(3); }
+        if (ex & 4) fpsr_ |= DZC;
+        if (isInf(r, 1)) return inf(3, r >> 63);
+        if (isZero(r, 1) && !(ex & 0x20)) {  // an exact zero: its sign depends on the rounding mode
+            r = hostOp(1, op, d(a), d(b), d(c), rmode(), ex);
+            return r >> 63 ? signBit(3) : 0;
+        }
+        if (ex & 0x20) r |= 1;  // to odd
+        int e;
+        const uint64_t m = mantissa(r, 1, e);
+        return pack(r >> 63, m, e, 3, rmode(), true, false);
     }
     // MXCSR flags: 1 invalid, 4 divide by zero, 8 overflow, 0x10 underflow, 0x20 inexact
     static uint64_t hostOp(unsigned ft, int op, uint64_t a, uint64_t b, uint64_t c, unsigned r, unsigned& ex) {

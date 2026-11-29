@@ -23,7 +23,9 @@ inline void Machine::system(Cpu& c, uint32_t i, uint64_t pc) {
                 case 4: case 5:  // SEV, SEVL
                     for (auto& o : cpus) o->eventReg = true;
                     return;
-                default: return;  // NOP, YIELD, ESB, PSB, BTI, PAC hints (no PAC): no effect
+                default:
+                    pac::hint(c, crm << 3 | op2);  // the PAC hints; the others (NOP, YIELD, ESB, PSB, BTI ...) do nothing
+                    return;
             }
         }
         if (crn == 3) {  // barriers, CLREX
@@ -104,8 +106,11 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 0, 0, 0, 0): ok = ro(0x000f0510); break;            // MIDR_EL1: implementer 0, architecture 0xf
         case SR(3, 0, 0, 0, 5): ok = ro(c.mpidr); break;               // MPIDR_EL1
         case SR(3, 0, 0, 0, 6): ok = ro(0); break;                     // REVIDR_EL1
-        case SR(3, 0, 0, 4, 0): ok = ro(1ull << 60 | 1ull << 56 | 0x1000011); break;  // ID_AA64PFR0_EL1: CSV3, CSV2 (no speculation); EL0, EL1 AArch64; FP, AdvSIMD; GIC sysregs
+        case SR(3, 0, 0, 4, 0): ok = ro(1ull << 60 | 1ull << 56 | 1ull << 32 | 0x1000011); break;  // ID_AA64PFR0_EL1: CSV3, CSV2 (no speculation); SVE; EL0, EL1 AArch64; FP, AdvSIMD; GIC sysregs
+        case SR(3, 0, 0, 4, 4): ok = ro(1); break;                    // ID_AA64ZFR0_EL1: SVE2
         case SR(3, 0, 0, 6, 0): ok = ro(2u << 20 | 1u << 16); break;  // ID_AA64ISAR0_EL1: LSE atomics, CRC32
+        case SR(3, 0, 0, 6, 1): ok = ro(1u << 28 | 1u << 8); break;   // ID_AA64ISAR1_EL1: GPI, API (PAuth, IMPLEMENTATION DEFINED algorithm)
+        case SR(3, 0, 0, 4, 1): ok = ro(1); break;                    // ID_AA64PFR1_EL1: BT
         case SR(3, 0, 0, 5, 0): ok = ro(0x6); break;                   // ID_AA64DFR0_EL1: Armv8.0 debug, no PMU
         case SR(3, 0, 0, 7, 0): ok = ro(0xf0 << 20 | 0x2 << 4 | 0x2); break;  // ID_AA64MMFR0_EL1: 40-bit PA, 16-bit ASID, 4K only
         case SR(3, 3, 0, 0, 1): ok = ro(1ull << 31 | 1ull << 29 | 1ull << 28 | 4u << 24 | 4u << 20 | 4u << 16 | 3u << 14 | 4u); break;  // CTR_EL0: DIC, IDC, 64-byte lines
@@ -119,7 +124,7 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 3, 4, 2, 1): if (write) c.daif = (uint32_t)v & 0x3c0; else v = c.daif; break;          // DAIF
         case SR(3, 0, 4, 2, 2): ok = ro((uint64_t)c.el << 2); break;  // CurrentEL
         case SR(3, 0, 4, 2, 0): if (write) c.spsel = v & 1; else v = c.spsel; break;  // SPSel
-        case SR(3, 3, 4, 4, 0): ok = rw32(c.fpcr, 0x07c00000); break;  // FPCR: AHP, DN, FZ, RMode (no traps)
+        case SR(3, 3, 4, 4, 0): ok = rw32(c.fpcr, 0x07c80000); break;  // FPCR: AHP, DN, FZ, RMode, FZ16 (no traps)
         case SR(3, 3, 4, 4, 1): ok = rw32(c.fpsr, 0xf800009f); break;  // FPSR
         // EL1 state
         case SR(3, 0, 1, 0, 0):  // SCTLR_EL1
@@ -130,10 +135,18 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
             } else v = c.sctlr;
             break;
         case SR(3, 0, 1, 0, 1): ok = rw(c.actlr); break;
-        case SR(3, 0, 1, 0, 2): ok = rw(c.cpacr, 3u << 20); break;     // CPACR_EL1: FPEN only
+        case SR(3, 0, 1, 0, 2): ok = rw(c.cpacr, 3u << 20 | 3u << 16); break;  // CPACR_EL1: FPEN, ZEN
+        case SR(3, 0, 1, 2, 0): ok = rw(c.zcr, 15); break;            // ZCR_EL1: LEN kept; the length is 128 bits
         case SR(3, 0, 2, 0, 0): ok = rw(c.ttbr0); if (write) c.flushFast(); break;
         case SR(3, 0, 2, 0, 1): ok = rw(c.ttbr1); if (write) c.flushFast(); break;
         case SR(3, 0, 2, 0, 2): if (write) { c.tcr = v; c.flushTlb(); } else v = c.tcr; break;
+        case SR(3, 0, 2, 1, 0): case SR(3, 0, 2, 1, 1): case SR(3, 0, 2, 1, 2): case SR(3, 0, 2, 1, 3):
+        case SR(3, 0, 2, 2, 0): case SR(3, 0, 2, 2, 1): case SR(3, 0, 2, 2, 2): case SR(3, 0, 2, 2, 3):
+        case SR(3, 0, 2, 3, 0): case SR(3, 0, 2, 3, 1): {  // APIAKeyLo_EL1 .. APGAKeyHi_EL1
+            const unsigned k = (crm - 1) * 2 + ((reg & 7) >> 1);
+            ok = rw(c.apKey[k][reg & 1]);
+            break;
+        }
         case SR(3, 0, 4, 0, 0): ok = rw(c.spsr); break;
         case SR(3, 0, 4, 0, 1): ok = rw(c.elr); break;
         case SR(3, 0, 4, 1, 0): ok = rw(c.sp[0]); break;               // SP_EL0

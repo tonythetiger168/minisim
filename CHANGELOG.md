@@ -46,6 +46,20 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- mvplat AArch64: SVE and SVE2 at a vector length of 128 bits (FEAT_SVE,
+  FEAT_SVE2): the Z / P / FFR registers, the CPACR_EL1.ZEN trap, ZCR_EL1;
+  integer, predicate, permute and reduction instructions; all loads and
+  stores including first-faulting, non-faulting, gathers and scatters;
+  floating point in half, single and double precision (FpCore gains
+  half-precision arithmetic and FPCR.FZ16); SVE2's integer instructions,
+  dot products and two-register TBL / SPLICE / EXT. Linux reports `sve` and
+  `sve2`. Test `tests/vplat/a64/sve.c`; random SVE blocks agree with
+  qemu-aarch64 (`SVE=1` in tests/vplat/a64/difftest).
+- mvplat AArch64: pointer authentication (FEAT_PAuth: PACIA .. XPACD,
+  PACGA, the PAC hints, RETAA, BRAA, BLRAA, ERETAA, LDRAA, the keys) and
+  branch target identification (FEAT_BTI: guarded pages, landing pads, the
+  Branch Target exception), reported in `ID_AA64ISAR1_EL1` and
+  `ID_AA64PFR1_EL1`. Linux turns both on. Test `tests/vplat/a64/pac.c`.
 - `mvplat`: 3D `virtio-gpu` (`"renderer": "gfxstream"`): VIRGL, RESOURCE_BLOB and
   CONTEXT_INIT passed to the user's gfxstream library (loaded at run time),
   host-visible memory as shared memory region 1 in a 64-bit PCI BAR (the

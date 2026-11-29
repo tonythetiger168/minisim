@@ -18,6 +18,7 @@
 
 #include "a64.hpp"
 #include "a64gic.hpp"
+#include "a64pac.hpp"
 #include "bus.hpp"
 #include "wtrack.hpp"
 #include "jit.hpp"
@@ -268,6 +269,7 @@ public:
             ran = true;
             if (mt) serviceFlush(c);
             if (c.irqLine && !(c.daif & 0x80)) { exception(c, 0, 0, c.pc, 1); }
+            if (c.btype && !btiCheck(c)) { c.cycle++; continue; }
             {  // decoded already
                 if (WriteWatch::writes() != c.codeWrites) codeSync(c);
                 const uint64_t pc0 = c.pc;
@@ -315,7 +317,9 @@ public:
     // kind: 0 synchronous, 1 IRQ, 2 FIQ, 3 SError. ret: ELR_EL1.
     void exception(Cpu& c, uint32_t ec, uint32_t iss, uint64_t ret, int kind = 0) {
         if (profile) c.prof->exc[c.el ? 1 : 0][kind ? 64 + kind : (ec & 63)]++;
+        if (c.btype == 4) c.btype = guarded(c, c.curPc) ? 3 : 1;
         c.spsr = c.pstate();
+        c.btype = 0;
         c.elr = ret;
         if (kind == 0) c.esr = (uint64_t)ec << 26 | 1u << 25 | (iss & 0x1ffffff);
         uint64_t off = c.el == 0 ? 0x400 : (c.spsel ? 0x200 : 0x000);
@@ -324,6 +328,33 @@ public:
         c.daif = 0x3c0;
         c.pc = c.vbar + off + 0x80 * (uint64_t)kind;
         c.wfi = false;
+    }
+    // FEAT_BTI. Whether the page at va is guarded (stage 1 GP).
+    bool guarded(Cpu& c, uint64_t va) {
+        if (!mmuOn(c)) return false;
+        const Cpu::Tlb& e = c.tlb[(va >> 12) & (Cpu::TLB_N - 1)];
+        if (!(e.tag == va >> 12 && (e.global || e.asid == c.asid()))) {
+            uint64_t pa;
+            uint8_t* h;
+            uint32_t f;
+            if (!xlate(c, va, 2, false, pa, h, false, &f)) return false;  // the fetch faults
+        }
+        return e.perm & 0x80;
+    }
+    // The instruction after an indirect branch (BTYPE set): on a guarded
+    // page it must be a landing pad that suits the branch, or it takes the
+    // Branch Target exception. False: an exception was taken.
+    bool btiCheck(Cpu& c) {
+        if (!guarded(c, c.pc)) { c.btype = 0; return true; }
+        if (c.btype == 4) c.btype = guarded(c, c.curPc) ? 3 : 1;
+        uint32_t insn;
+        if (!fetch(c, insn)) return false;
+        if (!btiLanding(c, insn, c.btype)) {
+            exception(c, EC_BTI, c.btype, c.pc);
+            return false;
+        }
+        c.btype = 0;
+        return true;
     }
     void undefined(Cpu& c, uint32_t insn, uint64_t pc) {
         DevLock l(*this);
@@ -388,6 +419,7 @@ public:
             const unsigned ap = (unsigned)(d >> 6) & 3;
             const bool el0 = (ap & 1) && !apNoEl0, ro = (ap & 2) || apRo;
             perm = 1;
+            if (d >> 50 & 1) perm |= 0x80;  // GP
             if (!ro) perm |= 2;
             if (el0) perm |= 8 | (ro ? 0 : 16);
             const bool pxn = (d >> 53 & 1) || pxnT || (el0 && !ro);  // EL0-writable is never EL1-executable
@@ -738,6 +770,11 @@ public:
     void simdLdSt(Cpu& c, uint32_t i, uint64_t pc);
     void atomic(Cpu& c, uint32_t i, uint64_t pc);
     void system(Cpu& c, uint32_t i, uint64_t pc);
+    void sve(Cpu& c, uint32_t i, uint64_t pc);
+    void sveMem(Cpu& c, uint32_t i, uint64_t pc);
+    bool sveFp(Cpu& c, uint32_t i, uint64_t pc);
+    bool sve2Int(Cpu& c, uint32_t i, uint64_t pc);
+    bool sveAllowed(Cpu& c, uint64_t pc);
     bool sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint32_t i, uint64_t pc);
     void sysOp(Cpu& c, uint32_t i, uint64_t pc);
     bool firmware(Cpu& c);
@@ -760,6 +797,7 @@ inline void Machine::exec(Cpu& c, uint32_t i, uint64_t pc) {
         case 0x4: case 0x6: case 0xc: case 0xe: loadStore(c, i, pc); break;
         case 0x5: case 0xd: dpReg(c, i, pc); break;
         case 0x7: case 0xf: simdFp(c, i, pc); break;
+        case 0x2: sve(c, i, pc); break;
         default: undefined(c, i, pc); break;
     }
 }
@@ -879,17 +917,34 @@ inline void Machine::branchSys(Cpu& c, uint32_t i, uint64_t pc) {
     }
     if ((i & 0xffc00000) == 0xd5000000) { system(c, i, pc); return; }
     if ((i & 0xfe000000) == 0xd6000000) {  // unconditional branch (register)
-        const unsigned opc = (i >> 21) & 15, op2 = (i >> 16) & 31, op3 = (i >> 10) & 63, rn = (i >> 5) & 31, op4 = i & 31;
-        if (op2 != 31 || op3 || op4) { undefined(c, i, pc); return; }
-        if (opc == 0) { c.pc = X(c, rn); return; }                             // BR
-        if (opc == 1) { const uint64_t t = X(c, rn); c.x[30] = pc + 4; c.pc = t; return; }  // BLR
-        if (opc == 2) { c.pc = X(c, rn); return; }                             // RET
+        unsigned opc = (i >> 21) & 15;
+        const unsigned op2 = (i >> 16) & 31, op3 = (i >> 10) & 63, rn = (i >> 5) & 31, op4 = i & 31;
+        if (op2 != 31) { undefined(c, i, pc); return; }
+        uint64_t t = X(c, rn);
+        if (op3 == 2 || op3 == 3) {  // the authenticating forms (FEAT_PAuth)
+            const unsigned key = op3 & 1;
+            const uint64_t sp = (c.el && c.spsel) ? c.sp[1] : c.sp[0];
+            if (opc == 0 || opc == 1) {                                        // BRAAZ, BRABZ, BLRAAZ, BLRABZ
+                if (op4 != 31) { undefined(c, i, pc); return; }
+                t = pac::auth(c, t, 0, key, false);
+            } else if (opc == 8 || opc == 9) {                                 // BRAA, BRAB, BLRAA, BLRAB
+                t = pac::auth(c, t, op4 == 31 ? sp : X(c, op4), key, false);
+                opc &= 1;
+            } else if ((opc == 2 || opc == 4) && rn == 31 && op4 == 31) {      // RETAA, RETAB, ERETAA, ERETAB
+                if (opc == 4 && c.el != 1) { undefined(c, i, pc); return; }
+                t = pac::auth(c, opc == 2 ? c.x[30] : c.elr, sp, key, false);
+            } else { undefined(c, i, pc); return; }
+        } else if (op3 || op4) { undefined(c, i, pc); return; }
+        if (opc == 0) { c.btype = (rn == 16 || rn == 17) ? 1 : 4; c.pc = t; return; }  // BR
+        if (opc == 1) { c.x[30] = pc + 4; c.btype = 2; c.pc = t; return; }      // BLR
+        if (opc == 2) { c.pc = t; return; }                                    // RET, RETAA, RETAB
         if (opc == 4 && rn == 31 && c.el == 1) {                               // ERET
             const uint64_t s = c.spsr;
+            if (op3 != 2 && op3 != 3) t = c.elr;
             const unsigned m = (unsigned)s & 0x1f;
             if ((m & 0x10) || (m >> 2) > 1 || (m & 2) || ((m >> 2) == 0 && (m & 1))) {
                 // an illegal return: stay at EL1 with PSTATE.IL (taken at the next instruction)
-                c.pc = c.elr;
+                c.pc = t;
                 exception(c, EC_ILLEGAL, 0, c.pc);
                 return;
             }
@@ -897,7 +952,8 @@ inline void Machine::branchSys(Cpu& c, uint32_t i, uint64_t pc) {
             c.spsel = m & 1;
             c.nzcv = (uint32_t)s & 0xf0000000u;
             c.daif = (uint32_t)s & 0x3c0;
-            c.pc = c.elr;
+            c.btype = (uint8_t)(s >> 10 & 3);
+            c.pc = t;
             clearMonitor(c);
             return;
         }
@@ -982,6 +1038,12 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
             if (i >> 29 & 1) break;
             const unsigned opc = (i >> 10) & 63;
             if (i >> 30 & 1) {  // data processing (1 source)
+                if (rm == 1 && sf) {  // pointer authentication
+                    uint64_t r;
+                    if (!pac::dp1(c, i, r)) break;
+                    setX(c, rd, r, true);
+                    return;
+                }
                 if (rm) break;
                 const uint64_t a = X(c, rn) & ones(w);
                 uint64_t r;
@@ -1030,6 +1092,10 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
                         const int32_t x = (int32_t)a, y = (int32_t)b;
                         r = !y ? 0 : (x == INT32_MIN && y == -1) ? (uint32_t)x : (uint32_t)(x / y);
                     }
+                    break;
+                case 12:  // PACGA
+                    if (!sf) { undefined(c, i, pc); return; }
+                    r = pac::generic(c, a, rm == 31 ? XS(c, 31) : b);
                     break;
                 case 8: case 9: case 10: case 11:  // LSLV, LSRV, ASRV, RORV
                     r = shiftReg(a, opc - 8, (unsigned)(b & (w - 1)), sf);
@@ -1085,5 +1151,8 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 #include "a64ldst.inc"
 #include "a64sys.inc"
 #include "a64simd.inc"
+#include "a64sve.inc"
+#include "a64svefp.inc"
+#include "a64sve2.inc"
 #include "a64dec.inc"
 #include "a64jit.inc"

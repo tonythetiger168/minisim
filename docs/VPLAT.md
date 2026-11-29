@@ -635,13 +635,43 @@ core: `MIDR_EL1` has implementer 0. It implements Armv8.0-A at EL0 and EL1:
   before rounding, every FPCR rounding mode, the cumulative flags in FPSR,
   the alternative half-precision format (FPCR.AHP), round-to-odd for FCVTXN,
   and the reciprocal and reciprocal-square-root estimates bit for bit; the
-  saturating integer operations set FPSR.QC. Half precision is there for
-  conversions only (no FP16 arithmetic). From Armv8.1: the large-system
+  saturating integer operations set FPSR.QC. In Advanced SIMD, half
+  precision is there for conversions only (SVE has FP16 arithmetic). From Armv8.1: the large-system
   extension atomics (LDADD and the rest, SWP, CAS, CASP) and CRC32 /
   CRC32C, as `ID_AA64ISAR0_EL1` says. `ID_AA64PFR0_EL1` reports CSV2 and
   CSV3 (the model does not speculate), so Linux needs no page-table
-  isolation. Not yet: the crypto extensions, PAN and the rest of Armv8.1,
-  SVE and SME, pointer authentication, MTE, and AArch32.
+  isolation. From Armv8.3 and Armv8.5: pointer authentication (FEAT_PAuth:
+  PACIA .. XPACD, PACGA, the PAC hints, RETAA / RETAB, BRAA, BLRAA and the
+  Z forms, ERETAA / ERETAB, LDRAA / LDRAB, the five keys, SCTLR_EL1.EnIA /
+  EnIB / EnDA / EnDB, TBI and TBID) and branch target identification
+  (FEAT_BTI: BTYPE from BR, BR x16 / x17 and BLR, guarded pages from the
+  descriptors' GP bit, BTI c / j / jc and PACIASP / PACIBSP as landing
+  pads with SCTLR_EL1.BT0 / BT1, the Branch Target exception, BTYPE in
+  SPSR_EL1). `ID_AA64ISAR1_EL1` reports API and GPI: the code is an
+  IMPLEMENTATION DEFINED keyed mix, not QARMA, and a failed check leaves
+  an error code in the pointer (no FPAC). Ubuntu's 6.8 kernel reports
+  "Address authentication (IMP DEF algorithm)" and "Branch Target
+  Identification" and runs with both. From Armv9: the Scalable Vector
+  Extension, SVE and SVE2, at a vector length of 128 bits (`ID_AA64PFR0_EL1`
+  SVE, `ID_AA64ZFR0_EL1` SVEver 1; ZCR_EL1.LEN is kept and the length stays
+  128 bits): the Z, P and FFR registers (V registers are the low halves of
+  the Z registers), the CPACR_EL1.ZEN trap; the integer, predicate,
+  permute, reduction and element-count instructions; every load and store
+  (contiguous, replicating, structure, first-faulting and non-faulting with
+  FFR, gathers and scatters with vector + immediate, scalar + 32-bit and
+  64-bit offsets, prefetches as no-ops); floating point in half, single and
+  double precision (FPCR.FZ16 for half; FADDV as the architecture's pairwise
+  tree, FADDA in order; FTMAD, FTSSEL, FEXPA, FCMLA, FCADD); SVE2's widening,
+  narrowing, saturating, complex, pairwise, bitwise and histogram
+  instructions, MATCH, the two-register TBL / SPLICE / EXT, and SDOT /
+  UDOT / CDOT. WHILERW / WHILEWR follow the pseudocode (a difference below
+  one element gives all true; QEMU 8.2 gives none). Not there: the optional
+  parts (SVE2-AES, -SHA3, -SM4, -BitPerm, the 8-bit and 64-bit matrix
+  multiplies, BFloat16), FP16 arithmetic in Advanced SIMD, and SVE
+  instructions in the translator (they run one at a time). Linux reports
+  `sve` and `sve2` and keeps each process's SVE state across context
+  switches. Not yet: the crypto extensions, PAN and the rest of Armv8.1,
+  SME, MTE, and AArch32.
 - **Exceptions.** Synchronous exceptions with ESR_EL1, FAR_EL1 and ELR_EL1,
   IRQs, SP_EL0/SP_EL1 selection, EL0 traps of system registers. HVC and SMC
   from EL1 go to a built-in firmware with PSCI 1.1 (`CPU_ON`, `CPU_OFF`,
