@@ -215,6 +215,17 @@ inline void Machine::loadStore(Cpu& c, uint32_t i, uint64_t pc) {
     // Load/store register: immediate, register offset, unsigned immediate
     if ((i & 0x38000000) == 0x38000000) {
         if (!vec && !(i >> 24 & 1) && (i >> 21 & 1) && !((i >> 10) & 3)) { atomic(c, i, pc); return; }
+        if (!vec && (i >> 30) == 3 && !(i >> 24 & 1) && (i >> 21 & 1) && (i >> 10 & 1)) {  // LDRAA, LDRAB (FEAT_PAuth)
+            const uint64_t base = XS(c, rn);
+            if (!spCheck(base)) return;
+            const int64_t off = (int64_t)((uint64_t)((i >> 22 & 1) << 9 | ((i >> 12) & 0x1ff)) << 54) >> 51;
+            const uint64_t a = pac::auth(c, base, 0, (i >> 23 & 1) ? pac::DB : pac::DA, true) + (uint64_t)off;
+            uint64_t v;
+            if (!rd(c, a, 8, v)) return;
+            if (i >> 11 & 1) setXS(c, rn, a, true);
+            setX(c, rt, v, true);
+            return;
+        }
         const unsigned size = i >> 30, opc = (i >> 22) & 3;
         unsigned n, scale;
         bool load, sgn = false, to32 = false;

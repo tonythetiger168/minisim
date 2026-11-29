@@ -458,10 +458,12 @@ expect "aarch64: the same with -mt (4 host threads, the host's atomics)" 0 a64sm
 expect "aarch64: PSCI, exclusives and WFE/SEV with -mt" 0 a64smp2.out "smp: all passed"
 "$MVPLAT" "$A/lse.elf" -q > a64lse.out 2>&1; rc=$?
 expect "aarch64: Armv8.1 atomics (LDADD .. SWP, CAS, CASP) and CRC32" 0 a64lse.out "lse: all passed"
+"$MVPLAT" "$A/pac.elf" -q > a64pac.out 2>&1; rc=$?
+expect "aarch64: pointer authentication (PACIA .. LDRAA, RETAA, BLRAA) and BTI on guarded pages" 0 a64pac.out "pac: all passed"
 # Every block translated to host code at its first run (MVPLAT_JIT_HOT=1):
 # the same results and the same instruction counts as with -nojit.
 jitok=1
-for t in calc trap mmu irq smc lse; do
+for t in calc trap mmu irq smc lse pac; do
   MVPLAT_JIT_HOT=1 "$MVPLAT" "$A/$t.elf" > a64jit-$t.out 2>&1 || jitok=0
   "$MVPLAT" "$A/$t.elf" -nojit > a64nojit-$t.out 2>&1 || jitok=0
   [ "$(sed 's/ in [0-9.]* s.*//' a64jit-$t.out)" = "$(sed 's/ in [0-9.]* s.*//' a64nojit-$t.out)" ] || { jitok=0; echo "      $t differs"; }

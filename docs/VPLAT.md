@@ -640,8 +640,19 @@ core: `MIDR_EL1` has implementer 0. It implements Armv8.0-A at EL0 and EL1:
   extension atomics (LDADD and the rest, SWP, CAS, CASP) and CRC32 /
   CRC32C, as `ID_AA64ISAR0_EL1` says. `ID_AA64PFR0_EL1` reports CSV2 and
   CSV3 (the model does not speculate), so Linux needs no page-table
-  isolation. Not yet: the crypto extensions, PAN and the rest of Armv8.1,
-  SVE and SME, pointer authentication, MTE, and AArch32.
+  isolation. From Armv8.3 and Armv8.5: pointer authentication (FEAT_PAuth:
+  PACIA .. XPACD, PACGA, the PAC hints, RETAA / RETAB, BRAA, BLRAA and the
+  Z forms, ERETAA / ERETAB, LDRAA / LDRAB, the five keys, SCTLR_EL1.EnIA /
+  EnIB / EnDA / EnDB, TBI and TBID) and branch target identification
+  (FEAT_BTI: BTYPE from BR, BR x16 / x17 and BLR, guarded pages from the
+  descriptors' GP bit, BTI c / j / jc and PACIASP / PACIBSP as landing
+  pads with SCTLR_EL1.BT0 / BT1, the Branch Target exception, BTYPE in
+  SPSR_EL1). `ID_AA64ISAR1_EL1` reports API and GPI: the code is an
+  IMPLEMENTATION DEFINED keyed mix, not QARMA, and a failed check leaves
+  an error code in the pointer (no FPAC). Ubuntu's 6.8 kernel reports
+  "Address authentication (IMP DEF algorithm)" and "Branch Target
+  Identification" and runs with both. Not yet: the crypto extensions, PAN
+  and the rest of Armv8.1, SVE and SME, MTE, and AArch32.
 - **Exceptions.** Synchronous exceptions with ESR_EL1, FAR_EL1 and ELR_EL1,
   IRQs, SP_EL0/SP_EL1 selection, EL0 traps of system registers. HVC and SMC
   from EL1 go to a built-in firmware with PSCI 1.1 (`CPU_ON`, `CPU_OFF`,

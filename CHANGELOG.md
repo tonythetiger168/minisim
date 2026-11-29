@@ -46,6 +46,11 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- mvplat AArch64: pointer authentication (FEAT_PAuth: PACIA .. XPACD,
+  PACGA, the PAC hints, RETAA, BRAA, BLRAA, ERETAA, LDRAA, the keys) and
+  branch target identification (FEAT_BTI: guarded pages, landing pads, the
+  Branch Target exception), reported in `ID_AA64ISAR1_EL1` and
+  `ID_AA64PFR1_EL1`. Linux turns both on. Test `tests/vplat/a64/pac.c`.
 - `mvplat`: 3D `virtio-gpu` (`"renderer": "gfxstream"`): VIRGL, RESOURCE_BLOB and
   CONTEXT_INIT passed to the user's gfxstream library (loaded at run time),
   host-visible memory as shared memory region 1 in a 64-bit PCI BAR (the
