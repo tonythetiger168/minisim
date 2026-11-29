@@ -1983,7 +1983,7 @@ private:
         if (!e) return false;
         if (e->op == Op::Const) {
             const Val& k = e->k;
-            if (k.real || k.str || k.w < 1 || k.w > 4096 || k.x) return false;
+            if (k.real || k.str || k.w < 1 || k.w > 16384 || k.x) return false;
             for (auto& h : k.hi) if (h.x) return false;
             w = k.w;
             words.assign((size_t)(w + 63) / 64, "0ULL");
@@ -1992,7 +1992,7 @@ private:
             return true;
         }
         if (e->op == Op::Ref) {
-            if (e->at || e->sig < 0 || e->sig >= (int)sigW_.size() || sigW_[e->sig] <= 64 || sigW_[e->sig] > 4096 || isPriv(e->sig)) return false;
+            if (e->at || e->sig < 0 || e->sig >= (int)sigW_.size() || sigW_[e->sig] <= 64 || sigW_[e->sig] > 16384 || isPriv(e->sig)) return false;
             w = sigW_[e->sig];
             std::string val = "S.sigs[" + std::to_string(e->sig) + "].val";
             words.clear();
@@ -2020,7 +2020,7 @@ private:
                 for (size_t k = 0; k < sub.size(); k++) parts.push_back({sub[k], std::min(64, sw - (int)k * 64)});
                 total += sw;
             }
-            if (total > 4096) return false;
+            if (total > 16384) return false;
         }
         w = total;
         std::vector<std::string> acc((size_t)(w + 63) / 64);
@@ -2037,7 +2037,316 @@ private:
         for (auto& a : acc) words.push_back(a.empty() ? "0ULL" : "(" + a + ")");
         return true;
     }
+    // ---- 2-state values wider than 64 bits (WV<N>, expr.hpp) ----
+    // fxW: e (65 to 16384 bits) as an expression of type WV<N>, N = its
+    // words, the bits above the width 0. fxN: a result of up to 64 bits
+    // that reads such a value (a slice, a compare, a reduction). Rocket
+    // Chip's and BOOM's FPU and cache datapaths went through Val (copyBits,
+    // makeWide, heap limbs) on every 2-state pass.
+    static std::string wvT(int w) { return "WV<" + std::to_string((w + 63) / 64) + ">"; }
+    std::unordered_map<const Expr*, E> fxFail_, fxWFail_;   // within one top-level expression: known not to fit
+    int fxTmp_ = 0;
+    // kid as WV of width w (zero- or sign-extended, or cut).
+    bool fxWTo(const E& k, int w, bool sx, std::string& out, std::vector<int>& refs) {
+        std::string A;
+        FastInfo fa{};
+        if (fx(k, A, fa, refs) && fa.w >= 1 && fa.w <= 64) {
+            out = "wvFrom<" + std::to_string((w + 63) / 64) + ">((uint64_t)(" + A + "), " + std::to_string(fa.w) + ", " + (sx ? "true" : "false") + ", " + std::to_string(w) + ")";
+            return true;
+        }
+        int kw = 0;
+        bool ks = false;
+        if (!fxW(k, A, kw, ks, refs)) return false;
+        const std::string n = std::to_string((w + 63) / 64), m = std::to_string((kw + 63) / 64);
+        if (kw == w) out = A;
+        else if (kw > w) out = "wvSlice<" + n + ", " + m + ">(" + A + ", 0, " + std::to_string(w) + ")";
+        else out = "wvExt<" + n + ", " + m + ">(" + A + ", " + std::to_string(kw) + ", " + (sx ? "true" : "false") + ", " + std::to_string(w) + ")";
+        return true;
+    }
+    // A value (narrow or wide) as a C++ truth expression.
+    bool fxTruth(const E& k, std::string& out, std::vector<int>& refs) {
+        std::string A;
+        FastInfo fa{};
+        if (fx(k, A, fa, refs)) { out = "(" + A + " != 0)"; return true; }
+        int kw = 0;
+        bool ks = false;
+        if (!fxW(k, A, kw, ks, refs)) return false;
+        out = "wvAny(" + A + ")";
+        return true;
+    }
+    static bool isZeroK(const Val& k) {
+        if (k.v || k.x) return false;
+        for (auto& h : k.hi) if (h.v || h.x) return false;
+        return true;
+    }
+    // k as up to 64 bits when it is narrow, or a concatenation whose leading
+    // parts are zero constants ({16374'h0, src, 2'h0}): its low part; w its full width.
+    bool fxZext(const E& k, std::string& out, int& lw, int& w, std::vector<int>& refs) {
+        FastInfo fk{};
+        if (fx(k, out, fk, refs) && fk.w >= 1 && fk.w <= 64) { lw = w = fk.w; return true; }
+        if (k && k->op == Op::Const && !k->k.real && !k->k.str && !k->k.x && k->k.w > 64) {   // 16399'hf: set bits only in the low word
+            for (auto& h : k->k.hi) if (h.v || h.x) return false;
+            out = hex(k->k.v);
+            lw = 64;
+            w = k->k.w;
+            return true;
+        }
+        if (!k || k->op != Op::Concat || k->kids.empty()) return false;
+        size_t i = 0;
+        w = 0;
+        while (i < k->kids.size() && k->kids[i] && k->kids[i]->op == Op::Const && !k->kids[i]->k.real && !k->kids[i]->k.str && isZeroK(k->kids[i]->k))
+            w += k->kids[i++]->k.w;
+        if (i == 0 || i == k->kids.size()) return false;
+        std::string r;
+        lw = 0;
+        for (size_t j = k->kids.size(); j-- > i;) {
+            std::string P;
+            FastInfo fp{};
+            if (!fx(k->kids[j], P, fp, refs) || fp.w < 1 || lw + fp.w > 64) return false;
+            r = r.empty() ? "(uint64_t)(" + P + ")" : "(" + r + " | ((uint64_t)(" + P + ") << " + std::to_string(lw) + "))";
+            lw += fp.w;
+        }
+        w += lw;
+        out = r;
+        return true;
+    }
+    bool fxW(const E& e, std::string& out, int& w, bool& sg, std::vector<int>& refs) {
+        if (!e || fxWFail_.count(e.get())) return false;
+        if (fxW0(e, out, w, sg, refs) && w > 64 && w <= 16384) return true;
+        fxWFail_[e.get()] = e;
+        return false;
+    }
+    bool fxW0(const E& e, std::string& out, int& w, bool& sg, std::vector<int>& refs) {
+        auto tw = [&](int x) { return std::to_string(x); };
+        switch (e->op) {
+            case Op::Const: case Op::Ref: {
+                std::vector<std::string> words;
+                if (e->op == Op::Ref && (e->at || e->sig < 0 || e->sig >= (int)sigW_.size() || isRel(e->sig))) return false;
+                if (!fxWords(e, words, w, refs) || w <= 64) return false;
+                std::string a;
+                for (auto& x : words) a += (a.empty() ? "" : ", ") + x;
+                out = wvT(w) + "{{" + a + "}}";
+                sg = e->op == Op::Const ? e->k.sgn : e->sgn;
+                return true;
+            }
+            case Op::Concat: {
+                if (e->kids.empty()) return false;
+                std::string body;
+                int off = 0;
+                const std::string r = "r" + tw(fxTmp_++) + "_";
+                for (size_t i = e->kids.size(); i-- > 0;) {
+                    std::string P;
+                    FastInfo fp{};
+                    const E& ck = e->kids[i];
+                    if (ck && ck->op == Op::Const && !ck->k.real && !ck->k.str && ck->k.w > 64 && isZeroK(ck->k)) { off += ck->k.w; continue; }   // {4095'h0, x}
+                    if (fx(e->kids[i], P, fp, refs) && fp.w >= 1 && fp.w <= 64) {
+                        if (P != "0ULL" && P != "0x0ULL") body += "wvPut(" + r + ", " + tw(off) + ", (uint64_t)(" + P + "), " + tw(fp.w) + "); ";
+                        off += fp.w;
+                    } else {
+                        int kw = 0;
+                        bool ks = false;
+                        if (!fxW(e->kids[i], P, kw, ks, refs)) return false;
+                        body += "wvPutW(" + r + ", " + tw(off) + ", " + P + ", " + tw(kw) + "); ";
+                        off += kw;
+                    }
+                    if (off > 16384) return false;
+                }
+                w = off;
+                if (w <= 64) return false;
+                out = "({ " + wvT(w) + " " + r + "{}; " + body + r + "; })";
+                sg = false;
+                return true;
+            }
+            case Op::Slice: {
+                if (e->kids.size() != 1) return false;
+                w = e->hi - e->lo + 1;
+                std::string K;
+                int kw = 0;
+                bool ks = false;
+                if (w <= 64 || e->lo < 0 || !fxW(e->kids[0], K, kw, ks, refs) || e->hi >= kw) return false;
+                out = "wvSlice<" + tw((w + 63) / 64) + ", " + tw((kw + 63) / 64) + ">(" + K + ", " + tw(e->lo) + ", " + tw(w) + ")";
+                sg = false;
+                return true;
+            }
+            case Op::Resize: {
+                if (e->kids.size() != 1) return false;
+                w = e->hi;
+                if (w <= 64 || !fxWTo(e->kids[0], w, e->lo != 0, out, refs)) return false;
+                sg = e->sgn;
+                return true;
+            }
+            case Op::Not: {
+                if (e->kids.size() != 1 || !fxW(e->kids[0], out, w, sg, refs)) return false;
+                out = "wvNot(" + out + ", " + tw(w) + ")";
+                return true;
+            }
+            case Op::DynSlice: {   // v[i +: w], w over 64 bits: X when any of it is outside v
+                if (e->lo || e->kids.size() != 2) return false;
+                w = e->hi;
+                std::string K, I;
+                int kw = 0;
+                bool ks = false;
+                FastInfo fi_{};
+                if (w <= 64 || !fxW(e->kids[0], K, kw, ks, refs) || w > kw || !fx(e->kids[1], I, fi_, refs)) return false;
+                fxOor_.push_back("(uint64_t)(" + I + ") > " + tw(kw - w));
+                out = "wvSlice<" + tw((w + 63) / 64) + ", " + tw((kw + 63) / 64) + ">(" + K + ", (int)((uint64_t)(" + I + ") & 0xffffff), " + tw(w) + ")";
+                sg = false;
+                return true;
+            }
+            case Op::And: case Op::Or: case Op::Xor: case Op::Add: case Op::Sub: case Op::Mul: {
+                if (e->kids.size() != 2) return false;
+                // the widths first: a narrow side is one word
+                std::string A, B;
+                FastInfo fa{}, fb{};
+                int wa = 0, wb = 0;
+                bool sa = false, sb = false;
+                std::vector<int> scratch;
+                if (fx(e->kids[0], A, fa, scratch)) { wa = fa.w; sa = fa.sgn; } else if (!fxW(e->kids[0], A, wa, sa, scratch)) return false;
+                if (fx(e->kids[1], B, fb, scratch)) { wb = fb.w; sb = fb.sgn; } else if (!fxW(e->kids[1], B, wb, sb, scratch)) return false;
+                w = std::max(wa, wb);
+                if (w <= 64) return false;
+                const bool arith = e->op == Op::Add || e->op == Op::Sub || e->op == Op::Mul;
+                sg = sa && sb;
+                if (!fxWTo(e->kids[0], w, arith && sg, A, refs) || !fxWTo(e->kids[1], w, arith && sg, B, refs)) return false;
+                if (e->op == Op::Mul) out = "wvMul(" + A + ", " + B + ", " + tw(w) + ")";
+                else if (arith) out = "wvAdd(" + A + ", " + B + ", " + (e->op == Op::Sub ? "true" : "false") + ", " + tw(w) + ")";
+                else out = std::string(e->op == Op::And ? "wvAnd(" : e->op == Op::Or ? "wvOr(" : "wvXor(") + A + ", " + B + ")";
+                return true;
+            }
+            case Op::Mux: {
+                if (e->kids.size() != 3) return false;
+                std::string C, A, B;
+                int wa = 0, wb = 0;
+                bool sa = false, sb = false;
+                if (!fxW(e->kids[1], A, wa, sa, refs) || !fxW(e->kids[2], B, wb, sb, refs)) return false;
+                if (wa != wb || sa != sb) return false;   // v_mux returns the chosen arm as is
+                if (!fxTruth(e->kids[0], C, refs)) return false;
+                out = "(" + C + " ? " + A + " : " + B + ")";
+                w = wa;
+                sg = sa;
+                return true;
+            }
+            case Op::Shl: case Op::Shr: case Op::Asr: {
+                if (e->kids.size() != 2) return false;
+                std::string K, N;
+                if (!fxW(e->kids[0], K, w, sg, refs)) return false;
+                const int kind = e->op == Op::Shr ? 0 : e->op == Op::Shl ? 1 : sg ? 2 : 0;
+                FastInfo fn{};
+                if (fx(e->kids[1], N, fn, refs)) {
+                    out = "wvShift(" + K + ", " + tw(kind) + ", false, (uint64_t)(" + N + "), " + tw(w) + ")";
+                    return true;
+                }
+                int nw = 0;
+                bool ns = false;
+                if (!fxW(e->kids[1], N, nw, ns, refs)) return false;
+                const std::string a = "a" + tw(fxTmp_++) + "_";
+                out = "({ const auto " + a + " = " + N + "; bool big_ = false; for (int i_ = 1; i_ < " + tw((nw + 63) / 64) + "; i_++) big_ |= " + a +
+                      ".w[i_] != 0; wvShift(" + K + ", " + tw(kind) + ", big_, " + a + ".w[0], " + tw(w) + "); })";
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+    // A result of up to 64 bits from wide operands.
+    bool fxN(const E& e, std::string& out, FastInfo& fi, std::vector<int>& refs) {
+        auto tw = [&](int x) { return std::to_string(x); };
+        std::string K;
+        int kw = 0;
+        bool ks = false;
+        switch (e->op) {
+            case Op::Slice: {
+                const int w = e->hi - e->lo + 1;
+                if (e->kids.size() != 1 || w < 1 || w > 64 || e->lo < 0 || !fxW(e->kids[0], K, kw, ks, refs) || e->hi >= kw) return false;
+                const int n = (kw + 63) / 64, l0 = e->lo / 64, l1 = e->hi / 64, sh = e->lo % 64;
+                const std::string t = "t" + tw(fxTmp_++) + "_";
+                std::string v = "(" + t + ".w[" + tw(l0) + "] >> " + tw(sh) + ")";
+                if (l1 != l0) v = "(" + v + " | (" + t + ".w[" + tw(l1) + "] << " + tw(64 - sh) + "))";
+                (void)n;
+                out = "({ const auto " + t + " = " + K + "; (" + v + " & " + M(w) + "); })";
+                fi = {w, false};
+                return true;
+            }
+            case Op::Resize: {
+                const int w = e->hi;
+                if (e->kids.size() != 1 || w < 1 || w > 64 || !fxW(e->kids[0], K, kw, ks, refs)) return false;
+                out = "((" + K + ").w[0] & " + M(w) + ")";
+                fi = {w, e->sgn};
+                return true;
+            }
+            case Op::Eq: case Op::Ne: case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::CaseEq: {
+                if (e->kids.size() != 2) return false;
+                std::string A, B;
+                FastInfo fa{}, fb{};
+                int wa = 0, wb = 0;
+                bool sa = false, sb = false;
+                std::vector<int> scratch;
+                if (fx(e->kids[0], A, fa, scratch)) { wa = fa.w; sa = fa.sgn; } else if (!fxW(e->kids[0], A, wa, sa, scratch)) return false;
+                if (fx(e->kids[1], B, fb, scratch)) { wb = fb.w; sb = fb.sgn; } else if (!fxW(e->kids[1], B, wb, sb, scratch)) return false;
+                const int w = std::max(wa, wb);
+                if (w <= 64) return false;
+                if (e->op == Op::CaseEq && wa != wb) return false;
+                const bool sg = sa && sb;
+                if (!fxWTo(e->kids[0], w, sg, A, refs) || !fxWTo(e->kids[1], w, sg, B, refs)) return false;
+                if (e->op == Op::Eq || e->op == Op::CaseEq) out = "(uint64_t)wvEq(" + A + ", " + B + ")";
+                else if (e->op == Op::Ne) out = "(uint64_t)!wvEq(" + A + ", " + B + ")";
+                else {
+                    const char* o = e->op == Op::Lt ? " < 0" : e->op == Op::Le ? " <= 0" : e->op == Op::Gt ? " > 0" : " >= 0";
+                    out = "(uint64_t)(wvCmp(" + A + ", " + B + ", " + (sg ? "true" : "false") + ", " + tw(w) + ")" + o + ")";
+                }
+                fi = {1, false};
+                return true;
+            }
+            case Op::DynSlice: {   // v[i +: w] of a wide value, w up to 64
+                if (e->lo || e->kids.size() != 2) return false;
+                const int w = e->hi;
+                std::string I;
+                FastInfo fi_{};
+                if (w < 1 || w > 64 || !fxW(e->kids[0], K, kw, ks, refs) || w > kw || !fx(e->kids[1], I, fi_, refs)) return false;
+                fxOor_.push_back("(uint64_t)(" + I + ") > " + tw(kw - w));
+                const std::string t = "t" + tw(fxTmp_++) + "_";
+                out = "({ const auto " + t + " = " + K + "; wext(" + t + ".w, " + tw((kw + 63) / 64) + ", (uint64_t)(" + I + "), " + tw(w) + "); })";
+                fi = {w, false};
+                return true;
+            }
+            case Op::RedAnd: case Op::RedOr: case Op::RedXor:
+                if (e->kids.size() != 1 || !fxW(e->kids[0], K, kw, ks, refs)) return false;
+                out = e->op == Op::RedAnd ? "(uint64_t)wvAll(" + K + ", " + tw(kw) + ")" : e->op == Op::RedOr ? "(uint64_t)wvAny(" + K + ")" : "wvParity(" + K + ")";
+                fi = {1, false};
+                return true;
+            case Op::LogNot:
+                if (e->kids.size() != 1 || !fxW(e->kids[0], K, kw, ks, refs)) return false;
+                out = "(uint64_t)!wvAny(" + K + ")";
+                fi = {1, false};
+                return true;
+            case Op::LogAnd: case Op::LogOr: {
+                std::string A, B;
+                if (e->kids.size() != 2 || !fxTruth(e->kids[0], A, refs) || !fxTruth(e->kids[1], B, refs)) return false;
+                out = "(uint64_t)(" + A + (e->op == Op::LogAnd ? " & " : " | ") + B + ")";
+                fi = {1, false};
+                return true;
+            }
+            case Op::Mux: {   // narrow arms, a wide condition
+                std::string C, A, B;
+                FastInfo fa{}, fb{};
+                if (e->kids.size() != 3 || !fx(e->kids[1], A, fa, refs) || !fx(e->kids[2], B, fb, refs)) return false;
+                if (fa.w != fb.w || fa.sgn != fb.sgn || !fxTruth(e->kids[0], C, refs)) return false;
+                out = "(" + C + " ? " + A + " : " + B + ")";
+                fi = fa;
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
     bool fx(const E& e, std::string& out, FastInfo& fi, std::vector<int>& refs) {
+        if (!e || fxFail_.count(e.get())) return false;
+        if (fx0(e, out, fi, refs)) return true;
+        if (!std::getenv("MSIM_NOFXW") && fxN(e, out, fi, refs)) return true;
+        fxFail_[e.get()] = e;
+        return false;
+    }
+    bool fx0(const E& e, std::string& out, FastInfo& fi, std::vector<int>& refs) {
         if (!e) return false;
         auto kid = [&](int i, std::string& o, FastInfo& f) { return i < (int)e->kids.size() && fx(e->kids[i], o, f, refs); };
         std::string A, B, C;
@@ -2559,6 +2868,8 @@ private:
         std::vector<int> refs;
         fxOor_.clear();
         fxXg_.clear();
+        fxFail_.clear();
+        fxWFail_.clear();
         if (!fx(e, u64, fi, refs)) return false;
         // A run-time select that may fall outside its vector (the result is
         // then X): only where the caller tests the guard (dynOk_).
@@ -2583,7 +2894,23 @@ private:
         std::vector<int> refs;
         fxOor_.clear();
         fxXg_.clear();
-        if (!fx(e, f, fi, refs)) return slow;
+        fxFail_.clear();
+        fxWFail_.clear();
+        if (!fx(e, f, fi, refs)) {
+            int w = 0;
+            bool sg = false;
+            std::string X, N;
+            int xw = 0, vw = 0, nl = 0, nw = 0;
+            if (std::getenv("MSIM_NOFXW")) return slow;
+            if (e->op == Op::Shl && e->kids.size() == 2 && fxZext(e->kids[0], X, xw, vw, refs) && vw > 64 && fxZext(e->kids[1], N, nl, nw, refs)) {
+                // {0, x} << n of any width (TileLink monitors' 16 Kbit source tables): x placed at bit n
+                f = "vShlField(" + X + ", " + std::to_string(xw) + ", " + N + ", " + std::to_string(vw) + ")";
+                w = vw;
+            } else if (!fxW(e, f, w, sg, refs)) return slow;
+            else
+                f = "wvVal(" + f + ", " + std::to_string(w) + ", " + (sg ? "true" : "false") + ")";
+            fi = {-1, sg};
+        }
         std::sort(refs.begin(), refs.end());
         refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
         std::string g;
@@ -2591,7 +2918,7 @@ private:
         for (auto& x : fxXg_) g += (g.empty() ? "" : " | ") + x;
         if (!g.empty()) g = "(" + g + ") == 0";
         for (auto& c : fxOor_) g += (g.empty() ? "" : " && ") + ("!(" + c + ")");
-        std::string val = "Val{" + f + ", 0, " + std::to_string(fi.w) + ", 0, " + (fi.sgn ? "true" : "false") + "}";
+        std::string val = fi.w < 0 ? f : "Val{" + f + ", 0, " + std::to_string(fi.w) + ", 0, " + (fi.sgn ? "true" : "false") + "}";
         if (g.empty()) return val;
         return "(" + g + " ? " + val + " : " + slow + ")";
     }
