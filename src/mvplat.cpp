@@ -31,6 +31,7 @@
 #include "vp/json.hpp"
 #include "vp/machine.hpp"
 #include "vp/a64machine.hpp"
+#include "vp/x86dev.hpp"
 #include "vp/pl011.hpp"
 #include "vp/virtio.hpp"
 #include "vp/pci.hpp"
@@ -611,6 +612,7 @@ bool bootOs(Machine& m, const Options& o) {
 }
 
 #include "mvplat_a64.inc"
+#include "mvplat_x86.inc"
 
 }  // namespace
 
@@ -710,7 +712,7 @@ int main(int argc, char** argv) {
     {
         std::string text;
         fs::path dir = fs::current_path();
-        bool a64 = false;
+        bool a64 = false, x86 = false;
         if (!o.platform.empty()) {
             std::ifstream in(o.platform);
             if (in) {
@@ -721,12 +723,24 @@ int main(int argc, char** argv) {
                 try {
                     json::Value pl = json::parse(text);
                     a64 = pl.get("arch") && pl.get("arch")->str() == "aarch64";
+                    x86 = pl.get("arch") && pl.get("arch")->str() == "x86_64";
                 } catch (...) {}
             }
         } else {
             const std::string prog = !o.elf.empty() ? o.elf : o.kernel;
             a64 = !prog.empty() && a64File(prog);
-            text = kBuiltinA64;
+            x86 = !prog.empty() && !a64 && x86File(prog);
+            text = x86 ? kBuiltinX86 : kBuiltinA64;
+        }
+        if (x86) {
+            try {
+                if (!o.bios.empty()) throw std::runtime_error("-bios: the x86-64 platform loads the kernel itself (no firmware yet)");
+                return runX86(o, text, dir);
+            } catch (std::exception& e) {
+                fflush(stdout);
+                std::cerr << "mvplat: " << e.what() << "\n";
+                return 2;
+            }
         }
         if (a64) {
             try {
