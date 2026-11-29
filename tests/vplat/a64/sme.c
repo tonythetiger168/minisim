@@ -45,10 +45,10 @@ static float f32n[4], f32m[4];
 
 int main(int cpu) {
     (void)cpu;
-    check("ID_AA64PFR1_EL1 SME", (SYSREG_READ(id_aa64pfr1_el1) >> 24 & 15) == 1);
+    check("ID_AA64PFR1_EL1 SME (2: SME2)", (SYSREG_READ(id_aa64pfr1_el1) >> 24 & 15) == 2);
     const uint64_t smfr = SYSREG_READ(s3_0_c0_c4_5);
     check("ID_AA64SMFR0_EL1: FA64 I16I64 F64F64 I8I32 F16F32 B16F32 F32F32",
-          (smfr >> 63) && (smfr >> 52 & 15) == 15 && (smfr >> 48 & 1) && (smfr >> 36 & 15) == 15 && (smfr >> 32 & 15) == 13);
+          (smfr >> 63) && (smfr >> 52 & 15) == 15 && (smfr >> 48 & 1) && (smfr >> 36 & 15) == 15 && (smfr >> 32 & 13) == 13);
 
     // CPACR_EL1.SMEN 0: SMSTART traps, SMTC 0
     traps = 0;

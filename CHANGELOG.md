@@ -46,6 +46,16 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- mvplat AArch64: SME2 (FEAT_SME2 with the I16I32 and BI32I32 forms): ZT0
+  (LDR, STR, ZERO, MOVT, LUTI2, LUTI4, SMCR_EL1.EZT0), multi-vector MOVA, the
+  ZA array operations on vector groups (accumulate, FMLA, the four-way,
+  two-way and vertical dot products, the multiply-add long forms),
+  predicate-as-counter registers and the multi-vector loads and stores, the
+  multi-vector min / max, shifts, clamps, conversions, narrowing, ZIP / UZP
+  and SEL, BMOPA and the two-way outer products. The decode tables are
+  generated from Arm's specification in Sail (`tools/vp/sme2gen.sh`). Linux
+  (GKI 6.12) reports `sme2`. Tests: `tests/vplat/a64/sme2.c`, and
+  `sme2cov.c` runs every encoding form.
 - mvplat AArch64: SME at a streaming vector length of 128 bits (FEAT_SME,
   FEAT_SME_I16I64, FEAT_SME_F64F64, FEAT_SME_FA64): PSTATE.SM and PSTATE.ZA
   (SMSTART, SMSTOP, SVCR), SMCR_EL1, TPIDR2_EL0, the CPACR_EL1.SMEN trap and

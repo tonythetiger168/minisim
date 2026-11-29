@@ -27,6 +27,7 @@
 namespace vp {
 namespace a64 {
 
+enum class S2 : uint16_t;  // the SME2 operations (a64sme2dec.inc)
 class Machine : public Platform {
 public:
     Bus bus;
@@ -779,6 +780,12 @@ public:
     bool smeInSve(Cpu& c, uint32_t i, uint64_t pc);
     bool smeAllowed(Cpu& c, uint64_t pc, bool fp);
     bool smeCheck(Cpu& c, uint64_t pc, bool needSm, bool needZa);
+    bool zt0Check(Cpu& c, uint64_t pc, bool needSm);
+    bool sme2(Cpu& c, uint32_t i, uint64_t pc);
+    bool sme2InSve(Cpu& c, uint32_t i, uint64_t pc);
+    bool zaArray(Cpu& c, uint32_t i, uint64_t pc, S2 op);
+    bool arith2(Cpu& c, uint32_t i, uint64_t pc, S2 op);
+    bool sveExtra2(Cpu& c, uint32_t i, uint64_t pc, S2 op);
     void setSvcr(Cpu& c, unsigned v);
     bool streamingTrap(Cpu& c, uint32_t i, uint64_t pc);
     bool sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint32_t i, uint64_t pc);
@@ -1163,5 +1170,8 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 #include "a64svefp.inc"
 #include "a64sve2.inc"
 #include "a64sme.inc"
+#include "a64sme2dec.inc"
+#include "a64sme2par.inc"
+#include "a64sme2.inc"
 #include "a64dec.inc"
 #include "a64jit.inc"
