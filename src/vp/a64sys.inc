@@ -37,6 +37,12 @@ inline void Machine::system(Cpu& c, uint32_t i, uint64_t pc) {
             return;
         }
         if (crn == 4 && rt == 31) {  // MSR (immediate)
+            if (op1 == 3 && op2 == 3 && (crm >> 1) && (crm >> 1) < 4) {  // SMSTART, SMSTOP (MSR SVCRSM, SVCRZA, SVCRSMZA)
+                if (!smeAllowed(c, pc, false)) return;
+                const unsigned which = crm >> 1, val = crm & 1 ? 3u : 0u;
+                setSvcr(c, (c.svcr & ~which) | (val & which));
+                return;
+            }
             if (c.el == 0 && !(op1 == 3 && (op2 == 6 || op2 == 7) && (c.sctlr >> 9 & 1))) { undefined(c, i, pc); return; }
             switch (op1 << 3 | op2) {
                 case 0x05: c.spsel = crm & 1; return;                        // SPSel
@@ -79,6 +85,8 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
             case SR(3, 3, 4, 2, 0): case SR(3, 3, 4, 4, 0): case SR(3, 3, 4, 4, 1): case SR(3, 3, 13, 0, 2):
                 ok = true; break;                                                  // NZCV, FPCR, FPSR, TPIDR_EL0
             case SR(3, 3, 13, 0, 3): ok = !write; break;                           // TPIDRRO_EL0
+            case SR(3, 3, 4, 2, 2): ok = true; break;                              // SVCR (SMEN checked below)
+            case SR(3, 3, 13, 0, 5): ok = c.sctlr >> 60 & 1; break;                // TPIDR2_EL0 (EnTP2)
             case SR(3, 3, 4, 2, 1): ok = c.sctlr >> 9 & 1; break;                  // DAIF (UMA)
             case SR(3, 3, 0, 0, 1): ok = !write && (c.sctlr >> 15 & 1); break;     // CTR_EL0 (UCT)
             case SR(3, 3, 0, 0, 7): ok = !write; break;                            // DCZID_EL0
@@ -110,7 +118,12 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 0, 0, 4, 4): ok = ro(1); break;                    // ID_AA64ZFR0_EL1: SVE2
         case SR(3, 0, 0, 6, 0): ok = ro(2u << 20 | 1u << 16); break;  // ID_AA64ISAR0_EL1: LSE atomics, CRC32
         case SR(3, 0, 0, 6, 1): ok = ro(1u << 28 | 1u << 8); break;   // ID_AA64ISAR1_EL1: GPI, API (PAuth, IMPLEMENTATION DEFINED algorithm)
-        case SR(3, 0, 0, 4, 1): ok = ro(1); break;                    // ID_AA64PFR1_EL1: BT
+        case SR(3, 0, 0, 4, 1): ok = ro(2u << 24 | 1); break;         // ID_AA64PFR1_EL1: SME 2 (SME2), BT
+        case SR(3, 0, 0, 4, 5):  // ID_AA64SMFR0_EL1: FA64, SMEver 1 (SME2), I16I64, F64F64, I16I32, I8I32, F16F32, B16F32, BI32I32, F32F32
+            ok = ro(1ull << 63 | 1ull << 56 | 0xfull << 52 | 1ull << 48 | 5ull << 44 | 0xfull << 36 | 1ull << 35 | 1ull << 34 |
+                    1ull << 33 | 1ull << 32);
+            break;
+        case SR(3, 1, 0, 0, 6): ok = ro(0); break;                     // SMIDR_EL1: no priorities (SMPS 0)
         case SR(3, 0, 0, 5, 0): ok = ro(0x6); break;                   // ID_AA64DFR0_EL1: Armv8.0 debug, no PMU
         case SR(3, 0, 0, 7, 0): ok = ro(0xf0 << 20 | 0x2 << 4 | 0x2); break;  // ID_AA64MMFR0_EL1: 40-bit PA, 16-bit ASID, 4K only
         case SR(3, 3, 0, 0, 1): ok = ro(1ull << 31 | 1ull << 29 | 1ull << 28 | 4u << 24 | 4u << 20 | 4u << 16 | 3u << 14 | 4u); break;  // CTR_EL0: DIC, IDC, 64-byte lines
@@ -135,7 +148,14 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
             } else v = c.sctlr;
             break;
         case SR(3, 0, 1, 0, 1): ok = rw(c.actlr); break;
-        case SR(3, 0, 1, 0, 2): ok = rw(c.cpacr, 3u << 20 | 3u << 16); break;  // CPACR_EL1: FPEN, ZEN
+        case SR(3, 0, 1, 0, 2): ok = rw(c.cpacr, 3u << 24 | 3u << 20 | 3u << 16); break;  // CPACR_EL1: SMEN, FPEN, ZEN
+        case SR(3, 0, 1, 2, 6): ok = rw(c.smcr, 1u << 31 | 1u << 30 | 15); break;  // SMCR_EL1: FA64, EZT0, LEN kept; the length is 128 bits
+        case SR(3, 0, 1, 2, 4): if (!write) v = 0; break;             // SMPRI_EL1: RES0 (SMPS 0)
+        case SR(3, 3, 4, 2, 2):                                        // SVCR
+            if (!smeAllowed(c, pc, false)) return false;
+            if (write) setSvcr(c, (unsigned)v & 3); else v = c.svcr;
+            break;
+        case SR(3, 3, 13, 0, 5): ok = rw(c.tpidr2); break;             // TPIDR2_EL0
         case SR(3, 0, 1, 2, 0): ok = rw(c.zcr, 15); break;            // ZCR_EL1: LEN kept; the length is 128 bits
         case SR(3, 0, 2, 0, 0): ok = rw(c.ttbr0); if (write) c.flushFast(); break;
         case SR(3, 0, 2, 0, 1): ok = rw(c.ttbr1); if (write) c.flushFast(); break;

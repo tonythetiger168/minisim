@@ -70,8 +70,10 @@ inline unsigned popc(uint64_t v) { return (unsigned)__builtin_popcountll(v); }
 
 }  // namespace sve
 
-// SVE instructions trap by CPACR_EL1.ZEN, then FPEN. False: trapped.
+// SVE instructions trap by CPACR_EL1.ZEN (in streaming mode SMEN), then
+// FPEN. False: trapped.
 inline bool Machine::sveAllowed(Cpu& c, uint64_t pc) {
+    if (c.svcr & 1) return smeAllowed(c, pc, true);  // streaming mode: SMEN instead
     const unsigned zen = (unsigned)(c.cpacr >> 16) & 3;
     if (!(zen == 3 || (zen == 1 && c.el == 1))) {
         exception(c, EC_SVE, 0, pc);
@@ -83,6 +85,7 @@ inline bool Machine::sveAllowed(Cpu& c, uint64_t pc) {
 // The SVE encoding space (bits 28:25 = 0010).
 inline void Machine::sve(Cpu& c, uint32_t i, uint64_t pc) {
     using namespace sve;
+    if (smeInSve(c, i, pc) || sme2InSve(c, i, pc)) return;
     if (!sveAllowed(c, pc)) return;
     const unsigned sz = (i >> 22) & 3, zd = i & 31, zn = (i >> 5) & 31, zm = (i >> 16) & 31, pg = (i >> 10) & 7;
     u128* z = c.v;

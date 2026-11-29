@@ -462,10 +462,16 @@ expect "aarch64: Armv8.1 atomics (LDADD .. SWP, CAS, CASP) and CRC32" 0 a64lse.o
 expect "aarch64: pointer authentication (PACIA .. LDRAA, RETAA, BLRAA) and BTI on guarded pages" 0 a64pac.out "pac: all passed"
 "$MVPLAT" "$A/sve.elf" -q > a64sve.out 2>&1; rc=$?
 expect "aarch64: SVE2 at 128 bits: the ZEN trap, ZCR_EL1, first-faulting and non-faulting loads, WHILERW / WHILEWR" 0 a64sve.out "sve: all passed"
+"$MVPLAT" "$A/sme.elf" -q > a64sme.out 2>&1; rc=$?
+expect "aarch64: SME: SMEN, streaming and ZA traps, SMSTART / SMSTOP, ZA loads and stores, integer and FP outer products" 0 a64sme.out "sme: all passed"
+"$MVPLAT" "$A/sme2.elf" -q > a64sme2.out 2>&1; rc=$?
+expect "aarch64: SME2: ZT0, LUTI, multi-vector MOVA, ZA vector groups, counter predicates, multi-vector ops and loads" 0 a64sme2.out "sme2: all passed"
+"$MVPLAT" "$A/sme2cov.elf" -q > a64sme2cov.out 2>&1; rc=$?
+expect "aarch64: every SME2 encoding form decodes (about 520 forms)" 0 a64sme2cov.out "sme2cov: all passed"
 # Every block translated to host code at its first run (MVPLAT_JIT_HOT=1):
 # the same results and the same instruction counts as with -nojit.
 jitok=1
-for t in calc trap mmu irq smc lse pac sve; do
+for t in calc trap mmu irq smc lse pac sve sme sme2; do
   MVPLAT_JIT_HOT=1 "$MVPLAT" "$A/$t.elf" > a64jit-$t.out 2>&1 || jitok=0
   "$MVPLAT" "$A/$t.elf" -nojit > a64nojit-$t.out 2>&1 || jitok=0
   [ "$(sed 's/ in [0-9.]* s.*//' a64jit-$t.out)" = "$(sed 's/ in [0-9.]* s.*//' a64nojit-$t.out)" ] || { jitok=0; echo "      $t differs"; }
@@ -490,6 +496,12 @@ if [ -n "$QEMU_A64" ] && command -v clang > /dev/null 2>&1 && command -v ld.lld 
   if SVE=1 bash "$T/a64/difftest/difftest.sh" "$MVPLAT" "$QEMU_A64" difftest-sve 41 800 8 > difftest-sve.out 2>&1; then
     ok "aarch64: 800 random SVE / SVE2 blocks (integer, predicates, loads and stores, gathers, floating point) agree with qemu-aarch64"
   else bad "aarch64: random SVE blocks differ from qemu-aarch64"; tail -30 difftest-sve.out | sed 's/^/      /'; fi
+  if SME=1 bash "$T/a64/difftest/difftest.sh" "$MVPLAT" "$QEMU_A64" difftest-sme 51 800 8 > difftest-sme.out 2>&1; then
+    ok "aarch64: 800 random blocks in streaming mode (SME outer products, MOVA, tile loads and stores, streaming SVE) agree with qemu-aarch64"
+  else bad "aarch64: random SME blocks differ from qemu-aarch64"; tail -30 difftest-sme.out | sed 's/^/      /'; fi
+  if bash "$T/a64/difftest/fa64.sh" "$MVPLAT" "$QEMU_A64" difftest-fa64 7 4000 > difftest-fa64.out 2>&1; then
+    ok "aarch64: the instructions illegal in streaming mode without FA64 (SMTC 1) are the ones qemu-aarch64 refuses"
+  else bad "aarch64: streaming-mode legality differs from qemu-aarch64"; tail -30 difftest-fa64.out | sed 's/^/      /'; fi
 else
   echo "skip  aarch64 random blocks: needs qemu-aarch64, clang and ld.lld"
 fi
