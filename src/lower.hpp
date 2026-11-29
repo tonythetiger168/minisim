@@ -2312,7 +2312,7 @@ struct Lowerer {
             lw.externImpl = im->impl;
             lw.emitUserCall(call, false);
             lw.finishImplicit();
-            store->push_back(std::make_unique<Prog>(std::move(lw.prog)));
+            store->push_back(std::make_unique<Prog>(std::move(lw.prog.fit())));
             f.branches.push_back(store->back().get());
         }
         prog.emit(f);
@@ -7602,7 +7602,7 @@ struct Lowerer {
                         if (sub->kind == TimingControlKind::SignalEvent && sub->as<SignalEventControl>().iffCondition)
                             unsupported("iff in an event list");
                 Instr i; i.k = IK::WaitEdge;
-                collectEvents(t, i.events);
+                collectEvents(t, i.events.vec());
                 i.sig = i.events[0].first;
                 i.edge = i.events[0].second;
                 size_t top = prog.emit(i);
@@ -7894,7 +7894,7 @@ struct Lowerer {
         lw.prog.emit(waitInstr(ev));
         build(lw);
         Instr j; j.k = IK::Jmp; j.target = 0; lw.prog.emit(j);
-        store->push_back(std::make_unique<Prog>(std::move(lw.prog)));
+        store->push_back(std::make_unique<Prog>(std::move(lw.prog.fit())));
         Instr f; f.k = IK::Fork; f.join = 2;
         f.branches.push_back(store->back().get());
         f.blays.push_back(nullptr);
@@ -9141,7 +9141,7 @@ struct Lowerer {
         i.args.push_back(t);
         if (!args.empty()) {
             i.fmt += "\n";
-            formatInto(args, 'd', i.fmt, i.args);
+            formatInto(args, 'd', i.fmt, i.args.vec());
         }
         prog.emit(i);
         if (n == "$fatal") {
@@ -10251,7 +10251,7 @@ struct Lowerer {
             i.fd = expr(*fargs[0]);
             fargs = fargs.subspan(1);
         }
-        formatInto(fargs, dflt, i.fmt, i.args);
+        formatInto(fargs, dflt, i.fmt, i.args.vec());
         prog.emit(i);
     }
 
@@ -10699,7 +10699,7 @@ struct Lowerer {
             slots.push_back(k);
             x = k;
         }
-        store->push_back(std::make_unique<Prog>(std::move(lw.prog)));
+        store->push_back(std::make_unique<Prog>(std::move(lw.prog.fit())));
         asserts()[id].fail = store->back().get();
         asserts()[id].failCap = std::move(caps);
         asserts()[id].failSlot = std::move(slots);
@@ -11067,7 +11067,7 @@ struct Lowerer {
             lw.prog.emit(n);
         }
         lw.finishImplicit();
-        store->push_back(std::make_unique<Prog>(std::move(lw.prog)));
+        store->push_back(std::make_unique<Prog>(std::move(lw.prog.fit())));
         f.branches.push_back(store->back().get());
         prog.emit(f);
     }
@@ -11845,7 +11845,7 @@ struct Lowerer {
                     // branch block> ends that branch.
                     if (b.blockSymbol && !b.blockSymbol->name.empty()) lw.prog.roots.push_back(rootId(b.blockSymbol));
                     if (const auto* nb = namedSeq(st)) lw.prog.roots.push_back(rootId(nb));
-                    store->push_back(std::make_unique<Prog>(std::move(lw.prog)));
+                    store->push_back(std::make_unique<Prog>(std::move(lw.prog.fit())));
                     f.branches.push_back(store->back().get());
                 };
                 if (b.body.kind == StatementKind::List) {
@@ -13472,7 +13472,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
                 L.prog.emit(waitInstr(ev));
                 Instr j; j.k = IK::Jmp; j.target = 0; L.prog.emit(j);
             }
-            out.procs.push_back({std::move(L.prog), loops, "resolve"});
+            out.procs.push_back({std::move(L.prog.fit()), loops, "resolve"});
         }
     }
 
@@ -13512,7 +13512,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
                 lw.prog.emit(waitInstr(rs));
                 Instr j; j.k = IK::Jmp; j.target = 0; lw.prog.emit(j);
             }
-            out.procs.push_back({std::move(lw.prog), !rs.empty(), "assign"});
+            out.procs.push_back({std::move(lw.prog.fit()), !rs.empty(), "assign"});
             return;
         }
         // A continuous assign to part of a variable (a bit, a slice, a member of a
@@ -13527,7 +13527,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
                 lw.prog.emit(waitInstr(rs));
                 Instr j; j.k = IK::Jmp; j.target = 0; lw.prog.emit(j);
             }
-            out.procs.push_back({std::move(lw.prog), loops, "assign", curScope, curPort, curPortDir,
+            out.procs.push_back({std::move(lw.prog.fit()), loops, "assign", curScope, curPort, curPortDir,
                                  program, checkerDepth > 0});
             return;
         }
@@ -13549,7 +13549,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
             lw.prog.emit(waitInstr(rs));
             Instr j; j.k = IK::Jmp; j.target = 0; lw.prog.emit(j);
         }
-        out.procs.push_back({std::move(lw.prog), loops, "assign", curScope, curPort, curPortDir,
+        out.procs.push_back({std::move(lw.prog.fit()), loops, "assign", curScope, curPort, curPortDir,
                              program, checkerDepth > 0});
     }
 
@@ -14510,7 +14510,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
             lw.prog.emit(waitInstr(rs));
             Instr j; j.k = IK::Jmp; j.target = top; lw.prog.emit(j);
         }
-        out.procs.push_back({std::move(lw.prog), loops, "udp"});
+        out.procs.push_back({std::move(lw.prog.fit()), loops, "udp"});
         out.udps.push_back(std::move(tab));
         driveOut(*ports[0], ref(state), s0, s1);
     }
@@ -14589,7 +14589,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
                 loops = true;
             }
         }
-        out.procs.push_back({std::move(lw.prog), loops, "tran"});
+        out.procs.push_back({std::move(lw.prog.fit()), loops, "tran"});
     }
 
     // The child's formal signal. A null port (no internal connection) is skipped.
@@ -14634,7 +14634,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         t.k = IK::Tran;
         t.sig = id;
         lw.prog.emit(t);
-        out.procs.push_back({std::move(lw.prog), false, "tran"});
+        out.procs.push_back({std::move(lw.prog.fit()), false, "tran"});
         return true;
     }
     // An inout port on a concatenation of net bits (`.pad({p[1], p[0]})`, as
@@ -14691,7 +14691,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
             t.sig = id;
             lw.prog.emit(t);
         }
-        out.procs.push_back({std::move(lw.prog), false, "tran"});
+        out.procs.push_back({std::move(lw.prog.fit()), false, "tran"});
         return true;
     }
     std::optional<Formal> portFormal(const slang::ast::PortSymbol& ps) {
@@ -15127,7 +15127,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
             lw.prog.emit(waitInstr(rs));
             Instr j; j.k = IK::Jmp; j.target = 0; lw.prog.emit(j);
         }
-        out.procs.push_back({std::move(lw.prog), loops, "always_comb", curScope});
+        out.procs.push_back({std::move(lw.prog.fit()), loops, "always_comb", curScope});
     }
     // -xprop configuration file: whether the instance around p is on.
     static bool xpropHere(const slang::ast::Symbol& p) {
@@ -15170,7 +15170,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         // A final block (9.2.3) runs once, after the last time slot. slang
         // already rejects delays and event waits in it.
         if (p.procedureKind == ProceduralBlockKind::Final) {
-            out.finals.push_back({std::move(lw.prog), false, "final"});
+            out.finals.push_back({std::move(lw.prog.fit()), false, "final"});
             return;
         }
         bool loops = p.procedureKind != ProceduralBlockKind::Initial;
@@ -15189,7 +15189,7 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         if (loops && p.procedureKind == ProceduralBlockKind::Always && !lw.prog.code.empty() &&
             lw.prog.code[0].k == IK::WaitEdge)
             lw.prog.alwaysTop = true;
-        out.procs.push_back({std::move(lw.prog), loops, std::string(slang::ast::toString(p.procedureKind)),
+        out.procs.push_back({std::move(lw.prog.fit()), loops, std::string(slang::ast::toString(p.procedureKind)),
                              curScope, {}, -1,
                              p.procedureKind == ProceduralBlockKind::Initial ? program : -1, checkerDepth > 0});
     }
@@ -16180,7 +16180,7 @@ inline LowerResult lower(slang::ast::Compilation& comp, MkSig mkSig,
             lw.current = sub;
             if (sub->cls->builtin) lw.builtinMethod(*sub->cls, *sub);
             else lw.ctorBody(*sub->cls, sub->sym ? &sub->sym->getBody() : nullptr);
-            *sub->prog = std::move(lw.prog);
+            *sub->prog = std::move(lw.prog.fit());
             sub->prog->sub = sub->sym;
             continue;
         }
@@ -16204,7 +16204,7 @@ inline LowerResult lower(slang::ast::Compilation& comp, MkSig mkSig,
         }
         if (blockIds().targets.count(sub->sym))   // a task some disable names (9.6.2)
         { lw.prog.spans.push_back({blockIds().of(sub->sym), 0, SIZE_MAX}); anySpans() = true; }
-        *sub->prog = std::move(lw.prog);
+        *sub->prog = std::move(lw.prog.fit());
         sub->prog->sub = sub->sym;   // VPI frames (38.36.1)
         if (!sub->lay) {   // its static variables: callers are not sensitive to them
             struct Walk {

@@ -284,6 +284,59 @@ struct DpiActual {
     int pw = 0;   // a packed open formal (bit []): the actual's packed width
 };
 
+
+// A std::vector that takes 8 bytes while empty: an Instr has a dozen list
+// fields of which an instruction uses one or two, and a large design has
+// millions of instructions. Iterators are plain pointers.
+template <class T> struct LVec {
+    std::unique_ptr<std::vector<T>> p;
+    LVec() = default;
+    LVec(const LVec& o) : p(o.p && !o.p->empty() ? std::make_unique<std::vector<T>>(*o.p) : nullptr) {}
+    LVec(LVec&&) noexcept = default;
+    LVec(const std::vector<T>& v) { if (!v.empty()) p = std::make_unique<std::vector<T>>(v); }
+    LVec(std::vector<T>&& v) { if (!v.empty()) p = std::make_unique<std::vector<T>>(std::move(v)); }
+    LVec(std::initializer_list<T> l) { if (l.size()) p = std::make_unique<std::vector<T>>(l); }
+    LVec& operator=(const LVec& o) { if (this != &o) p = o.p && !o.p->empty() ? std::make_unique<std::vector<T>>(*o.p) : nullptr; return *this; }
+    LVec& operator=(LVec&&) noexcept = default;
+    LVec& operator=(const std::vector<T>& v) { p = v.empty() ? nullptr : std::make_unique<std::vector<T>>(v); return *this; }
+    LVec& operator=(std::vector<T>&& v) { p = v.empty() ? nullptr : std::make_unique<std::vector<T>>(std::move(v)); return *this; }
+    LVec& operator=(std::initializer_list<T> l) { p = l.size() ? std::make_unique<std::vector<T>>(l) : nullptr; return *this; }
+    std::vector<T>& vec() { if (!p) p = std::make_unique<std::vector<T>>(); return *p; }
+    const std::vector<T>& vec() const { static const std::vector<T> none; return p ? *p : none; }
+    operator const std::vector<T>&() const { return vec(); }
+    size_t size() const { return p ? p->size() : 0; }
+    bool empty() const { return !p || p->empty(); }
+    T* begin() { return p ? p->data() : nullptr; }
+    T* end() { return p ? p->data() + p->size() : nullptr; }
+    const T* begin() const { return p ? p->data() : nullptr; }
+    const T* end() const { return p ? p->data() + p->size() : nullptr; }
+    T* data() { return begin(); }
+    const T* data() const { return begin(); }
+    T& operator[](size_t i) { return (*p)[i]; }
+    const T& operator[](size_t i) const { return (*p)[i]; }
+    T& at(size_t i) { return vec().at(i); }
+    const T& at(size_t i) const { return vec().at(i); }
+    T& front() { return p->front(); }
+    const T& front() const { return p->front(); }
+    T& back() { return p->back(); }
+    const T& back() const { return p->back(); }
+    void push_back(const T& x) { vec().push_back(x); }
+    void push_back(T&& x) { vec().push_back(std::move(x)); }
+    template <class... A> T& emplace_back(A&&... a) { return vec().emplace_back(std::forward<A>(a)...); }
+    void pop_back() { p->pop_back(); }
+    void clear() { p.reset(); }
+    void resize(size_t n) { if (n || p) vec().resize(n); }
+    void resize(size_t n, const T& x) { if (n || p) vec().resize(n, x); }
+    void reserve(size_t n) { if (n) vec().reserve(n); }
+    template <class It> void assign(It a, It b) { vec().assign(a, b); }
+    T* insert(const T* pos, const T& x) { auto& v = vec(); size_t k = pos ? pos - v.data() : 0; v.insert(v.begin() + k, x); return v.data() + k; }
+    template <class It> T* insert(const T* pos, It a, It b) { auto& v = vec(); size_t k = pos ? pos - v.data() : 0; v.insert(v.begin() + k, a, b); return v.data() + k; }
+    T* erase(const T* pos) { auto& v = *p; size_t k = pos - v.data(); v.erase(v.begin() + k); return v.data() + k; }
+    T* erase(const T* a, const T* b) { if (a == b) return const_cast<T*>(a); auto& v = *p; size_t k = a - v.data(), m = b - v.data(); v.erase(v.begin() + k, v.begin() + m); return v.data() + k; }
+    bool operator==(const LVec& o) const { return vec() == o.vec(); }
+    bool operator==(const std::vector<T>& o) const { return vec() == o; }
+};
+
 struct Instr {
     IK k = IK::Jmp;
     int sig = -1;
@@ -298,21 +351,21 @@ struct Instr {
     int gate = -1;        // a gate or UDP output driver: its gateRecs() entry (SDF DEVICE, 32.4.1)
     uint8_t s0 = STR_STRONG, s1 = STR_STRONG;  // that driver's 0-strength and 1-strength
     int hi = -1, lo = 0;  // Assign/Nba: hi >= 0 means partial write sig[hi:lo]
-    std::vector<std::pair<int, Edge>> events;  // WaitEdge with 2+ events: @(a or b ...)
+    LVec<std::pair<int, Edge>> events;  // WaitEdge with 2+ events: @(a or b ...)
     // Display/Strobe/Monitor. `args` are read when the line is printed, so a
     // $strobe/$monitor sees values after NBA. %b, %d, %%, and other text.
     std::string fmt;
     bool nonl = false;    // Display from $write: no newline at the end
     E fd;                 // Strobe / Monitor from $fstrobe / $fmonitor: the descriptor (21.3.2)
-    std::vector<E> args;
+    LVec<E> args;
     const Prog* callee = nullptr; // Call
-    std::vector<const Prog*> branches;  // Fork
+    LVec<const Prog*> branches;  // Fork
     int join = 0;                       // Fork: 0 join, 1 join_any, 2 join_none
     // Assign/Nba to an array element chosen at run time: the target is
     // arr->base + offset(aidx). An invalid index skips the write (7.4.6).
     // ReadMem: arr is the memory, args hold [start [, finish]], hex selects $readmemh.
     std::shared_ptr<const ArrShape> arr;
-    std::vector<E> aidx;
+    LVec<E> aidx;
     // Assign/Nba to a bit chosen at run time (v[i] = ...): hi = lo = bidx.
     // With pw > 0 it is v[bidx +: pw] (or -: when pdown).
     E bidx;
@@ -326,8 +379,8 @@ struct Instr {
     int dcmd = 0, dsrc = -1, dres = -1, dkey = -1, dyn = -1;
     // A driver (drv >= 0) with a delay (10.3.3, 28.16): 1 to 3 values in
     // ticks, rise / fall / turn-off. Updates are inertial.
-    std::vector<uint64_t> dly;
-    std::vector<E> dlyE;   // assign #(expr) (10.3.3): the delays in ticks, read at each change
+    LVec<uint64_t> dly;
+    LVec<E> dlyE;   // assign #(expr) (10.3.3): the delays in ticks, read at each change
     int pw = 0;
     bool pdown = false;
     bool armNow = false;   // Fork: start the branches now, before the parent goes on (a <= @(e) b arms its wait at once)
@@ -343,18 +396,18 @@ struct Instr {
     // Dump with DC_VARS: the scopes and variables named by $dumpvars, as
     // signal-name prefixes relative to the top ("" is the top, "u1." an
     // instance); `second` is true for a variable (an exact name).
-    std::vector<std::pair<std::string, bool>> dsel;
+    LVec<std::pair<std::string, bool>> dsel;
     // Frames (expr.hpp). Call: when `lay` is set the callee is automatic and
     // runs in a new frame of that shape; `init` gives each argument slot its
     // value, evaluated in the caller before the switch. Fork: `blays` is the
     // frame shape of each branch, and `lay` with `init` a frame for the fork
     // block's own automatic variables, shared by its branches (9.3.2).
     const FrameLayout* lay = nullptr;
-    std::vector<std::pair<int, E>> init;
-    std::vector<const FrameLayout*> blays;
+    LVec<std::pair<int, E>> init;
+    LVec<const FrameLayout*> blays;
     // Call: containers copied into the new frame (7.7): its slot, the
     // caller's container signal.
-    std::vector<std::pair<int, int>> dinit;
+    LVec<std::pair<int, int>> dinit;
     // WaitEdge with dynWait: wait for a change of any signal `e` reads,
     // resolved when the wait starts (wait (cond) on automatic variables).
     bool dynWait = false;
@@ -365,7 +418,7 @@ struct Instr {
     // source location for svGetCallerInfo (file in fmt).
     const DpiFunc* dpi = nullptr;
     const VpiSite* vpi = nullptr;   // Vpi: the call site
-    std::vector<DpiActual> dact;
+    LVec<DpiActual> dact;
     int dline = 0;
     // Call of a class method (8): `self` is the object (null: the caller's
     // own `this`; noSelf: a static method). vslot >= 0 picks the body from
@@ -601,6 +654,9 @@ struct Prog {
         return code.size() - 1;
     }
     size_t here() const { return code.size(); }
+    // A finished process: give back the growth slack of `code` (about a
+    // third of it on a large design, where an Instr is a few hundred bytes).
+    Prog& fit() { code.shrink_to_fit(); return *this; }
 };
 
 // Some Prog has spans: processes are tracked for disable (9.6.2).
