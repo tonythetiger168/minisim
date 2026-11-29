@@ -171,6 +171,41 @@ index z26.s, #0, #{i:0:12}|prfh pldl1strm, {pl}, [x28, z26.s, sxtw #1]
 index z26.d, #0, #{i:0:12}|prfw pstl1keep, {pl}, [x28, z26.d, uxtw #2]
 index z26.d, #0, #{i:0:12}|prfd pldl3keep, {pl}, [x28, z26.d, lsl #3]
 index z26.d, x28, #8|prf{c:b,h,w,d} pldl2strm, {pl}, [z26.d, #{c:0,8}]|mov z26.d, #0
+{c:fadd,fsub,fmul,fsubr,fmaxnm,fminnm,fmax,fmin,fabd,fscale,fmulx,fdivr,fdiv} {z@a}.{c:h,s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}
+{c:fadd,fsub,fsubr} {z@a}.{c:h,s,d@t}, {pl}/m, {=a}.{=t}, #{c:0.5,1.0}
+{c:fmaxnm,fminnm,fmax,fmin} {z@a}.{c:h,s,d@t}, {pl}/m, {=a}.{=t}, #{c:0.0,1.0}
+fmul {z@a}.{c:h,s,d@t}, {pl}/m, {=a}.{=t}, #{c:0.5,2.0}
+ftmad {z@a}.{c:h,s,d@t}, {=a}.{=t}, {z}.{=t}, #{i:0:7}
+{c:fadd,fsub,fmul,ftsmul,frecps,frsqrts} {z}.{c:h,s,d@t}, {z}.{=t}, {z}.{=t}
+{c:faddv,fmaxnmv,fminnmv,fmaxv,fminv} {c:h,s,d@t}{i:0:31}, {pl}, {z}.{=t}
+fadda {c:h,s,d@t}{i:0:31@a}, {pl}, {=t}{=a}, {z}.{=t}
+{c:frecpe,frsqrte} {z}.{c:h,s,d@t}, {z}.{=t}
+{c:fcmge,fcmgt,fcmlt,fcmle,fcmeq,fcmne} {p}.{c:h,s,d@t}, {pl}/z, {z}.{=t}, #0.0
+{c:fcmge,fcmgt,fcmeq,fcmne,fcmuo,facge,facgt} {p}.{c:h,s,d@t}, {pl}/z, {z}.{=t}, {z}.{=t}
+{c:fmla,fmls,fnmla,fnmls,fmad,fmsb,fnmad,fnmsb} {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}, {z}.{=t}
+{c:frintn,frintp,frintm,frintz,frinta,frintx,frinti,frecpx,fsqrt} {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}
+fcvt {c:ZZ.h&PL/m&ZZ.s,ZZ.s&PL/m&ZZ.h,ZZ.h&PL/m&ZZ.d,ZZ.d&PL/m&ZZ.h,ZZ.s&PL/m&ZZ.d,ZZ.d&PL/m&ZZ.s}
+{c:fcvtzs,fcvtzu} {c:ZZ.h&PL/m&ZZ.h,ZZ.s&PL/m&ZZ.h,ZZ.d&PL/m&ZZ.h,ZZ.s&PL/m&ZZ.s,ZZ.d&PL/m&ZZ.s,ZZ.s&PL/m&ZZ.d,ZZ.d&PL/m&ZZ.d}
+{c:scvtf,ucvtf} {c:ZZ.h&PL/m&ZZ.h,ZZ.h&PL/m&ZZ.s,ZZ.h&PL/m&ZZ.d,ZZ.s&PL/m&ZZ.s,ZZ.d&PL/m&ZZ.s,ZZ.s&PL/m&ZZ.d,ZZ.d&PL/m&ZZ.d}
+{c:fmla,fmls} {z}.h, {z}.h, z{i:0:7}.h[{i:0:7}]
+{c:fmla,fmls,fmul} {z}.s, {z}.s, z{i:0:7}.s[{i:0:3}]
+{c:fmla,fmls,fmul} {z}.d, {z}.d, z{i:0:15}.d[{i:0:1}]
+fmul {z}.h, {z}.h, z{i:0:7}.h[{i:0:7}]
+fdup {z}.{c:h,s,d}, #{c:0.5,1.0,-2.0,31.0,0.125,-1.9375}
+fcpy {z}.{c:h,s,d}, {pl}/m, #{c:0.5,1.0,-2.0,31.0,0.125,-1.9375}
+fexpa {z}.{c:h,s,d@t}, {z}.{=t}
+ftssel {z}.{c:h,s,d@t}, {z}.{=t}, {z}.{=t}
+fcadd {z@a}.{c:h,s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}, #{c:90,270}
+fcmla {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}, {z}.{=t}, #{c:0,90,180,270}
+fcmla {z}.h, {z}.h, z{i:0:7}.h[{i:0:3}], #{c:0,90,180,270}
+fcmla {z}.s, {z}.s, z{i:0:15}.s[{i:0:1}], #{c:0,90,180,270}
+{c:faddp,fmaxnmp,fmaxp,fminnmp,fminp} {z@a}.{c:h,s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}
+fcvtlt {c:ZZ.s&PL/m&ZZ.h,ZZ.d&PL/m&ZZ.s}
+fcvtnt {c:ZZ.h&PL/m&ZZ.s,ZZ.s&PL/m&ZZ.d}
+{c:fcvtx,fcvtxnt} {z}.s, {pl}/m, {z}.d
+flogb {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}
+{c:fmlalb,fmlalt,fmlslb,fmlslt} {z}.s, {z}.h, {z}.h
+{c:fmlalb,fmlalt,fmlslb,fmlslt} {z}.s, {z}.h, z{i:0:7}.h[{i:0:7}]
 str {z}, [x28, #{i:0:20}, mul vl]
 ldr {z}, [x28, #{i:0:20}, mul vl]
 str {p}, [x28, #{i:0:20}, mul vl]
@@ -206,6 +241,7 @@ def inst(t):
         return v
     s = re.sub(r'\{([^}]*)\}', rep, t)
     s = re.sub(r'ZZ', lambda m: 'z%d' % R.randrange(32), s)
+    s = re.sub(r'PL', lambda m: 'p%d' % R.randrange(8), s)
     s = s.replace('&', ', ')
     # register lists: LBzN.t-REGLISTRB -> {zN.t, zN+1.t, ..}
     mm = re.search(r'LB(z\d+)\.(\w)-REGLISTRB', s)

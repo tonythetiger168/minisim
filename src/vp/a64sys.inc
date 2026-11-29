@@ -124,7 +124,7 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 3, 4, 2, 1): if (write) c.daif = (uint32_t)v & 0x3c0; else v = c.daif; break;          // DAIF
         case SR(3, 0, 4, 2, 2): ok = ro((uint64_t)c.el << 2); break;  // CurrentEL
         case SR(3, 0, 4, 2, 0): if (write) c.spsel = v & 1; else v = c.spsel; break;  // SPSel
-        case SR(3, 3, 4, 4, 0): ok = rw32(c.fpcr, 0x07c00000); break;  // FPCR: AHP, DN, FZ, RMode (no traps)
+        case SR(3, 3, 4, 4, 0): ok = rw32(c.fpcr, 0x07c80000); break;  // FPCR: AHP, DN, FZ, RMode, FZ16 (no traps)
         case SR(3, 3, 4, 4, 1): ok = rw32(c.fpsr, 0xf800009f); break;  // FPSR
         // EL1 state
         case SR(3, 0, 1, 0, 0):  // SCTLR_EL1

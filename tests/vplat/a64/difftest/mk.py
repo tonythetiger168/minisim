@@ -72,6 +72,7 @@ for b, ins in enumerate(blocks):
     xs = [val64() for _ in range(29)]
     nzcv = R.randrange(16) << 28
     fpcr = R.randrange(4) << 22 | (R.random() < .2) << 25 | (R.random() < .1) << 24 | (R.random() < .2) << 26
+    if SVE: fpcr |= (R.random() < .1) << 19  # FZ16
     vs = [val64() | val64() << 64 for _ in range(32)]
     data.append('init%d:' % b)
     data += ['    .quad 0x%x' % v for v in xs + [nzcv, fpcr, 0]]
