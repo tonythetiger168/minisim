@@ -6,7 +6,7 @@ blocks (128-bit vectors) in gen.py's format. Templates: {z} {p} {pl}
 with x26 as a small index. LDNF1 and LDFF1 are left to tests/vplat/a64/sve.c:
 the reference used (QEMU 8.2 user mode) loads zeros when the first active
 element is not in the first few, though nothing faults."""
-import random, re, sys
+import os, random, re, sys
 seed, nblocks, ninsn = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 R = random.Random(seed * 31 + 7)
 T = 'b,h,s,d'
@@ -142,11 +142,41 @@ ld{c:2,3,4}{c:b,h,w,d@t} LB{c:z0,z5,z30}.{=t}-REGLISTRB, {pl}/z, [x28, #{c:0,3,6
 st{c:2,3,4}{c:b,h,w,d@t} LB{c:z0,z5,z30}.{=t}-REGLISTRB, {pl}, [x28, #{c:0,3,6,9}, mul vl]
 ldnt1{c:b,h,w,d@t} LBZZ.{=t}RB, {pl}/z, [x28, #{i:0:7}, mul vl]
 stnt1{c:b,h,w,d@t} LBZZ.{=t}RB, {pl}, [x28, #{i:0:7}, mul vl]
+index z26.s, #0, #{i:0:12}|{c:ld1,ldff1}{c:b,sb,h,sh,w} {zn}.s, {pl}/z, [x28, z26.s, {c:uxtw,sxtw}]
+index z26.s, #0, #{i:0:12}|{c:ld1,ldff1}{c:h,sh} {zn}.s, {pl}/z, [x28, z26.s, {c:uxtw,sxtw} #1]
+index z26.s, #0, #{i:0:12}|{c:ld1,ldff1}w {zn}.s, {pl}/z, [x28, z26.s, {c:uxtw,sxtw} #2]
+index z26.d, #0, #{i:0:15}|{c:ld1,ldff1}{c:b,sb,h,sh,w,sw,d} {zn}.d, {pl}/z, [x28, z26.d{c:,& uxtw,& sxtw}]
+index z26.d, #0, #{i:0:12}|{c:ld1,ldff1}{c:h,sh} {zn}.d, {pl}/z, [x28, z26.d, {c:lsl,uxtw,sxtw} #1]
+index z26.d, #0, #{i:0:12}|{c:ld1,ldff1}{c:w,sw} {zn}.d, {pl}/z, [x28, z26.d, {c:lsl,uxtw,sxtw} #2]
+index z26.d, #0, #{i:0:12}|{c:ld1,ldff1}d {zn}.d, {pl}/z, [x28, z26.d, {c:lsl,uxtw,sxtw} #3]
+index z26.d, x28, #{i:0:15}|{c:ld1,ldff1}{c:b,sb} {zn}.d, {pl}/z, [z26.d, #{i:0:31}]|mov z26.d, #0
+index z26.d, x28, #{i:0:15}|{c:ld1,ldff1}{c:h,sh} {zn}.d, {pl}/z, [z26.d, #{c:0,2,30,62}]|mov z26.d, #0
+index z26.d, x28, #{i:0:15}|{c:ld1,ldff1}{c:w,sw} {zn}.d, {pl}/z, [z26.d, #{c:0,4,60,124}]|mov z26.d, #0
+index z26.d, x28, #{i:0:15}|{c:ld1,ldff1}d {zn}.d, {pl}/z, [z26.d, #{c:0,8,248}]|mov z26.d, #0
+index z26.s, w28, #{i:0:15}|{c:ld1,ldff1}{c:b,sb,h,sh,w} {zn}.s, {pl}/z, [z26.s{c:,& #0}]|mov z26.d, #0
+index z26.d, x28, #{i:0:15}|ldnt1{c:b,sb,h,sh,w,sw,d} {zn}.d, {pl}/z, [z26.d, xzr]|mov z26.d, #0
+index z26.s, w28, #{i:0:15}|ldnt1{c:b,sb,h,sh,w} {zn}.s, {pl}/z, [z26.s, xzr]|mov z26.d, #0
+index z26.s, #0, #{i:0:12}|st1{c:b,h,w} {zn}.s, {pl}, [x28, z26.s, {c:uxtw,sxtw}]
+index z26.s, #0, #{i:0:12}|st1h {zn}.s, {pl}, [x28, z26.s, {c:uxtw,sxtw} #1]
+index z26.s, #0, #{i:0:12}|st1w {zn}.s, {pl}, [x28, z26.s, {c:uxtw,sxtw} #2]
+index z26.d, #0, #{i:0:15}|st1{c:b,h,w,d} {zn}.d, {pl}, [x28, z26.d{c:,& uxtw,& sxtw}]
+index z26.d, #0, #{i:0:12}|st1h {zn}.d, {pl}, [x28, z26.d, {c:lsl,uxtw,sxtw} #1]
+index z26.d, #0, #{i:0:12}|st1w {zn}.d, {pl}, [x28, z26.d, {c:lsl,uxtw,sxtw} #2]
+index z26.d, #0, #{i:0:12}|st1d {zn}.d, {pl}, [x28, z26.d, {c:lsl,uxtw,sxtw} #3]
+index z26.d, x28, #{i:0:15}|st1{c:b,h,w,d} {zn}.d, {pl}, [z26.d]|mov z26.d, #0
+index z26.s, w28, #{i:0:15}|st1{c:b,h,w} {zn}.s, {pl}, [z26.s, #{c:0,4}]|mov z26.d, #0
+index z26.d, x28, #{i:0:15}|stnt1{c:b,h,w,d} {zn}.d, {pl}, [z26.d, xzr]|mov z26.d, #0
+index z26.s, #0, #{i:0:12}|prfb pldl1keep, {pl}, [x28, z26.s, uxtw]
+index z26.s, #0, #{i:0:12}|prfh pldl1strm, {pl}, [x28, z26.s, sxtw #1]
+index z26.d, #0, #{i:0:12}|prfw pstl1keep, {pl}, [x28, z26.d, uxtw #2]
+index z26.d, #0, #{i:0:12}|prfd pldl3keep, {pl}, [x28, z26.d, lsl #3]
+index z26.d, x28, #8|prf{c:b,h,w,d} pldl2strm, {pl}, [z26.d, #{c:0,8}]|mov z26.d, #0
 str {z}, [x28, #{i:0:20}, mul vl]
 ldr {z}, [x28, #{i:0:20}, mul vl]
 str {p}, [x28, #{i:0:20}, mul vl]
 ldr {p}, [x28, #{i:0:20}, mul vl]
 '''.strip().split('\n')
+if os.environ.get('SVEPAT'): TEMPLATES = [t for t in TEMPLATES if re.search(os.environ['SVEPAT'], t)]
 SIZE = {'b': 0, 'h': 1, 's': 2, 'w': 2, 'd': 3}
 
 
@@ -157,6 +187,7 @@ def inst(t):
         if k == 'z': return 'z%d' % R.randrange(32)
         if k == 'p': return 'p%d' % R.randrange(16)
         if k == 'pl': return 'p%d' % R.randrange(8)
+        if k == 'zn': return 'z%d' % R.randrange(26)
         if k == 'x': return 'x%d' % R.randrange(28)
         if k == 'w': return 'w%d' % R.randrange(28)
         if k.startswith('i:'):

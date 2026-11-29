@@ -846,13 +846,14 @@ inline void Machine::sve(Cpu& c, uint32_t i, uint64_t pc) {
         if ((i & 0xff20fc00) == 0x25203000) {  // WHILEWR, WHILERW
             const bool rw = i >> 4 & 1;
             const uint64_t a = xr(zn), b = xr(zm);
-            const int64_t diff = (int64_t)(b - a) >> sz;
+            // the pseudocode's unbounded integers (UInt of Xn, Xm): RW Abs(op2 - op1) DIV esize, WR (op2 - op1)
+            // DIV esize rounding down; a difference below one element gives 0, all true (QEMU 8.2 gives none)
+            const __int128 d = (__int128)b - (__int128)a;
+            const __int128 diff = rw ? (d < 0 ? -d : d) >> sz : d >> sz;
             const unsigned n = elems(sz);
             uint16_t r = 0;
             for (unsigned e = 0; e < n; e++) {
-                bool on;
-                if (rw) on = diff == 0 || (uint64_t)(diff < 0 ? -diff : diff) > e;
-                else on = diff <= 0 || (uint64_t)diff > e;
+                const bool on = rw ? (diff == 0 || diff > e) : (diff <= 0 || diff > e);
                 if (on) r |= 1u << (e << sz);
             }
             setPred(pd, r, true, 0xffff, sz);
@@ -1218,7 +1219,56 @@ inline void Machine::sveMem(Cpu& c, uint32_t i, uint64_t pc) {
         c.v[zt] = r;
         return;
     }
-    if ((i & 0xffc0e010) == 0x85c00000 || (i & 0xfe60e010) == 0x8400c000 || (i & 0xffe0e010) == 0x8400c000) return;  // PRF* (contiguous): no effect
+    if ((i & 0xffc0e010) == 0x85c00000 || (i & 0xfe60e010) == 0x8400c000) return;  // PRF* (contiguous): no effect
+    // gathers: 0x84/0x85 32-bit elements, 0xc4/0xc5 64-bit
+    if (top == 0x42 || top == 0x62) {
+        const bool d64 = top == 0x62;
+        const unsigned msz = (i >> 23) & 3, x21 = (i >> 21) & 3, es = d64 ? 3 : 2, n = elems(es);
+        const bool b15 = i >> 15 & 1;
+        // prefetches (no effect)
+        if (msz == 0 && (x21 & 1) && (!b15 || (d64 && x21 == 3))) return;  // scalar plus vector
+        if (b15 && x21 == 0 && ((i >> 13) & 3) == 3) return;        // vector plus immediate
+        bool uns, ff;
+        int kind;  // 0 vector+imm, 1 scalar + 32-bit offsets, 2 scalar + 64-bit offsets, 3 vector + scalar (LDNT1)
+        bool scaled = false, sx = false;
+        if (b15 && x21 == 1) { kind = 0; uns = i >> 14 & 1; ff = i >> 13 & 1; }
+        else if (b15 && x21 == 0) {  // LDNT1 (vector plus scalar), SVE2: 15:13 = 10U (.s), 1U0 (.d)
+            if (d64 ? (i >> 13 & 1) : (i >> 14 & 1)) { undef(); return; }
+            kind = 3; uns = d64 ? (i >> 14 & 1) : (i >> 13 & 1); ff = false;
+        } else if (b15 && d64) { kind = 2; scaled = x21 & 1; uns = i >> 14 & 1; ff = i >> 13 & 1; }
+        else if (!b15) { kind = 1; sx = i >> 22 & 1; scaled = i >> 21 & 1; uns = i >> 14 & 1; ff = i >> 13 & 1; }
+        else { undef(); return; }
+        if (msz > es || (msz == es && !uns)) { undef(); return; }
+        const u128 zv = c.v[rn], zo = c.v[rm];
+        u128 r = 0;
+        bool first = true;
+        for (unsigned e = 0; e < n; e++) {
+            if (!act(m, e, es)) continue;
+            uint64_t a;
+            switch (kind) {
+                case 0: a = get(zv, e, es) + (((i >> 16) & 31) << msz); break;
+                case 1: {
+                    const uint64_t o = get(zo, e, es);
+                    const uint64_t off = sx ? (uint64_t)(int64_t)(int32_t)o : (uint32_t)o;
+                    a = base + (off << (scaled ? msz : 0));
+                    break;
+                }
+                case 2: a = base + (get(zo, e, 3) << (scaled ? msz : 0)); break;
+                default: a = get(zv, e, es) + xm; break;
+            }
+            uint64_t v;
+            const bool quiet = ff && !first;
+            if (!load(a, msz, !uns, v, quiet)) {
+                if (!quiet) return;
+                c.ffr &= (uint16_t)((1u << (e << es)) - 1);
+                break;
+            }
+            first = false;
+            put(r, e, es, v & mask(es));
+        }
+        c.v[zt] = r;
+        return;
+    }
     if (top == 0x72) {  // 0xe4, 0xe5: stores
         if (g == 2 || (g == 7 && !(i >> 20 & 1))) {  // ST1 (scalar+scalar, scalar+imm)
             const unsigned msz = (i >> 23) & 3, es = (i >> 21) & 3;
@@ -1229,6 +1279,34 @@ inline void Machine::sveMem(Cpu& c, uint32_t i, uint64_t pc) {
             const u128 src = c.v[zt];
             for (unsigned e = 0; e < n; e++)
                 if (act(m, e, es) && !wr(c, a0 + ((uint64_t)e << msz), 1u << msz, get(src, e, es))) return;
+            return;
+        }
+        if (g == 4 || g == 5 || g == 6 || g == 1) {  // scatters; STNT1 (vector plus scalar)
+            const unsigned msz = (i >> 23) & 3, x = (i >> 21) & 3;
+            int kind;  // 0 vector+imm, 1 scalar + 32-bit offsets, 2 scalar + 64-bit offsets, 3 vector + scalar
+            unsigned es;
+            bool scaled = false, sx = false;
+            if (g == 1) { if (x & 1) { undef(); return; } kind = 3; es = x ? 2 : 3; }
+            else if (g == 5 && x >= 2) { kind = 0; es = x == 3 ? 2 : 3; }
+            else if (g == 5) { kind = 2; es = 3; scaled = x & 1; }
+            else { kind = 1; sx = g == 6; scaled = x & 1; es = x >= 2 ? 2 : 3; }
+            if (msz > es || (scaled && msz == 0)) { undef(); return; }
+            const u128 zv = c.v[rn], zo = c.v[rm], src = c.v[zt];
+            for (unsigned e = 0; e < elems(es); e++) {
+                if (!act(m, e, es)) continue;
+                uint64_t a;
+                switch (kind) {
+                    case 0: a = get(zv, e, es) + (((i >> 16) & 31) << msz); break;
+                    case 1: {
+                        const uint64_t o = get(zo, e, es);
+                        a = base + ((sx ? (uint64_t)(int64_t)(int32_t)o : (uint32_t)o) << (scaled ? msz : 0));
+                        break;
+                    }
+                    case 2: a = base + (get(zo, e, 3) << (scaled ? msz : 0)); break;
+                    default: a = get(zv, e, es) + xm; break;
+                }
+                if (!wr(c, a, 1u << msz, get(src, e, es))) return;
+            }
             return;
         }
         if (g == 3 || (g == 7 && (i >> 20 & 1))) {  // STNT1, ST2, ST3, ST4
