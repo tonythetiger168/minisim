@@ -55,6 +55,7 @@ set(CASES
   "examples/seqsys.sv"
   "-x-assign 0 -x-initial 0 examples/seqsys.sv"
   "-x-assign 0 -x-initial 0 examples/xassign.sv"
+  "-x-assign 0 -x-initial 0 examples/xinit2state.sv"
   "-cfiles 3 examples/atstarpriv.sv"
   "-cfiles 3 examples/seqtemp.sv"
   "examples/shareinst.sv"
@@ -215,6 +216,20 @@ foreach(c IN LISTS CASES)
     list(LENGTH hits nh)
     if(nh LESS 48)
       message(FATAL_ERROR "${c}: only ${nh} signals private to the cycle domain (expected 48)")
+    endif()
+  endif()
+  # Nothing unknown is left, so the cycle domain runs 2-state: a register
+  # piece -compile made starts at 0 (PINIT), and a read past a table's end
+  # is 0 (g_oobZero), as with Verilator's --x-assign 0.
+  if(c MATCHES "xinit2state")
+    if(NOT got MATCHES "acc=38 pick=11 last=0")
+      message(FATAL_ERROR "${c}: an unknown value is left\n${got}")
+    endif()
+    set(ENV{MSIM_WHY4} 50)
+    execute_process(COMMAND ${OUT}/c${n}/simv OUTPUT_VARIABLE w4o ERROR_VARIABLE w4)
+    unset(ENV{MSIM_WHY4})
+    if(w4 MATCHES "4-state")
+      message(FATAL_ERROR "${c}: the cycle domain stays 4-state\n${w4}")
     endif()
   endif()
   # u0's debug registers: written only while a waveform watches (deadSeq).

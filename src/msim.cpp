@@ -4876,8 +4876,8 @@ static int msimMain(int argc, char** argv) {
                 }
     }
     phaseMark("elaborated");
-    if (xAssign0) xAssignZero(lowered);
-    if (xInitial0) xInitialZero();
+    if (xAssign0) { xAssignZero(lowered); g_oobZero = true; }
+    if (xInitial0) { xInitialZero(); g_xInit0 = true; }
     if (staticComb && !vpi::st().active && !g_upf && pathRecs().empty() && sdfRequests().empty() && !sdfAtRunTime() &&
         gateRecs().empty() && !dumpPorts && !annexDUsed())   // $countdrivers counts the drivers themselves (D.2)
         mergePartialDrivers(lowered);

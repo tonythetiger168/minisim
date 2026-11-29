@@ -10060,7 +10060,9 @@ struct Lowerer {
             }
             const Expression& mem = *mp;
             const Symbol* msym = nullptr;
-            if (mem.kind == ExpressionKind::NamedValue) msym = &mem.as<NamedValueExpression>().symbol;
+            // A hierarchical name (tb.dut.ram.mem, 23.6) as well: a testbench
+            // loading a memory deep in the design.
+            if (mem.kind == ExpressionKind::NamedValue || mem.kind == ExpressionKind::HierarchicalValue) msym = &mem.as<ValueExpressionBase>().symbol;
             else if (mem.kind == ExpressionKind::ArbitrarySymbol) msym = mem.as<ArbitrarySymbolExpression>().symbol;
             if (!msym) unsupported("$readmem target that is not a memory");
             if (isDynType(*mem.type) && idx.empty() && !slice) {   // a dynamic array, queue or associative array (21.4.1, 21.5.3)
