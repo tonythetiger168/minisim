@@ -261,6 +261,58 @@ ldr {z}, [x28, #{i:0:20}, mul vl]
 str {p}, [x28, #{i:0:20}, mul vl]
 ldr {p}, [x28, #{i:0:20}, mul vl]
 '''.strip().split('\n')
+# SME=1: the blocks run in streaming mode with ZA on (mk.py); SME templates
+# as often as the SVE ones. Loads into vertical tile slices use an all-true
+# predicate: QEMU 8.2 leaves inactive elements of a vertical slice as they
+# were (the Arm ARM sets them to zero; tests/vplat/a64/sme.c checks it).
+# The 8-bit SMOPA / UMOPA / SUMOPA / USMOPA into 32-bit tiles are left to
+# sme.c too: QEMU 8.2 puts their sums in the wrong rows; so is UMOPA into
+# 64-bit tiles (QEMU 8.2 sign-extends 16-bit products of 2^31 or more).
+SME_TEMPLATES = r'''
+fmop{c:a,s} za{i:0:3}.s, {pl}/m, {pl}/m, {z}.s, {z}.s
+fmop{c:a,s} za{i:0:7}.d, {pl}/m, {pl}/m, {z}.d, {z}.d
+fmop{c:a,s} za{i:0:3}.s, {pl}/m, {pl}/m, {z}.h, {z}.h
+bfmop{c:a,s} za{i:0:3}.s, {pl}/m, {pl}/m, {z}.h, {z}.h
+{c:s,su,us}mop{c:a,s} za{i:0:7}.d, {pl}/m, {pl}/m, {z}.h, {z}.h
+add{c:h,v}a za{i:0:3}.s, {pl}/m, {pl}/m, {z}.s
+add{c:h,v}a za{i:0:7}.d, {pl}/m, {pl}/m, {z}.d
+mova za0{c:h,v}.b[w{i:12:15}, {i:0:15}], {pl}/m, {z}.b
+mova za{i:0:1}{c:h,v}.h[w{i:12:15}, {i:0:7}], {pl}/m, {z}.h
+mova za{i:0:3}{c:h,v}.s[w{i:12:15}, {i:0:3}], {pl}/m, {z}.s
+mova za{i:0:7}{c:h,v}.d[w{i:12:15}, {i:0:1}], {pl}/m, {z}.d
+mova za{i:0:15}{c:h,v}.q[w{i:12:15}, 0], {pl}/m, {z}.q
+mova {z}.b, {pl}/m, za0{c:h,v}.b[w{i:12:15}, {i:0:15}]
+mova {z}.h, {pl}/m, za{i:0:1}{c:h,v}.h[w{i:12:15}, {i:0:7}]
+mova {z}.s, {pl}/m, za{i:0:3}{c:h,v}.s[w{i:12:15}, {i:0:3}]
+mova {z}.d, {pl}/m, za{i:0:7}{c:h,v}.d[w{i:12:15}, {i:0:1}]
+mova {z}.q, {pl}/m, za{i:0:15}{c:h,v}.q[w{i:12:15}, 0]
+mov x26, #{i:0:200}|ld1b LBza0h.b[w{i:12:15}, {i:0:15}]RB, {pl}/z, [x28, x26]
+mov x26, #{i:0:100}|ld1h LBza{i:0:1}h.h[w{i:12:15}, {i:0:7}]RB, {pl}/z, [x28, x26, lsl #1]
+mov x26, #{i:0:50}|ld1w LBza{i:0:3}h.s[w{i:12:15}, {i:0:3}]RB, {pl}/z, [x28, x26, lsl #2]
+mov x26, #{i:0:25}|ld1d LBza{i:0:7}h.d[w{i:12:15}, {i:0:1}]RB, {pl}/z, [x28, x26, lsl #3]
+mov x26, #{i:0:12}|ld1q LBza{i:0:15}h.q[w{i:12:15}, 0]RB, {pl}/z, [x28, x26, lsl #4]
+mov x26, #{i:0:200}|ptrue p7.b|ld1b LBza0v.b[w{i:12:15}, {i:0:15}]RB, p7/z, [x28, x26]
+mov x26, #{i:0:100}|ptrue p7.b|ld1h LBza{i:0:1}v.h[w{i:12:15}, {i:0:7}]RB, p7/z, [x28, x26, lsl #1]
+mov x26, #{i:0:50}|ptrue p7.b|ld1w LBza{i:0:3}v.s[w{i:12:15}, {i:0:3}]RB, p7/z, [x28, x26, lsl #2]
+mov x26, #{i:0:25}|ptrue p7.b|ld1d LBza{i:0:7}v.d[w{i:12:15}, {i:0:1}]RB, p7/z, [x28, x26, lsl #3]
+mov x26, #{i:0:12}|ptrue p7.b|ld1q LBza{i:0:15}v.q[w{i:12:15}, 0]RB, p7/z, [x28, x26, lsl #4]
+mov x26, #{i:0:200}|st1b LBza0{c:h,v}.b[w{i:12:15}, {i:0:15}]RB, {pl}, [x28, x26]
+mov x26, #{i:0:100}|st1h LBza{i:0:1}{c:h,v}.h[w{i:12:15}, {i:0:7}]RB, {pl}, [x28, x26, lsl #1]
+mov x26, #{i:0:50}|st1w LBza{i:0:3}{c:h,v}.s[w{i:12:15}, {i:0:3}]RB, {pl}, [x28, x26, lsl #2]
+mov x26, #{i:0:25}|st1d LBza{i:0:7}{c:h,v}.d[w{i:12:15}, {i:0:1}]RB, {pl}, [x28, x26, lsl #3]
+mov x26, #{i:0:12}|st1q LBza{i:0:15}{c:h,v}.q[w{i:12:15}, 0]RB, {pl}, [x28, x26, lsl #4]
+{c:ldr,str} za[w{i:12:15}, {i:0:15@o}], [x28, #{=o}, mul vl]
+zero LB{c:za,za0.d,za1.d&za3.d,za0.s,za1.s&za2.s,za0.h,za1.h,za7.d&za0.d&za5.d,za0.b}RB
+revd {z}.q, {pl}/m, {z}.q
+{c:s,u}clamp {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+psel {p}, {p}, {p}.b[w{i:12:15}, {i:0:15}]
+psel {p}, {p}, {p}.h[w{i:12:15}, {i:0:7}]
+psel {p}, {p}, {p}.s[w{i:12:15}, {i:0:3}]
+psel {p}, {p}, {p}.d[w{i:12:15}, {i:0:1}]
+rdsvl {x}, #{i:-32:31}
+add{c:svl,spl} {x}, {x}, #{i:-32:31}
+'''.strip().split('\n')
+if os.environ.get('SME'): TEMPLATES = SME_TEMPLATES * max(1, len(TEMPLATES) // len(SME_TEMPLATES)) + TEMPLATES
 if os.environ.get('SVEPAT'): TEMPLATES = [t for t in TEMPLATES if re.search(os.environ['SVEPAT'], t)]
 SIZE = {'b': 0, 'h': 1, 's': 2, 'w': 2, 'd': 3}
 

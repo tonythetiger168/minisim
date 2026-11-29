@@ -18,6 +18,8 @@ void dumpall(void) {
             const uint16_t* p = (const uint16_t*)(o + 96);
             for (int i = 0; i < 17; i++) { hex(p[i]); put(i == 16 ? '\n' : ' '); }
         }
+        if (blkwords > 104)  // SME: the ZA array, 16 rows
+            for (int i = 0; i < 16; i++) { hex(o[104 + 2 * i + 1]); hex(o[104 + 2 * i]); put(i % 4 == 3 ? '\n' : ' '); }
     }
     flush();
 }

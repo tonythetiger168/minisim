@@ -670,8 +670,34 @@ core: `MIDR_EL1` has implementer 0. It implements Armv8.0-A at EL0 and EL1:
   multiplies, BFloat16), FP16 arithmetic in Advanced SIMD, and SVE
   instructions in the translator (they run one at a time). Linux reports
   `sve` and `sve2` and keeps each process's SVE state across context
-  switches. Not yet: the crypto extensions, PAN and the rest of Armv8.1,
-  SME, MTE, and AArch32.
+  switches. The Scalable Matrix Extension, SME, at a streaming vector
+  length of 128 bits (`ID_AA64PFR1_EL1` SME 1; `ID_AA64SMFR0_EL1` FA64,
+  I16I64, F64F64, I8I32, F16F32, B16F32, F32F32; SMCR_EL1.LEN is kept and
+  the length stays 128 bits): PSTATE.SM and PSTATE.ZA through SMSTART,
+  SMSTOP and SVCR (a change of SM zeroes the Z, P and FFR registers and
+  sets FPSR to 0x0800009f; enabling ZA zeroes it), TPIDR2_EL0, the
+  CPACR_EL1.SMEN trap (EC 0x1d) and its streaming (SMTC 2), ZA (SMTC 3)
+  and illegal-instruction (SMTC 1) checks; SVE in streaming mode traps by
+  SMEN instead of ZEN, and with SMCR_EL1.FA64 0 the Advanced SIMD vector
+  instructions, structure loads and stores, FFR, gathers, scatters and the
+  other non-streaming SVE instructions are refused. The ZA array (16 rows
+  of 16 bytes) with its byte to quadword tiles: LD1B .. LD1Q and ST1B ..
+  ST1Q of horizontal and vertical tile slices, LDR / STR of ZA, MOVA,
+  ZERO, ADDHA / ADDVA, the outer products FMOPA / FMOPS (single, double, and
+  half into single), BFMOPA / BFMOPS, SMOPA / UMOPA / SUMOPA / USMOPA and
+  their subtracting forms (8-bit into 32-bit tiles, 16-bit into 64-bit),
+  RDSVL, ADDSVL, ADDSPL, and the streaming-only REVD, SCLAMP, UCLAMP and
+  PSEL. The floating-point outer products round by FPCR and flush by FZ /
+  FZ16, but make default NaNs and set no FPSR flags; the BFloat16 ones
+  round to odd and flush denormals (no FEAT_EBF16). Linux (the GKI 6.12
+  kernel; Ubuntu's 6.8 is built without SME) reports `sme` and its
+  sub-features and keeps each process's ZA and streaming state. QEMU 8.2,
+  the reference of the random tests, is wrong in a few places (it leaves
+  inactive elements of vertical slice loads, puts 8-bit outer products in
+  the wrong rows, sign-extends large 16-bit unsigned products and sets FPSR
+  flags from FMOPA): `tests/vplat/a64/sme.c` checks those cases. Not yet:
+  SME2, MTE, the crypto extensions, PAN and the rest of Armv8.1, and
+  AArch32.
 - **Exceptions.** Synchronous exceptions with ESR_EL1, FAR_EL1 and ELR_EL1,
   IRQs, SP_EL0/SP_EL1 selection, EL0 traps of system registers. HVC and SMC
   from EL1 go to a built-in firmware with PSCI 1.1 (`CPU_ON`, `CPU_OFF`,
