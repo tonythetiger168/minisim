@@ -1976,6 +1976,67 @@ private:
         for (size_t i = 0; i < a->kids.size(); i++) if (!pureEq(a->kids[i], b->kids[i])) return false;
         return true;
     }
+    // A 2-state vector wider than 64 bits as 64-bit word expressions, low
+    // word first: a concatenation of fields fx takes, a constant without X,
+    // or a wide signal in S.sigs (known when its limbs are, fxXg_).
+    bool fxWords(const E& e, std::vector<std::string>& words, int& w, std::vector<int>& refs) {
+        if (!e) return false;
+        if (e->op == Op::Const) {
+            const Val& k = e->k;
+            if (k.real || k.str || k.w < 1 || k.w > 4096 || k.x) return false;
+            for (auto& h : k.hi) if (h.x) return false;
+            w = k.w;
+            words.assign((size_t)(w + 63) / 64, "0ULL");
+            words[0] = hex(k.v);
+            for (size_t i = 0; i < k.hi.size() && i + 1 < words.size(); i++) words[i + 1] = hex(k.hi[i].v);
+            return true;
+        }
+        if (e->op == Op::Ref) {
+            if (e->at || e->sig < 0 || e->sig >= (int)sigW_.size() || sigW_[e->sig] <= 64 || sigW_[e->sig] > 4096 || isPriv(e->sig)) return false;
+            w = sigW_[e->sig];
+            std::string val = "S.sigs[" + std::to_string(e->sig) + "].val";
+            words.clear();
+            std::string xs;
+            for (int l = 0; l < (w + 63) / 64; l++) {
+                words.push_back("limbV(" + val + ", " + std::to_string(l) + ")");
+                xs += (l ? " | " : "") + std::string("limbX(") + val + ", " + std::to_string(l) + ")";
+            }
+            fxXg_.push_back(xs);
+            return true;
+        }
+        if (e->op != Op::Concat || e->kids.empty()) return false;
+        std::vector<std::pair<std::string, int>> parts;   // low field first
+        int total = 0;
+        for (size_t i = e->kids.size(); i-- > 0;) {
+            std::string P;
+            FastInfo fp{};
+            if (fx(e->kids[i], P, fp, refs) && fp.w >= 1 && fp.w <= 64) {
+                parts.push_back({P, fp.w});
+                total += fp.w;
+            } else {   // a wide part ({1023'h0, x}): its words, each a part of up to 64 bits
+                std::vector<std::string> sub;
+                int sw = 0;
+                if (!fxWords(e->kids[i], sub, sw, refs) || sw < 1) return false;
+                for (size_t k = 0; k < sub.size(); k++) parts.push_back({sub[k], std::min(64, sw - (int)k * 64)});
+                total += sw;
+            }
+            if (total > 4096) return false;
+        }
+        w = total;
+        std::vector<std::string> acc((size_t)(w + 63) / 64);
+        int off = 0;
+        for (auto& [P, pw] : parts) {
+            if (P == "0ULL" || P == "0x0ULL") { off += pw; continue; }
+            int wi = off / 64, sh = off % 64;
+            auto add = [&](int i, const std::string& t) { acc[(size_t)i] += (acc[(size_t)i].empty() ? "" : " | ") + t; };
+            add(wi, sh ? "((uint64_t)(" + P + ") << " + std::to_string(sh) + ")" : "(uint64_t)(" + P + ")");
+            if (sh && sh + pw > 64) add(wi + 1, "((uint64_t)(" + P + ") >> " + std::to_string(64 - sh) + ")");
+            off += pw;
+        }
+        words.clear();
+        for (auto& a : acc) words.push_back(a.empty() ? "0ULL" : "(" + a + ")");
+        return true;
+    }
     bool fx(const E& e, std::string& out, FastInfo& fi, std::vector<int>& refs) {
         if (!e) return false;
         auto kid = [&](int i, std::string& o, FastInfo& f) { return i < (int)e->kids.size() && fx(e->kids[i], o, f, refs); };
@@ -2136,6 +2197,46 @@ private:
                     fxXg_.push_back(l1 != l0 ? lx(l0) + " | " + lx(l1) : lx(l0));
                     fi = {w, false};
                     return true;
+                }
+                // (v >> i)[hi:lo], (v << i)[hi:lo] and (v >>> i)[hi:lo] of a vector
+                // wider than 64 bits (a concatenation of narrow fields, a wide
+                // constant, a wide signal in S.sigs): the vector as words, the
+                // field taken with wshf. firtool's cache tag and valid tables
+                // and its write masks ($signed(65'h1_0000_0000_0000_0000) >>> n,
+                // 15'hF << n) went through Val shifts in Rocket Chip.
+                {
+                    E s = r;
+                    if (s && s->op == Op::Resize && s->kids.size() == 1 && s->kids[0] && (s->kids[0]->op == Op::Shr || s->kids[0]->op == Op::Shl || s->kids[0]->op == Op::Asr))
+                        s = s->kids[0];   // a resize to the same width: checked below
+                    const int kind = !s ? -1 : s->op == Op::Shr ? 0 : s->op == Op::Shl ? 1 : s->op == Op::Asr ? 2 : -1;
+                    std::vector<std::string> words;
+                    int vw = 0;
+                    if (kind >= 0 && s->kids.size() == 2 && e->lo >= 0 && w >= 1 && w <= 64 && fxWords(s->kids[0], words, vw, refs) && vw > 64 &&
+                        e->hi < vw && (s == r || r->hi == vw)) {
+                        const E& v0 = s->kids[0];
+                        const bool sg = kind == 2 && (v0->op == Op::Const ? v0->k.sgn : v0->sgn);
+                        std::string N, big = "false";
+                        FastInfo fn{};
+                        bool ok = fx(s->kids[1], N, fn, refs);
+                        if (!ok) {   // an amount as wide as the vector ({250'h1, a[5:0]}): huge when an upper word is not 0
+                            std::vector<std::string> aw;
+                            int awd = 0;
+                            if (fxWords(s->kids[1], aw, awd, refs) && !aw.empty()) {
+                                ok = true;
+                                N = aw[0];
+                                for (size_t i = 1; i < aw.size(); i++) if (aw[i] != "0ULL" && aw[i] != "0x0ULL") big += " || " + aw[i] + " != 0";
+                            }
+                        }
+                        if (ok) {
+                            std::string arr;
+                            for (size_t i = 0; i < words.size(); i++) arr += (i ? ", " : "") + words[i];
+                            out = "([&]() -> uint64_t { const uint64_t W_[] = {" + arr + "}; return wshf(W_, " + std::to_string(words.size()) + ", " +
+                                  std::to_string(vw) + ", " + std::to_string(kind == 2 && !sg ? 0 : kind) + ", " + big + ", " + N + ", " +
+                                  std::to_string(e->lo) + "ULL, " + std::to_string(w) + "); }())";
+                            fi = {w, false};
+                            return true;
+                        }
+                    }
                 }
                 if (!kid(0, A, fa)) return false;
                 if (e->lo < 0 || e->lo >= 64 || w < 1 || w > 64 || e->hi >= fa.w) return false;   // bits past the width read x: v_slice

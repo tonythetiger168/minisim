@@ -213,6 +213,37 @@ inline uint64_t limbMask(int w, int i) {
     if (bits <= 0) return 0;
     return (1ULL << bits) - 1;
 }
+// Up to 64 bits at bit pos of a 2-state value held as n words (-compile's
+// fast path for a field picked at run time out of a wide vector,
+// (v >> i)[k:0]: firtool's tag and valid bit tables). Bits past the end
+// read 0.
+inline uint64_t wext(const uint64_t* a, int n, uint64_t pos, int w) {
+    const uint64_t wi = pos >> 6, sh = pos & 63;
+    if (wi >= (uint64_t)n) return 0;
+    uint64_t r = a[wi] >> sh;
+    if (sh && wi + 1 < (uint64_t)n) r |= a[wi + 1] << (64 - sh);
+    return w >= 64 ? r : r & ((1ULL << w) - 1);
+}
+// Bits [lo, lo+w) of (a << N), (a >> N) or (a >>> N) for a vector a of vw
+// bits held in n words (bits past vw zero). kind: 0 >>, 1 <<, 2 >>> signed.
+// big: the shift amount has a set bit past its low word.
+inline uint64_t wshf(const uint64_t* a, int n, int vw, int kind, bool big, uint64_t N, uint64_t lo, int w) {
+    const uint64_t m = w >= 64 ? ~0ULL : (1ULL << w) - 1;
+    const bool sb = kind == 2 && vw > 0 && ((a[(vw - 1) >> 6] >> ((vw - 1) & 63)) & 1);
+    if (big || N >= (uint64_t)vw) return sb ? m : 0;
+    if (kind == 1) {
+        if (N <= lo) return wext(a, n, lo - N, w);
+        const uint64_t d = N - lo;
+        return d >= (uint64_t)w ? 0 : (wext(a, n, 0, w - (int)d) << d) & m;
+    }
+    const uint64_t p = lo + N;
+    uint64_t r = wext(a, n, p, w);
+    if (sb) {   // source bits at vw and above read the sign
+        const uint64_t v = p >= (uint64_t)vw ? 0 : (uint64_t)vw - p;
+        if (v < (uint64_t)w) r |= ~((1ULL << v) - 1) & m;
+    }
+    return r;
+}
 inline uint64_t limbV(const Val& a, int i) {
     if (i <= 0) return a.v;
     return i - 1 < (int)a.hi.size() ? a.hi[i - 1].v : 0;
