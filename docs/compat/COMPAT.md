@@ -183,6 +183,8 @@ reads its command line:
 | `+ntb_random_seed=<n>` | `-seed <n>` |
 | `-cm <metrics>` (`line+cond+...`, `b:e:t:f`, `bcesftx`, `all`) | `-cov_metrics=line,cond,...` |
 | `-cm_hier <f>` | `-cov_scope <f>` |
+| `-cm_hier` file lines `+tree tb.u 2`, `-tree`, `+module`, `-file`; Xcelium covfile `select_coverage` / `deselect_coverage -instance/-module`, `set_expr_coverable_operators -all` (read by `-cov_scope` in the vendor build) | `include tree tb.u 2`, `exclude tree`, `include module`, `exclude file`, `include/exclude instance\|tree\|module <name> metrics=...`, `cond_operators all` |
+| VCS `-xprop` configuration: `merge = tmerge;`, `tree {top} {xpropOn};` (read by `-xprop=<file>` in the vendor build) | `mode merge`, `on tree top` (docs/XPROP.md) |
 | `-cm_cond full+allops` | `-cov_cond full,allops` |
 | `-dpiheader` | `-dpi_header` |
 | `-load`, `-loadvpi` | `-vpi` |
