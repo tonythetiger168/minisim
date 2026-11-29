@@ -1105,7 +1105,7 @@ static void rotateAtStar(LowerResult& lowered) {
         const Instr& w = q.code[0];
         const Instr& j = q.code[n - 1];
         if (w.k != IK::WaitEdge || w.dynWait || j.k != IK::Jmp || j.target != 0) continue;
-        std::vector<std::pair<int, Edge>> ev = w.events.empty() ? std::vector<std::pair<int, Edge>>{{w.sig, w.edge}} : w.events;
+        std::vector<std::pair<int, Edge>> ev = w.events.empty() ? std::vector<std::pair<int, Edge>>{{w.sig, w.edge}} : w.events.vec();
         bool ok = true;
         for (auto& [sg, ed] : ev) ok &= ed == ANY && sg >= 0;
         for (size_t pc = 1; ok && pc + 1 < n; pc++) {

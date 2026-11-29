@@ -545,7 +545,7 @@ struct Rt {
             if (!st)
                 for (auto& in : lp.prog.code)
                     if (in.k == IK::WaitEdge) {
-                        std::vector<std::pair<int, Edge>> ev = in.events.size() > 1 ? in.events : std::vector<std::pair<int, Edge>>{{in.sig, in.edge}};
+                        std::vector<std::pair<int, Edge>> ev = in.events.size() > 1 ? in.events.vec() : std::vector<std::pair<int, Edge>>{{in.sig, in.edge}};
                         bool level = std::all_of(ev.begin(), ev.end(), [](auto& x) { return x.second == ANY; });
                         if (!level || in.sig < 0 && in.events.empty()) continue;
                         ev.push_back({g_pdSig[(size_t)pd], ANY});
@@ -2344,7 +2344,7 @@ struct Rt {
             for (auto& in : pr.code)
                 if (in.k == IK::WaitEdge) {
                     hasWait = true;
-                    std::vector<std::pair<int, Edge>> ev = in.events.size() > 1 ? in.events : std::vector<std::pair<int, Edge>>{{in.sig, in.edge}};
+                    std::vector<std::pair<int, Edge>> ev = in.events.size() > 1 ? in.events.vec() : std::vector<std::pair<int, Edge>>{{in.sig, in.edge}};
                     for (auto& x : more) ev.push_back(x);
                     in = waitInstr(ev);
                 }

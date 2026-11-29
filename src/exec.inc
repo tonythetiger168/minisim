@@ -1822,7 +1822,7 @@ inline Task exec(const Prog* entry, shared_ptr<ProcCtl> ctl, FrameP fr) {
                         if (i.events.size() > 1) for (auto& [s, e] : i.events) seen.push_back(S.sigs[s].val);
                         else seen.push_back(S.sigs[i.sig].val);
                         for (;;) {
-                            if (i.events.size() > 1) co_await WaitAny{&i.events, late};
+                            if (i.events.size() > 1) co_await WaitAny{&i.events.vec(), late};
                             else co_await Wait{i.sig, i.edge, late};
                             bool same = true;
                             if (i.events.size() > 1) {
@@ -1831,7 +1831,7 @@ inline Task exec(const Prog* entry, shared_ptr<ProcCtl> ctl, FrameP fr) {
                             if (!same) break;
                         }
                     }
-                    else if (i.events.size() > 1) co_await WaitAny{&i.events, late};
+                    else if (i.events.size() > 1) co_await WaitAny{&i.events.vec(), late};
                     else co_await Wait{i.sig, i.edge, late};
                 }
                 TO_REACTIVE;
@@ -1854,7 +1854,7 @@ inline Task exec(const Prog* entry, shared_ptr<ProcCtl> ctl, FrameP fr) {
                 {
                     vector<E> a;
                     if (fr) for (auto& x : i.args) a.push_back(bindRel(x));
-                    const vector<E>& use = fr ? a : i.args;
+                    const vector<E>& use = fr ? a : i.args.vec();
                     if (i.fd) S.strobeF((uint32_t)v_to_i64(eval(i.fd, rd)), i.fmt, use);
                     else S.strobe(i.fmt, use);
                 }
@@ -1865,7 +1865,7 @@ inline Task exec(const Prog* entry, shared_ptr<ProcCtl> ctl, FrameP fr) {
                 {
                     vector<E> a;
                     if (fr) for (auto& x : i.args) a.push_back(bindRel(x));
-                    const vector<E>& use = fr ? a : i.args;
+                    const vector<E>& use = fr ? a : i.args.vec();
                     if (i.fd) S.armFMon((uint32_t)v_to_i64(eval(i.fd, rd)), i.fmt, use);
                     else S.armMon(i.fmt, use);
                 }
