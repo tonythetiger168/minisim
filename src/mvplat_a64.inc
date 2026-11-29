@@ -46,6 +46,7 @@ void buildA64(A64Board& b, const json::Value& pl, const fs::path& dir, const Opt
     if (pl.get("timer_hz")) m.timerHz = pl.get("timer_hz")->u64();
     m.mt = o.mt && n > 1;
     if (o.nojit) m.jitOn_ = false;
+    m.mteOn = o.mte || (pl.get("mte") && pl.get("mte")->u64() != 0);  // FEAT_MTE3: opt-in, as QEMU's mte=on
     m.threads = o.threads;
     m.quantum = pl.get("quantum") ? pl.get("quantum")->u64() : m.mt ? 20000 : 10000;
     if (o.quantum > 0) m.quantum = (uint64_t)o.quantum;

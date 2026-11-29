@@ -46,6 +46,11 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- mvplat AArch64: MTE with `-mte` (FEAT_MTE, MTE2, MTE3): allocation tags
+  for RAM, IRG, GMI, ADDG, SUBG, SUBP, SUBPS, the tag loads and stores (LDG
+  .. STZGM, STGP), DC GVA and GZVA, synchronous, asynchronous and asymmetric
+  tag checks, PSTATE.TCO. Linux (GKI 6.12) reports `mte mte3` and delivers
+  SEGV_MTESERR and SEGV_MTEAERR as under QEMU. Test: `tests/vplat/a64/mte.c`.
 - mvplat AArch64: SME2 (FEAT_SME2 with the I16I32 and BI32I32 forms): ZT0
   (LDR, STR, ZERO, MOVT, LUTI2, LUTI4, SMCR_EL1.EZT0), multi-vector MOVA, the
   ZA array operations on vector groups (accumulate, FMLA, the four-way,

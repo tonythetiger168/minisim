@@ -1136,7 +1136,9 @@ inline void Machine::sveMem(Cpu& c, uint32_t i, uint64_t pc) {
             uint64_t pa;
             uint8_t* h;
             uint32_t f;
+            bool fast;
             if (!xlate(c, a, 0, false, pa, h, false, &f) || !h) return false;
+            if (c.xTagged && !mteCheck(c, a, pa, 1u << msz, false, false, fast, false)) return false;  // a tag check fault
             if (((a & 0xfff) + (1u << msz)) > 4096 && (!xlate(c, a + (1u << msz) - 1, 0, false, pa, h, false, &f) || !h)) return false;
         }
         if (!rd(c, a, 1u << msz, v)) return false;

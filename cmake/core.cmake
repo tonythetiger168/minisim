@@ -130,6 +130,7 @@ set(MINISIM_CORE_VP_HEADERS
     a64sve2.inc
     a64sme.inc
     a64sme2.inc
+    a64mte.inc
     a64sme2dec.inc
     a64sme2par.inc
     a64sys.inc

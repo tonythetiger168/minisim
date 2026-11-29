@@ -105,6 +105,14 @@ struct Cpu {
     u128 za[16] = {};
     uint8_t zt0[64] = {};
     uint64_t smcr = 0, tpidr2 = 0;
+    // MTE (a64mte.inc): PSTATE.TCO, GCR_EL1, RGSR_EL1, TFSR_EL1,
+    // TFSRE0_EL1; tagOff: the accesses now made are not tag checked (the
+    // data of STGP, STZG); xTagged: the last translation was of Normal
+    // Tagged memory (MAIR 0xf0) in RAM; walkAttr: its AttrIndx; irgRnd: the
+    // random tags of IRG when GCR_EL1.RRND is set
+    bool tco = false, xTagged = false;
+    uint8_t tagOff = 0, walkAttr = 0;
+    uint64_t gcr = 0, rgsr = 0, tfsr = 0, tfsre0 = 0, irgRnd = 0;
     // EL1 system registers
     uint64_t sctlr = 0x30d00800, actlr = 0, cpacr = 0, ttbr0 = 0, ttbr1 = 0, tcr = 0, mair = 0, amair = 0,
              vbar = 0, elr = 0, spsr = 0, esr = 0, far = 0, par = 0, tpidr1 = 0, tpidr0 = 0, tpidrro0 = 0,
@@ -147,6 +155,7 @@ struct Cpu {
         bool global = false;
         uint8_t perm = 0;          // 1 EL1 r, 2 EL1 w, 4 EL1 x, 8 EL0 r, 16 EL0 w, 32 EL0 x,
                                    // 64 writable RAM, 128 guarded (GP, FEAT_BTI)
+        bool tagged = false;       // Normal Tagged RAM (MTE)
     };
     static constexpr unsigned TLB_N = 1024;
     Tlb tlb[TLB_N];
@@ -171,7 +180,7 @@ struct Cpu {
 
     uint64_t& spRef() { return (el && spsel) ? sp[1] : sp[0]; }
     uint64_t pstate() const {  // as SPSR keeps it
-        return nzcv | daif | (uint64_t)(btype & 3) << 10 | (uint64_t)el << 2 | (spsel ? 1 : 0);
+        return nzcv | (uint64_t)tco << 25 | daif | (uint64_t)(btype & 3) << 10 | (uint64_t)el << 2 | (spsel ? 1 : 0);
     }
     uint16_t asid() const {
         const uint64_t t = (tcr >> 22 & 1) ? ttbr1 : ttbr0;

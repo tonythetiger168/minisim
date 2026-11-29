@@ -8,6 +8,8 @@ namespace vp {
 namespace a64 {
 
 inline void Machine::loadStore(Cpu& c, uint32_t i, uint64_t pc) {
+    if (mteOn && ((i & 0xff200000) == 0xd9200000 || ((i & 0xfe400000) == 0x68000000 && (i >> 23 & 3))) && mteLdSt(c, i, pc))
+        return;  // the tag loads and stores, STGP (FEAT_MTE)
     const unsigned rt = i & 31, rn = (i >> 5) & 31;
     const bool vec = i >> 26 & 1;
     if (vec && !fpAllowed(c, pc)) return;
@@ -54,7 +56,7 @@ inline void Machine::loadStore(Cpu& c, uint32_t i, uint64_t pc) {
             if (a & (total - 1)) { c.far = a; exception(c, c.el ? EC_DABT_CUR : EC_DABT_LOW, F_ALIGN | 1u << 6, pc); return; }
             uint64_t pa;
             uint8_t* h;
-            if (!xlate(c, a, 1, false, pa, h)) return;  // a write, compared equal or not
+            if (!xlate(c, a, 1, false, pa, h) || !mteChecked(c, a, pa, total, true)) return;  // a write, compared equal or not
             const uint64_t m = ones(8 * en);
             const bool x64 = en == 8;
             if (mt && h) {  // the host's compare-and-swap
@@ -120,7 +122,7 @@ inline void Machine::loadStore(Cpu& c, uint32_t i, uint64_t pc) {
         // STXR, STLXR, STXP, STLXP: Rs gets 0 on success
         uint64_t pa;
         uint8_t* h;
-        if (!xlate(c, a, 1, false, pa, h)) return;
+        if (!xlate(c, a, 1, false, pa, h) || !mteChecked(c, a, pa, total, true)) return;
         bool ok = c.exAddr == pa && c.exSize == total;
         if (ok && mt && h) {  // the store happens if memory still holds what the load read
             uint8_t* p = h + (pa & 0xfff);
@@ -315,7 +317,7 @@ inline void Machine::atomic(Cpu& c, uint32_t i, uint64_t pc) {
     if (a & (n - 1)) { c.far = a; exception(c, c.el ? EC_DABT_CUR : EC_DABT_LOW, F_ALIGN | 1u << 6, pc); return; }
     uint64_t pa;
     uint8_t* h;
-    if (!xlate(c, a, 1, false, pa, h)) return;
+    if (!xlate(c, a, 1, false, pa, h) || !mteChecked(c, a, pa, n, true)) return;
     const uint64_t m = ones(8 * n), s = X(c, rs) & m;
     auto sgn = [&](uint64_t v) { return (int64_t)(v << (64 - 8 * n)) >> (64 - 8 * n); };
     auto op = [&](uint64_t old) -> uint64_t {
