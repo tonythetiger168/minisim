@@ -31,23 +31,26 @@ without `-xprop`.
 
 ## Configuration file
 
-As VCS's: statements end with `;`, and `//` or `#` starts a comment.
+One statement per line; `//` or `#` starts a comment.
 
 ```
-merge = tmerge;                  // or xmerge, or vmerge (off)
-tree     {top}        {xpropOn};   // an instance and everything below it
-tree     {top.tb_mem} {xpropOff};
-instance {top.dut.u_rf} {xpropOff}; // that instance only
-module   {sync_fifo cdc_*} {xpropOff}; // every instance of these modules
+mode merge                        # or pessimistic, or off
+on  tree     top                  # an instance and everything below it
+off tree     top.tb_mem
+off instance top.dut.u_rf         # that instance only
+off module   sync_fifo cdc_*      # every instance of these modules
 ```
 
 Names are hierarchical instance paths (`instance`, `tree`) or module names
 (`module`); `*` and `?` match any text and any one character. Several names
-may share one statement. For each `always` block, the rules for its
+may share one line. For each `always` block, the rules for its
 instance decide: an `instance` rule wins over a `module` rule, which wins
 over `tree` rules; among `tree` rules the deepest matching instance wins,
 and among equal rules the last one in the file. An instance that no rule
 names is on.
+
+The vendor build (`-DMINISIM_VENDOR_COMPAT=ON`) also reads VCS's notation
+(`merge = tmerge;`, `tree {top} {xpropOn};`); see docs/compat/COMPAT.md.
 
 ## What is merged
 
@@ -145,7 +148,7 @@ A construct that cannot run speculatively keeps the standard behavior
 report names each one:
 
 ```
-xprop tmerge: 16 of 19 if / case / edge constructs merged
+xprop merge: 16 of 19 if / case / edge constructs merged
 dut.sv:27: loop body: merged
 dut.sv:57: if: not merged, it holds a delay or event control
 dut.sv:61: if: not merged, it holds a task or function call statement

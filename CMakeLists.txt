@@ -256,7 +256,7 @@ if(MINISIM_WITH_SLANG)
   # X-propagation (msim -xprop): tests/xprop in every execution mode.
   add_test(NAME msim_xprop
            COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
-                   -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_xprop
+                   -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_xprop -DCOMPAT=${MINISIM_VENDOR_COMPAT}
                    -P ${CMAKE_SOURCE_DIR}/tests/msim_xprop.cmake)
   # Interactive simulation (msim -i, -do FILE): run, step, stop, force, print.
   add_test(NAME msim_interactive
