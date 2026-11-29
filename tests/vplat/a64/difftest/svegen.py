@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""svegen.py SEED BLOCKS INSNS > body.S - random SVE / SVE2 instruction
+blocks (128-bit vectors) in gen.py's format. Templates: {z} {p} {pl}
+(p0-p7) {x} {w} {i:a:b} {c:a,b,..}; '@n' after a slot names its value and
+{=n} repeats it. Loads and stores use x28 (a scratch buffer, set by mk.py)
+with x26 as a small index. LDNF1 and LDFF1 are left to tests/vplat/a64/sve.c:
+the reference used (QEMU 8.2 user mode) loads zeros when the first active
+element is not in the first few, though nothing faults."""
+import random, re, sys
+seed, nblocks, ninsn = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+R = random.Random(seed * 31 + 7)
+T = 'b,h,s,d'
+TEMPLATES = r'''
+rdvl {x}, #{i:-32:31}
+addvl {x}, {x}, #{i:-32:31}
+addpl {x}, {x}, #{i:-32:31}
+ptrue{c:,s} {p}.{c:b,h,s,d}, {c:pow2,vl1,vl2,vl3,vl4,vl5,vl6,vl7,vl8,vl16,vl32,mul4,mul3,all,#14}
+pfalse {p}.b
+rdffr {p}.b
+rdffr{c:,s} {p}.b, {p}/z
+wrffr {p}.b
+setffr
+ptest {p}, {p}.b
+cnt{c:b,h,w,d} {x}, {c:pow2,vl1,vl7,vl16,mul4,mul3,all}, mul #{i:1:16}
+{c:inc,dec}{c:b,h,w,d} {x}, {c:pow2,vl1,vl3,all,mul3}, mul #{i:1:16}
+{c:inc,dec}{c:h ZZ.h,w ZZ.s,d ZZ.d}, {c:pow2,vl1,all}, mul #{i:1:16}
+{c:sq,uq}{c:inc,dec}{c:b,h,w,d} {x}, {c:pow2,vl1,all}, mul #{i:1:16}
+{c:sq,uq}{c:inc,dec}{c:b,h,w,d} {w}, {c:pow2,vl1,all}, mul #{i:1:16}
+{c:sq,uq}{c:inc,dec}{c:h ZZ.h,w ZZ.s,d ZZ.d}, {c:pow2,vl1,all}, mul #{i:1:16}
+while{c:lo,ls,lt,le,hi,hs,gt,ge} {p}.{c:b,h,s,d}, {c:x,w@r}{i:0:27}, {=r}{i:0:27}
+while{c:rw,wr} {p}.{c:b,h,s,d}, {x}, {x}
+cntp {x}, {p}, {p}.{c:b,h,s,d}
+{c:inc,dec}p {x}, {p}.{c:b,h,s,d}
+{c:inc,dec}p {z}.{c:h,s,d@t}, {p}.{=t}
+{c:sq,uq}{c:inc,dec}p {x}, {p}.{c:b,h,s,d}
+sq{c:inc,dec}p x{i:0:27@n}, {p}.{c:b,h,s,d}, w{=n}
+uq{c:inc,dec}p {w}, {p}.{c:b,h,s,d}
+{c:sq,uq}{c:inc,dec}p {z}.{c:h,s,d@t}, {p}.{=t}
+{c:and,bic,eor,orr,orn,nor,nand,ands,bics,eors,orrs,orns,nors,nands} {p}.b, {p}/z, {p}.b, {p}.b
+sel {p}.b, {p}, {p}.b, {p}.b
+brk{c:a,b,as,bs} {p}.b, {p}/z, {p}.b
+brk{c:a,b} {p}.b, {p}/m, {p}.b
+brkn{c:,s} {p@a}.b, {p}/z, {p}.b, {=a}.b
+brkp{c:a,b,as,bs} {p}.b, {p}/z, {p}.b, {p}.b
+pfirst {p@a}.b, {p}, {=a}.b
+pnext {p@a}.{c:b,h,s,d@t}, {p}, {=a}.{=t}
+punpk{c:hi,lo} {p}.h, {p}.b
+{c:zip1,zip2,uzp1,uzp2,trn1,trn2} {p}.{c:b,h,s,d@t}, {p}.{=t}, {p}.{=t}
+rev {p}.{c:b,h,s,d@t}, {p}.{=t}
+cterm{c:eq,ne} {c:x,w@r}{i:0:27}, {=r}{i:0:27}
+{c:add,sub,sqadd,uqadd,sqsub,uqsub} {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+{c:and,orr,eor,bic} {z}.d, {z}.d, {z}.d
+{c:add,sub,subr,smax,umax,smin,umin,sabd,uabd,mul,smulh,umulh,orr,eor,and,bic,asr,lsr,lsl,asrr,lsrr,lslr} {z@a}.{c:b,h,s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}
+{c:sdiv,udiv,sdivr,udivr} {z@a}.{c:s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}
+{c:abs,neg,cls,clz,cnt,cnot,not,sxtb,uxtb} {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}
+{c:abs,neg,cls,clz,cnt,cnot,not} {z}.b, {pl}/m, {z}.b
+{c:sxth,uxth} {z}.{c:s,d@t}, {pl}/m, {z}.{=t}
+{c:sxtw,uxtw} {z}.d, {pl}/m, {z}.d
+{c:add,sub,subr,sqadd,uqadd,sqsub,uqsub} {z@a}.{c:b,h,s,d@t}, {=a}.{=t}, #{i:0:255}
+{c:add,sub,subr,sqadd,uqadd,sqsub,uqsub} {z@a}.{c:h,s,d@t}, {=a}.{=t}, #{i:0:255}, lsl #8
+{c:smax,smin} {z@a}.{c:b,h,s,d@t}, {=a}.{=t}, #{i:-128:127}
+{c:umax,umin} {z@a}.{c:b,h,s,d@t}, {=a}.{=t}, #{i:0:255}
+mul {z@a}.{c:b,h,s,d@t}, {=a}.{=t}, #{i:-128:127}
+{c:and,orr,eor} {z@a}.d, {=a}.d, #{c:0xff,0xf0f0f0f0f0f0f0f0,0x1,0x7fffffffffffffff,0xffff0000ffff0000,0x3333333333333333}
+{c:and,orr,eor} {z@a}.s, {=a}.s, #{c:0xff,0xf0f0f0f0,0x1,0x7fffffff,0xffff0000}
+dupm {z}.{c:d,s}, #{c:0xff,0xf0f0f0f0,0x1,0xffff0000}
+{c:asr,lsr,lsl} {z}.b, {z}.b, #{i:1:7}
+{c:asr,lsr,lsl} {z}.h, {z}.h, #{i:1:15}
+{c:asr,lsr,lsl} {z}.s, {z}.s, #{i:1:31}
+{c:asr,lsr,lsl} {z}.d, {z}.d, #{i:1:63}
+{c:asr,lsr,lsl,asrd,srshr,urshr} {z@a}.{c:b@t}, {pl}/m, {=a}.{=t}, #{i:1:7}
+{c:asr,lsr,asrd,srshr,urshr} {z@a}.{c:s@t}, {pl}/m, {=a}.{=t}, #{i:1:32}
+{c:lsl,sqshl,uqshl,sqshlu} {z@a}.{c:h@t}, {pl}/m, {=a}.{=t}, #{i:0:15}
+{c:lsl,sqshl,uqshl,sqshlu} {z@a}.{c:d@t}, {pl}/m, {=a}.{=t}, #{i:0:63}
+{c:asr,lsr,lsl} {z}.{c:b,h,s@t}, {z}.{=t}, {z}.d
+{c:asr,lsr,lsl} {z@a}.{c:b,h,s@t}, {pl}/m, {=a}.{=t}, {z}.d
+{c:mla,mls,mad,msb} {z}.{c:b,h,s,d@t}, {pl}/m, {z}.{=t}, {z}.{=t}
+cmp{c:eq,ne,ge,gt,hi,hs} {p}.{c:b,h,s,d@t}, {pl}/z, {z}.{=t}, {z}.{=t}
+cmp{c:eq,ne,ge,gt,lt,le,hi,hs,lo,ls} {p}.{c:b,h,s@t}, {pl}/z, {z}.{=t}, {z}.d
+cmp{c:eq,ne,ge,gt,lt,le} {p}.{c:b,h,s,d@t}, {pl}/z, {z}.{=t}, #{i:-16:15}
+cmp{c:hi,hs,lo,ls} {p}.{c:b,h,s,d@t}, {pl}/z, {z}.{=t}, #{i:0:127}
+sel {z}.{c:b,h,s,d@t}, {p}, {z}.{=t}, {z}.{=t}
+dup {z}.{c:b,h,s@t}, w{i:0:27}
+dup {z}.d, x{i:0:27}
+dup {z}.{c:b,h,s,d}, #{i:-128:127}
+dup {z}.{c:h,s,d}, #{i:-128:127}, lsl #8
+dup {z}.b, {z}.b[{i:0:15}]
+dup {z}.h, {z}.h[{i:0:7}]
+dup {z}.s, {z}.s[{i:0:3}]
+dup {z}.d, {z}.d[{i:0:1}]
+dup {z}.q, {z}.q[0]
+mov {z}.{c:b,h,s,d@t}, {pl}/{c:m,z}, #{i:-128:127}
+mov {z}.{c:h,s,d@t}, {pl}/{c:m,z}, #{i:-128:127}, lsl #8
+mov {z}.{c:b,h,s}, {pl}/m, w{i:0:27}
+mov {z}.d, {pl}/m, x{i:0:27}
+mov {z}.{c:b,h,s,d@t}, {pl}/m, {=t}{i:0:31}
+index {z}.{c:b,h,s,d}, #{i:-16:15}, #{i:-16:15}
+index {z}.{c:b,h,s}, w{i:0:27}, #{i:-16:15}
+index {z}.{c:b,h,s}, #{i:-16:15}, w{i:0:27}
+index {z}.d, x{i:0:27}, x{i:0:27}
+{c:uaddv,smaxv,umaxv,sminv,uminv,orv,eorv,andv} {c:d,b,b,b,b,b,b,b} {i:0:31}, {pl}, {z}.b
+uaddv d{i:0:31}, {pl}, {z}.{c:b,h,s,d}
+saddv d{i:0:31}, {pl}, {z}.{c:b,h,s}
+{c:smaxv,umaxv,sminv,uminv,orv,eorv,andv} s{i:0:31}, {pl}, {z}.s
+{c:smaxv,umaxv,sminv,uminv,orv,eorv,andv} d{i:0:31}, {pl}, {z}.d
+{c:lasta,lastb} w{i:0:27}, {pl}, {z}.{c:b,h,s}
+{c:lasta,lastb} x{i:0:27}, {pl}, {z}.d
+{c:lasta,lastb} {c:b,h,s,d@t}{i:0:31}, {pl}, {z}.{=t}
+{c:clasta,clastb} w{i:0:27@r}, {pl}, w{=r}, {z}.{c:b,h,s}
+{c:clasta,clastb} x{i:0:27@r}, {pl}, x{=r}, {z}.d
+{c:clasta,clastb} {c:b,h,s,d@t}{i:0:31@r}, {pl}, {=t}{=r}, {z}.{=t}
+{c:clasta,clastb} {z@a}.{c:b,h,s,d@t}, {pl}, {=a}.{=t}, {z}.{=t}
+splice {z@a}.{c:b,h,s,d@t}, {pl}, {=a}.{=t}, {z}.{=t}
+compact {z}.{c:s,d@t}, {pl}, {z}.{=t}
+{c:zip1,zip2,uzp1,uzp2,trn1,trn2} {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
+rev {z}.{c:b,h,s,d@t}, {z}.{=t}
+revb {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}
+revh {z}.{c:s,d@t}, {pl}/m, {z}.{=t}
+revw {z}.d, {pl}/m, {z}.d
+rbit {z}.{c:b,h,s,d@t}, {pl}/m, {z}.{=t}
+{c:sunpklo,sunpkhi,uunpklo,uunpkhi} {c:ZZ.h&ZZ.b,ZZ.s&ZZ.h,ZZ.d&ZZ.s}
+tbl {z}.{c:b,h,s,d@t}, LB{z}.{=t}RB, {z}.{=t}
+insr {z}.{c:b,h,s}, w{i:0:27}
+insr {z}.d, x{i:0:27}
+insr {z}.{c:b,h,s,d@t}, {=t}{i:0:31}
+ext {z@a}.b, {=a}.b, {z}.b, #{i:0:20}
+adr {z}.{c:s,d@t}, [{z}.{=t}, {z}.{=t}{c:,, lsl #1,, lsl #2,, lsl #3}]
+adr {z}.d, [{z}.d, {z}.d, {c:sxtw,uxtw}{c:, #1, #3}]
+movprfx {z@a}, {z}|{c:add,sub,mul,smax} {=a}.{c:b,h,s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}
+movprfx {z@a}.{c:b,h,s,d@t}, {pl@g}/{c:m,z}, {z}.{=t}|{c:add,sub,mul,umin} {=a}.{=t}, {=g}/m, {=a}.{=t}, {z}.{=t}
+mov x26, #{i:0:200}|ld1{c:b ZZ.b,b ZZ.h,b ZZ.s,b ZZ.d,sb ZZ.h,sb ZZ.s,sb ZZ.d}, {pl}/z, [x28, x26]
+mov x26, #{i:0:100}|ld1{c:h ZZ.h,h ZZ.s,h ZZ.d,sh ZZ.s,sh ZZ.d}, {pl}/z, [x28, x26, lsl #1]
+mov x26, #{i:0:50}|ld1{c:w ZZ.s,w ZZ.d,sw ZZ.d}, {pl}/z, [x28, x26, lsl #2]
+mov x26, #{i:0:25}|ld1d {z}.d, {pl}/z, [x28, x26, lsl #3]
+ld1{c:b ZZ.b,b ZZ.h,b ZZ.d,sb ZZ.s,h ZZ.h,h ZZ.s,sh ZZ.d,w ZZ.s,w ZZ.d,sw ZZ.d,d ZZ.d}, {pl}/z, [x28, #{i:0:7}, mul vl]
+mov x26, #{i:0:200}|st1{c:b ZZ.b,b ZZ.h,b ZZ.s,b ZZ.d}, {pl}, [x28, x26]
+mov x26, #{i:0:50}|st1{c:w ZZ.s,w ZZ.d,h ZZ.h,h ZZ.d}, {pl}, [x28, x26, lsl #{c:2}]
+st1{c:b ZZ.b,b ZZ.s,h ZZ.h,h ZZ.d,w ZZ.s,w ZZ.d,d ZZ.d}, {pl}, [x28, #{i:0:7}, mul vl]
+ld1r{c:b ZZ.b,b ZZ.h,h ZZ.s,w ZZ.d,d ZZ.d,sb ZZ.h,sh ZZ.d,sw ZZ.d}, {pl}/z, [x28, #{i:0:63}]
+ld1rq{c:b ZZ.b,h ZZ.h,w ZZ.s,d ZZ.d}, {pl}/z, [x28, #{c:0,16,32,-16}]
+ld{c:2,3,4}{c:b,h,w,d@t} LB{c:z0,z5,z30}.{=t}-REGLISTRB, {pl}/z, [x28, #{c:0,3,6,-3}, mul vl]
+st{c:2,3,4}{c:b,h,w,d@t} LB{c:z0,z5,z30}.{=t}-REGLISTRB, {pl}, [x28, #{c:0,3,6,9}, mul vl]
+ldnt1{c:b,h,w,d@t} LBZZ.{=t}RB, {pl}/z, [x28, #{i:0:7}, mul vl]
+stnt1{c:b,h,w,d@t} LBZZ.{=t}RB, {pl}, [x28, #{i:0:7}, mul vl]
+str {z}, [x28, #{i:0:20}, mul vl]
+ldr {z}, [x28, #{i:0:20}, mul vl]
+str {p}, [x28, #{i:0:20}, mul vl]
+ldr {p}, [x28, #{i:0:20}, mul vl]
+'''.strip().split('\n')
+SIZE = {'b': 0, 'h': 1, 's': 2, 'w': 2, 'd': 3}
+
+
+def inst(t):
+    env = {}
+
+    def rep1(k):
+        if k == 'z': return 'z%d' % R.randrange(32)
+        if k == 'p': return 'p%d' % R.randrange(16)
+        if k == 'pl': return 'p%d' % R.randrange(8)
+        if k == 'x': return 'x%d' % R.randrange(28)
+        if k == 'w': return 'w%d' % R.randrange(28)
+        if k.startswith('i:'):
+            a, b = map(int, k[2:].split(':'))
+            return str(R.randint(a, b))
+        if k.startswith('c:'): return R.choice(k[2:].split(','))
+        raise Exception(k)
+
+    def rep(m):
+        k = m.group(1)
+        if k.startswith('='): return env[k[1:]]
+        name = None
+        if '@' in k: k, name = k.rsplit('@', 1)
+        v = rep1(k)
+        if name: env[name] = v
+        return v
+    s = re.sub(r'\{([^}]*)\}', rep, t)
+    s = re.sub(r'ZZ', lambda m: 'z%d' % R.randrange(32), s)
+    s = s.replace('&', ', ')
+    # register lists: LBzN.t-REGLISTRB -> {zN.t, zN+1.t, ..}
+    mm = re.search(r'LB(z\d+)\.(\w)-REGLISTRB', s)
+    if mm:
+        cnt = int(re.match(r'[a-z]+?(\d)', s.split('|')[-1].strip()).group(1))
+        r0 = int(mm.group(1)[1:])
+        regs = ', '.join('z%d.%s' % ((r0 + k) % 32, mm.group(2)) for k in range(cnt))
+        s = s.replace(mm.group(0), '{' + regs + '}')
+    return s.replace('LB', '{').replace('RB', '}')
+
+
+out = []
+for b in range(nblocks):
+    out.append('.balign 4\nblock%d:' % b)
+    for k in range(ninsn):
+        for line in inst(R.choice(TEMPLATES)).split('|'):
+            out.append('    ' + line.strip())
+    out.append('    ret')
+print('\n'.join(out))
