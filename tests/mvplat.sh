@@ -468,6 +468,10 @@ expect "aarch64: SME: SMEN, streaming and ZA traps, SMSTART / SMSTOP, ZA loads a
 expect "aarch64: SME2: ZT0, LUTI, multi-vector MOVA, ZA vector groups, counter predicates, multi-vector ops and loads" 0 a64sme2.out "sme2: all passed"
 "$MVPLAT" "$A/sme2cov.elf" -q > a64sme2cov.out 2>&1; rc=$?
 expect "aarch64: every SME2 encoding form decodes (about 520 forms)" 0 a64sme2cov.out "sme2cov: all passed"
+"$MVPLAT" "$A/mte.elf" -q -mte > a64mte.out 2>&1; rc=$?
+expect "aarch64: MTE (-mte): IRG .. SUBPS, LDG .. STZGM, DC GVA / GZVA, synchronous, asynchronous and asymmetric tag checks, TCO" 0 a64mte.out "mte: all passed"
+"$MVPLAT" "$A/mte.elf" -q > a64nomte.out 2>&1; rc=$?
+expect "aarch64: no MTE without -mte" 0 a64nomte.out "mte: not implemented"
 # Every block translated to host code at its first run (MVPLAT_JIT_HOT=1):
 # the same results and the same instruction counts as with -nojit.
 jitok=1
@@ -477,6 +481,9 @@ for t in calc trap mmu irq smc lse pac sve sme sme2; do
   [ "$(sed 's/ in [0-9.]* s.*//' a64jit-$t.out)" = "$(sed 's/ in [0-9.]* s.*//' a64nojit-$t.out)" ] || { jitok=0; echo "      $t differs"; }
 done
 MVPLAT_JIT_HOT=1 "$MVPLAT" "$A/smpmt.elf" -harts 4 -mt -q > a64jit-smpmt.out 2>&1 && grep -q "smpmt: all passed" a64jit-smpmt.out || jitok=0
+MVPLAT_JIT_HOT=1 "$MVPLAT" "$A/mte.elf" -mte > a64jit-mte.out 2>&1 || jitok=0
+"$MVPLAT" "$A/mte.elf" -mte -nojit > a64nojit-mte.out 2>&1 || jitok=0
+[ "$(sed 's/ in [0-9.]* s.*//' a64jit-mte.out)" = "$(sed 's/ in [0-9.]* s.*//' a64nojit-mte.out)" ] || { jitok=0; echo "      mte differs"; }
 [ $jitok = 1 ] && ok "aarch64: translated to host code, the same results and instruction counts as -nojit" ||
   bad "aarch64: translated blocks differ from -nojit"
 MVPLAT_NO_DECODE=1 "$MVPLAT" "$A/smc.elf" -q > a64smc2.out 2>&1; rc=$?

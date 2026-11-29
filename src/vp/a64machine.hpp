@@ -5,6 +5,7 @@
 // cycle; devices advance between quanta.
 #pragma once
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -321,6 +322,7 @@ public:
         if (c.btype == 4) c.btype = guarded(c, c.curPc) ? 3 : 1;
         c.spsr = c.pstate();
         c.btype = 0;
+        c.tco = mteOn;
         c.elr = ret;
         if (kind == 0) c.esr = (uint64_t)ec << 26 | 1u << 25 | (iss & 0x1ffffff);
         uint64_t off = c.el == 0 ? 0x400 : (c.spsel ? 0x200 : 0x000);
@@ -429,6 +431,7 @@ public:
             if (!pxn && !(wxn && !ro)) perm |= 4;
             if (!uxn && !(wxn && el0 && !ro)) perm |= 32;
             global = !(d >> 11 & 1);
+            c.walkAttr = (uint8_t)(d >> 2 & 7);
             return 0;
         }
     }
@@ -457,6 +460,7 @@ public:
         const uint8_t need = (uint8_t)((acc == 0 ? 1 : acc == 1 ? 2 : 4) << (el0 ? 3 : 0));
         if (!mmuOn(c)) {
             if (va >> 40) return abort(c, vaIn, acc, F_ADDRSIZE, raise, fsc);
+            c.xTagged = false;
             pa = va & ~0xfffull;
             host = hostPage(pa);
             if (host && acc == 1 && !bus.find(pa)->writable()) host = nullptr;
@@ -467,6 +471,7 @@ public:
         const uint16_t asid = c.asid();
         if (e.tag == va >> 12 && (e.global || e.asid == asid)) {
             if (!(e.perm & need)) return abort(c, vaIn, acc, F_PERM + 3, raise, fsc);
+            c.xTagged = e.tagged;
             pa = e.pa | (va & 0xfff);
             host = acc == 1 && !(e.perm & 0x40) ? nullptr : e.host;
             return true;
@@ -483,7 +488,9 @@ public:
         e.host = hostPage(pg);
         if (e.host && bus.find(pg)->writable()) perm |= 0x40;  // writable RAM
         e.perm = perm;
+        e.tagged = mteOn && e.host && (c.mair >> (8 * c.walkAttr) & 0xff) == 0xf0;
         if (!(perm & need)) return abort(c, vaIn, acc, F_PERM + level, raise, fsc);
+        c.xTagged = e.tagged;
         pa = pg | (va & 0xfff);
         host = acc == 1 && !(perm & 0x40) ? nullptr : e.host;
         return true;
@@ -552,8 +559,10 @@ public:
         uint64_t pa;
         uint8_t* h;
         if (!xlate(c, va, 0, asEl0, pa, h)) return false;
+        bool fast = true;
+        if (c.xTagged && !mteCheck(c, va, pa, n, false, asEl0, fast)) return false;
         if (h) {
-            f = {key, h, pa & ~0xfffull};
+            if (fast) f = {key, h, pa & ~0xfffull};
             v = ramLoad(h + (pa & 0xfff), n);
             return true;
         }
@@ -580,9 +589,11 @@ public:
         uint64_t pa;
         uint8_t* h;
         if (!xlate(c, va, 1, asEl0, pa, h)) return false;
+        bool fast = true;
+        if (c.xTagged && !mteCheck(c, va, pa, n, true, asEl0, fast)) return false;
         if (monitors_) clearMonitors(c, pa, n);
         if (h) {
-            f = {key, h, pa & ~0xfffull};
+            if (fast) f = {key, h, pa & ~0xfffull};
             ramStore(h + (pa & 0xfff), v, n);
             return true;
         }
@@ -781,6 +792,28 @@ public:
     bool smeAllowed(Cpu& c, uint64_t pc, bool fp);
     bool smeCheck(Cpu& c, uint64_t pc, bool needSm, bool needZa);
     bool zt0Check(Cpu& c, uint64_t pc, bool needSm);
+    // MTE (a64mte.inc); mteOn: implemented (-mte), else the ID fields say no MTE and its instructions are UNDEFINED
+    bool mteOn = false;
+    bool mteCheck(Cpu& c, uint64_t va, uint64_t pa, unsigned n, bool write, bool asEl0, bool& fast, bool raise = true);
+    bool mteChecked(Cpu& c, uint64_t va, uint64_t pa, unsigned n, bool write) {
+        bool fast;
+        return !c.xTagged || mteCheck(c, va, pa, n, write, false, fast);
+    }
+    uint8_t* tagAt(uint64_t pa);
+    struct TagRam {  // the allocation tags of a RAM, a byte per 16-byte granule
+        uint64_t base, size;
+        uint8_t* tags;
+        size_t n;
+    };
+    struct TagRams : std::vector<TagRam> {
+        TagRams() = default;
+        TagRams(const TagRams&) = delete;
+        ~TagRams() { for (auto& r : *this) munmap(r.tags, r.n); }
+    } tags_;
+    std::once_flag tagsOnce_;
+    bool mteLdSt(Cpu& c, uint32_t i, uint64_t pc);
+    bool mteDp(Cpu& c, uint32_t i);
+    void mteDc(Cpu& c, uint64_t v, bool zero, uint64_t pc);
     bool sme2(Cpu& c, uint32_t i, uint64_t pc);
     bool sme2InSve(Cpu& c, uint32_t i, uint64_t pc);
     bool zaArray(Cpu& c, uint32_t i, uint64_t pc, S2 op);
@@ -837,6 +870,9 @@ inline void Machine::dpImm(Cpu& c, uint32_t i, uint64_t pc) {
             if (s) setX(c, rd, r, sf); else setXS(c, rd, r, sf);
             return;
         }
+        case 3:  // ADDG, SUBG (FEAT_MTE)
+            if (mteOn && mteDp(c, i)) return;
+            break;
         case 4: {  // logical (immediate)
             const unsigned n = i >> 22 & 1;
             if (!sf && n) break;
@@ -968,6 +1004,7 @@ inline void Machine::branchSys(Cpu& c, uint32_t i, uint64_t pc) {
             c.nzcv = (uint32_t)s & 0xf0000000u;
             c.daif = (uint32_t)s & 0x3c0;
             c.btype = (uint8_t)(s >> 10 & 3);
+            c.tco = mteOn && (s >> 25 & 1);
             c.pc = t;
             clearMonitor(c);
             return;
@@ -1050,6 +1087,7 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
             return;
         }
         case 6: {
+            if (mteOn && (i & 0xdfe00000) == 0x9ac00000 && mteDp(c, i)) return;  // SUBP, SUBPS, IRG, GMI (FEAT_MTE)
             if (i >> 29 & 1) break;
             const unsigned opc = (i >> 10) & 63;
             if (i >> 30 & 1) {  // data processing (1 source)
@@ -1173,5 +1211,6 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 #include "a64sme2dec.inc"
 #include "a64sme2par.inc"
 #include "a64sme2.inc"
+#include "a64mte.inc"
 #include "a64dec.inc"
 #include "a64jit.inc"

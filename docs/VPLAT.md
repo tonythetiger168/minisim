@@ -506,6 +506,7 @@ for it.
 | `-bios FILE`, `-kernel FILE`, `-initrd FILE`, `-append TEXT` | boot firmware and a kernel (see "Booting an operating system") |
 | `-dtb FILE`, `-dump-dtb FILE` | pass another device tree; write the platform's and exit |
 | `-mmu sv39\|sv48\|sv57` | the largest paging mode the device tree offers an RV64 OS (default `sv39`; the platform file's `"mmu"` too). The harts take Sv39, Sv48 and Sv57 whatever it says |
+| `-mte` | AArch64: the Memory Tagging Extension and its tag memory (the platform file's `"mte"` too; see "Arm (AArch64)") |
 | `-vlen BITS` | the vector registers' length: 128 (default), 256, 512 or 1024 (the platform file's `"vlen"` too) |
 | `-disk FILE`, `-disk-write` | a raw disk image on virtio-blk; let writes reach the file (see "Disks") |
 | `-vcon` | a virtio console; `-input` goes to it (see "A virtio console") |
@@ -722,9 +723,29 @@ core: `MIDR_EL1` has implementer 0. It implements Armv8.0-A at EL0 and EL1:
   (only the forms a 128-bit length leaves unallocated, four 64-bit tile
   slices and quadword ZIP / UZP, are left out), and Linux (GKI 6.12)
   reports `sme2 smei16i32 smebi32i32` and keeps each process's ZT0. No
-  second implementation is used for SME2: QEMU 8.2 has none. Not yet: SME2.1
-  and later, MTE, the crypto extensions, PAN and the rest of Armv8.1, and
-  AArch32.
+  second implementation is used for SME2: QEMU 8.2 has none.
+- **MTE** (`-mte`, or `"mte": true` in the platform file; FEAT_MTE, MTE2,
+  MTE3 with asymmetric checks; `ID_AA64PFR1_EL1` MTE 3, `GMID_EL1` BS 4).
+  A 4-bit allocation tag for each 16-byte granule of RAM, kept beside the
+  RAM in memory the host gives on first touch; IRG (the RGSR_EL1 LFSR with
+  GCR_EL1.RRND 0, a per-processor generator with RRND 1), GMI, ADDG, SUBG,
+  SUBP, SUBPS; LDG, STG, STZG, ST2G, STZ2G (all index forms), STGP, LDGM,
+  STGM, STZGM, DC GVA, DC GZVA; the tag check of loads and stores (SVE,
+  SME, atomics and exclusives included) to Normal Tagged memory (MAIR 0xf0)
+  under SCTLR_EL1.ATA / ATA0 and TCF / TCF0: synchronous (data abort, DFSC
+  0x11, FAR with the tag), asynchronous (TFSR_EL1, TFSRE0_EL1), asymmetric;
+  PSTATE.TCO (MSR, the TCO register, set on exception entry, SPSR bit 25),
+  TCR_EL1.TCMA0 / TCMA1. Pages that are checked stay off the fast tables, so
+  only their accesses take the slower way. Written from the Armv9.4-A
+  pseudocode (sail-arm); `tests/vplat/a64/mte.c` checks it, and Linux (GKI
+  6.12) reports `mte mte3`; a user program with `PROT_MTE` memory gets the
+  same results as under `qemu-aarch64 -cpu max` (SIGSEGV with SEGV_MTESERR,
+  then SEGV_MTEAERR in asynchronous mode). Off by default, as QEMU's
+  `mte=on` and phones' firmware: a kernel built with `KASAN_HW_TAGS` (GKI)
+  turns on its own tag checks when it sees MTE, and boots about 1.9 times
+  slower (`kasan=off` avoids that and keeps MTE for user space). Not yet:
+  SME2.1 and later, FEAT_MTE4 and the other MTE additions, the crypto
+  extensions, PAN and the rest of Armv8.1, and AArch32.
 - **Exceptions.** Synchronous exceptions with ESR_EL1, FAR_EL1 and ELR_EL1,
   IRQs, SP_EL0/SP_EL1 selection, EL0 traps of system registers. HVC and SMC
   from EL1 go to a built-in firmware with PSCI 1.1 (`CPU_ON`, `CPU_OFF`,

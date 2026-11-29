@@ -87,6 +87,7 @@ void usage() {
         "  -stdin             what is typed on standard input goes to the first UART, between quanta\n"
         "  -trace FILE        commit log, one line per instruction (spike's format)\n"
         "  -nojit             interpret only (no translation to host code)\n"
+        "  -mte               AArch64: the Memory Tagging Extension (MTE3) and its tag memory\n"
         "  -serial            harts take turns on one thread, a quantum each, with no\n"
         "                     write buffers (the default with several harts; the\n"
         "                     fastest for an SMP OS)\n"
@@ -136,7 +137,7 @@ struct Options {
     unsigned threads = par::defaultThreads();
     long long quantum = -1, maxCycles = 0;
     double mhz = 0;
-    bool map = false, quiet = false, nojit = false, serial = false, parallel = false, threadsGiven = false, mt = false;
+    bool map = false, quiet = false, nojit = false, mte = false, serial = false, parallel = false, threadsGiven = false, mt = false;
     bool haveInput = false, stdinInput = false;
     std::vector<std::pair<double, std::string>> inputAt;
 };
@@ -677,6 +678,7 @@ int main(int argc, char** argv) {
         else if (s == "-map") o.map = true;
         else if (s == "-q") o.quiet = true;
         else if (s == "-nojit") o.nojit = true;
+        else if (s == "-mte") o.mte = true;
         else if (s == "-serial") o.serial = true;
         else if (s == "-parallel") o.parallel = true;
         else if (s == "-mt") o.mt = true;
