@@ -118,9 +118,10 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 0, 0, 4, 4): ok = ro(1); break;                    // ID_AA64ZFR0_EL1: SVE2
         case SR(3, 0, 0, 6, 0): ok = ro(2u << 20 | 1u << 16); break;  // ID_AA64ISAR0_EL1: LSE atomics, CRC32
         case SR(3, 0, 0, 6, 1): ok = ro(1u << 28 | 1u << 8); break;   // ID_AA64ISAR1_EL1: GPI, API (PAuth, IMPLEMENTATION DEFINED algorithm)
-        case SR(3, 0, 0, 4, 1): ok = ro(1u << 24 | 1); break;         // ID_AA64PFR1_EL1: SME, BT
-        case SR(3, 0, 0, 4, 5):                                        // ID_AA64SMFR0_EL1: FA64, I16I64, F64F64, I8I32, F16F32, B16F32, F32F32
-            ok = ro(1ull << 63 | 0xfull << 52 | 1ull << 48 | 0xfull << 36 | 1ull << 35 | 1ull << 34 | 1ull << 32);
+        case SR(3, 0, 0, 4, 1): ok = ro(2u << 24 | 1); break;         // ID_AA64PFR1_EL1: SME 2 (SME2), BT
+        case SR(3, 0, 0, 4, 5):  // ID_AA64SMFR0_EL1: FA64, SMEver 1 (SME2), I16I64, F64F64, I16I32, I8I32, F16F32, B16F32, BI32I32, F32F32
+            ok = ro(1ull << 63 | 1ull << 56 | 0xfull << 52 | 1ull << 48 | 5ull << 44 | 0xfull << 36 | 1ull << 35 | 1ull << 34 |
+                    1ull << 33 | 1ull << 32);
             break;
         case SR(3, 1, 0, 0, 6): ok = ro(0); break;                     // SMIDR_EL1: no priorities (SMPS 0)
         case SR(3, 0, 0, 5, 0): ok = ro(0x6); break;                   // ID_AA64DFR0_EL1: Armv8.0 debug, no PMU
@@ -148,7 +149,7 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
             break;
         case SR(3, 0, 1, 0, 1): ok = rw(c.actlr); break;
         case SR(3, 0, 1, 0, 2): ok = rw(c.cpacr, 3u << 24 | 3u << 20 | 3u << 16); break;  // CPACR_EL1: SMEN, FPEN, ZEN
-        case SR(3, 0, 1, 2, 6): ok = rw(c.smcr, 1u << 31 | 15); break;  // SMCR_EL1: FA64, LEN kept; the length is 128 bits
+        case SR(3, 0, 1, 2, 6): ok = rw(c.smcr, 1u << 31 | 1u << 30 | 15); break;  // SMCR_EL1: FA64, EZT0, LEN kept; the length is 128 bits
         case SR(3, 0, 1, 2, 4): if (!write) v = 0; break;             // SMPRI_EL1: RES0 (SMPS 0)
         case SR(3, 3, 4, 2, 2):                                        // SVCR
             if (!smeAllowed(c, pc, false)) return false;

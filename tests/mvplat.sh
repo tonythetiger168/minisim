@@ -464,10 +464,14 @@ expect "aarch64: pointer authentication (PACIA .. LDRAA, RETAA, BLRAA) and BTI o
 expect "aarch64: SVE2 at 128 bits: the ZEN trap, ZCR_EL1, first-faulting and non-faulting loads, WHILERW / WHILEWR" 0 a64sve.out "sve: all passed"
 "$MVPLAT" "$A/sme.elf" -q > a64sme.out 2>&1; rc=$?
 expect "aarch64: SME: SMEN, streaming and ZA traps, SMSTART / SMSTOP, ZA loads and stores, integer and FP outer products" 0 a64sme.out "sme: all passed"
+"$MVPLAT" "$A/sme2.elf" -q > a64sme2.out 2>&1; rc=$?
+expect "aarch64: SME2: ZT0, LUTI, multi-vector MOVA, ZA vector groups, counter predicates, multi-vector ops and loads" 0 a64sme2.out "sme2: all passed"
+"$MVPLAT" "$A/sme2cov.elf" -q > a64sme2cov.out 2>&1; rc=$?
+expect "aarch64: every SME2 encoding form decodes (about 520 forms)" 0 a64sme2cov.out "sme2cov: all passed"
 # Every block translated to host code at its first run (MVPLAT_JIT_HOT=1):
 # the same results and the same instruction counts as with -nojit.
 jitok=1
-for t in calc trap mmu irq smc lse pac sve sme; do
+for t in calc trap mmu irq smc lse pac sve sme sme2; do
   MVPLAT_JIT_HOT=1 "$MVPLAT" "$A/$t.elf" > a64jit-$t.out 2>&1 || jitok=0
   "$MVPLAT" "$A/$t.elf" -nojit > a64nojit-$t.out 2>&1 || jitok=0
   [ "$(sed 's/ in [0-9.]* s.*//' a64jit-$t.out)" = "$(sed 's/ in [0-9.]* s.*//' a64nojit-$t.out)" ] || { jitok=0; echo "      $t differs"; }

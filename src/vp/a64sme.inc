@@ -205,6 +205,7 @@ inline bool Machine::streamingTrap(Cpu& c, uint32_t i, uint64_t pc) {
 
 // The SME encoding space (bit 31 set, bits 28:25 = 0000).
 inline void Machine::sme(Cpu& c, uint32_t i, uint64_t pc) {
+    if (sme2(c, i, pc)) return;
     using namespace sme;
     using sve::act;
     auto undef = [&] { undefined(c, i, pc); };

@@ -85,7 +85,7 @@ inline bool Machine::sveAllowed(Cpu& c, uint64_t pc) {
 // The SVE encoding space (bits 28:25 = 0010).
 inline void Machine::sve(Cpu& c, uint32_t i, uint64_t pc) {
     using namespace sve;
-    if (smeInSve(c, i, pc)) return;
+    if (smeInSve(c, i, pc) || sme2InSve(c, i, pc)) return;
     if (!sveAllowed(c, pc)) return;
     const unsigned sz = (i >> 22) & 3, zd = i & 31, zn = (i >> 5) & 31, zm = (i >> 16) & 31, pg = (i >> 10) & 7;
     u128* z = c.v;
