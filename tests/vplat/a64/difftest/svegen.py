@@ -251,6 +251,11 @@ tbx {z}.{c:b,h,s,d@t}, {z}.{=t}, {z}.{=t}
 splice {z}.{c:b,h,s,d@t}, {pl}, LB{c:z0,z5,z30,z31@r}.{=t}, ZRN.{=t}RB
 ext {z}.b, LB{c:z0,z5,z30,z31@r}.b, ZRN.bRB, #{i:0:15}
 {c:whilege,whilegt,whilehi,whilehs} {p}.{c:b,h,s,d}, {c:x,w@r}{i:0:27}, {=r}{i:0:27}
+{c:fabs,fneg} {z}.{c:h,s,d@t}, {pl}/m, {z}.{=t}
+{c:sxth,uxth} {z}.{c:s,d@t}, {pl}/m, {z}.{=t}
+{c:sxtw,uxtw} {z}.d, {pl}/m, {z}.d
+movprfx {z@a}, {z}|{c:fadd,fmul,fmaxnm,fdiv} {=a}.{c:h,s,d@t}, {pl}/m, {=a}.{=t}, {z}.{=t}
+movprfx {z@a}.{c:h,s,d@t}, {pl@g}/{c:m,z}, {z}.{=t}|{c:fsub,fmla,fmin} {=a}.{=t}, {=g}/m, {=a}.{=t}, {z}.{=t}
 str {z}, [x28, #{i:0:20}, mul vl]
 ldr {z}, [x28, #{i:0:20}, mul vl]
 str {p}, [x28, #{i:0:20}, mul vl]
