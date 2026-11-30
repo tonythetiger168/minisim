@@ -12,6 +12,11 @@ changes).
    kernel collection (KCFormatDynamic, what a bare kernel.development is on
    x86-64). With no kexts there is only the kernel's own __kalloc_type
    section to read, as the KCGEN branch does first.
+3. The crypto_random_* entry points and cc_rand_generate() call through
+   g_crypto_funcs, which the corecrypto kext fills in. A bare kernel has no
+   kexts, so g_crypto_funcs is NULL and kmem_crypto_init() faults. When it
+   is NULL the probe uses a small splitmix64 generator seeded from the TSC
+   (not cryptographic; the probe only needs the kernel to keep booting).
 """
 import sys
 
@@ -26,6 +31,27 @@ EDITS = [
      "\t\tkalloc_type_view_copy(type, kalloc_type_var(type, sec_start),\n"
      "\t\t    kalloc_type_var(type, sec_end), &cur_count, false, NULL);\n"
      "\t} else {\n\t\t/*\n\t\t * When kc_format is KCFormatDynamic"),
+    ("libkern/crypto/corecrypto_rand.c",
+     "int\ncc_rand_generate(void *out, size_t outlen)\n{",
+     "static uint64_t mv_mix(uint64_t *s) { uint64_t z = (*s += 0x9e3779b97f4a7c15ULL); z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL; z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL; return z ^ (z >> 31); }\nstatic void mv_fill(uint64_t *s, void *out, size_t n) { uint8_t *o = out; while (n) { uint64_t v = mv_mix(s); size_t k = n < 8 ? n : 8; __builtin_memcpy(o, &v, k); o += k; n -= k; } }\nstatic uint64_t mv_global_seed;\n\nint\ncc_rand_generate(void *out, size_t outlen)\n{\n"
+     "\tif (g_crypto_funcs == NULL) {\n\t\tif (!mv_global_seed) mv_global_seed = __builtin_ia32_rdtsc();\n"
+     "\t\tmv_fill(&mv_global_seed, out, outlen);\n\t\treturn 0;\n\t}"),
+    ("libkern/crypto/corecrypto_rand.c",
+     "{\n\tg_crypto_funcs->random_generate_fn(ctx, random, random_size);",
+     "{\n\tif (g_crypto_funcs == NULL) { mv_fill((uint64_t *)ctx, random, random_size); return; }\n"
+     "\tg_crypto_funcs->random_generate_fn(ctx, random, random_size);"),
+    ("libkern/crypto/corecrypto_rand.c",
+     "{\n\tg_crypto_funcs->random_uniform_fn(ctx, bound, random);",
+     "{\n\tif (g_crypto_funcs == NULL) { *random = bound ? mv_mix((uint64_t *)ctx) % bound : 0; return; }\n"
+     "\tg_crypto_funcs->random_uniform_fn(ctx, bound, random);"),
+    ("libkern/crypto/corecrypto_rand.c",
+     "{\n\treturn g_crypto_funcs->random_kmem_ctx_size_fn();",
+     "{\n\tif (g_crypto_funcs == NULL) { return sizeof(uint64_t); }\n"
+     "\treturn g_crypto_funcs->random_kmem_ctx_size_fn();"),
+    ("libkern/crypto/corecrypto_rand.c",
+     "{\n\tg_crypto_funcs->random_kmem_init_fn(ctx);",
+     "{\n\tif (g_crypto_funcs == NULL) { *(uint64_t *)ctx = __builtin_ia32_rdtsc() ^ (uint64_t)ctx; return; }\n"
+     "\tg_crypto_funcs->random_kmem_init_fn(ctx);"),
 ]
 
 
