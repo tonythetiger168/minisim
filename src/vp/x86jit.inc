@@ -27,12 +27,23 @@
 // A block keeps the bytes it was made from and is used only while the code
 // page still holds them (checked at every entry), so rewritten code and a
 // changed mapping fall back to the interpreter, which learns the new code.
+//
+// Blocks go straight on to the next one without the run loop: an exit to a
+// known address is linked to the block there the first time the run loop
+// finds that block after it (valid under the TLB epoch it was made in), and
+// an indirect jump (RET, JMP / CALL through a register or memory) looks its
+// target up in a small table. A block reached that way checks that the
+// instructions still fit the run's budget, that no interrupt is waiting and
+// that its code page was not written since it was last found unchanged:
+// code pages are watched (wtrack.hpp: read-only on the host, the first
+// store counts a write), so the check is one compare instead of the bytes.
 // MVPLAT_X86_NOJIT=1 turns translation off.
 
 #if MVPLAT_X86_JIT
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 static constexpr unsigned JIT_HOT = 8, JIT_MAX = 64;
+static constexpr uint32_t JIT_NOSEEN = 0xffffffffu;  // a write count no page reaches: no jumps in
 static constexpr uint32_t JF_ALL = 0x8d5, JF_LOGIC = 0x8c5;  // CF PF AF ZF SF OF; without AF
 #define XO(f) ((int32_t)offsetof(Cpu, f))
 static_assert(sizeof(Cpu::Fast) == 16 && offsetof(Cpu::Fast, host) == 8, "the translation cache layout translated code reads");
@@ -93,11 +104,13 @@ struct JitBuild {
     }
     void merge() { mergeCode(j, pend); pend = 0; host = false; }
     // Leaves to rip `to` after `count` instructions, from a stub.
-    void exitStub(uint8_t* site, uint64_t to, unsigned count) {
+    void exitStub(uint8_t* site, uint64_t to, unsigned count, bool link = true) {
         const uint32_t m = pend;
-        stubs.push_back([this, site, to, count, m] {
+        const bool u = user;
+        stubs.push_back([this, site, to, count, m, link, u] {
             J::fix(site, j.p);
             mergeCode(j, m);
+            if (link) { linkExit(j, to, count, u); return; }
             j.movI(J::RAX, to);
             j.st(J::M(J::RBP, XO(rip)), J::RAX, 8);
             j.movI(J::RAX, count);
@@ -107,9 +120,28 @@ struct JitBuild {
     // Leaves here.
     void exitNow(uint64_t to, unsigned count) {
         merge();
+        linkExit(j, to, count, user);
+    }
+    // An exit to a known address that the run loop may link straight to
+    // the block there: adds its count to jitDone, then jumps to that block's
+    // chain entry if the link was made under this mapping (epoch).
+    static void linkExit(J& j, uint64_t to, unsigned count, bool user) {
+        j.enc(0, true, {0x81}, 0, J::M(J::RBP, XO(jitDone)));
+        j.d32(count);
+        j.enc(0, false, {0x81}, 7, J::M(J::RBP, XO(jitEpoch)));
+        j.d32(0xffffffffu);
+        uint8_t* ep = j.p - 4;
+        uint8_t* a = j.jcc(5);
+        uint8_t* b = j.jmp();  // ep + 11: patched to the next block
+        J::fix(a, j.p);
+        J::fix(b, j.p);
         j.movI(J::RAX, to);
         j.st(J::M(J::RBP, XO(rip)), J::RAX, 8);
-        j.movI(J::RAX, count);
+        j.st(J::M(J::RBP, XO(jitLinkTo)), J::RAX, 8);
+        j.movI(J::RAX, (uint64_t)ep);
+        j.st(J::M(J::RBP, XO(jitLink)), J::RAX, 8);
+        j.movB(J::M(J::RBP, XO(jitLinkUser)), user ? 1 : 0);
+        j.movI(J::RAX, 0);
         J::fix(j.jmp(), j.epi);
     }
     // A fault in the instruction: rip is the run loop's (jitFaultLin).
@@ -209,7 +241,7 @@ struct JitBuild {
     void stopCheck(uint64_t next, unsigned count) {
         host = false;
         j.cmpB0(J::M(J::RBP, XO(jitStop)));
-        exitStub(j.jcc(5), next, count);
+        exitStub(j.jcc(5), next, count, false);
     }
     // The host condition code that is true when guest condition cc is, after
     // whatever this emits.
@@ -259,8 +291,28 @@ struct JitBuild {
     // Leaves to the rip in r15.
     void exitR15(unsigned count) {
         merge();
+        j.enc(0, true, {0x81}, 0, J::M(J::RBP, XO(jitDone)));
+        j.d32(count);
+        // the block there, from the indirect-jump table
+        j.movRR(J::RCX, J::R15);
+        j.shI(5, J::RCX, 12);
+        j.alu(6, J::RCX, J::R15, 8);
+        j.aluI(4, J::R(J::RCX), (int32_t)(XJit::NJ - 1), false);
+        j.lea(J::RCX, J::MX(J::RCX, J::RCX, 1, 0));
+        j.shI(4, J::RCX, 3, false);
+        j.movI(J::RAX, (uint64_t)j.jt);
+        j.alu(0, J::RCX, J::RAX, 8);
+        j.cmpRM(J::R15, J::M(J::RCX, 0));
+        uint8_t* m1 = j.jcc(5);
+        j.ld(J::RAX, J::M(J::RBP, XO(jitEpoch)), 4);
+        if (user) { j.movI(J::RDX, 1ull << 32); j.alu(1, J::RAX, J::RDX, 8); }
+        j.cmpRM(J::RAX, J::M(J::RCX, 8));
+        uint8_t* m2 = j.jcc(5);
+        j.enc(0, false, {0xff}, 4, J::M(J::RCX, 16));  // jmp [rcx + 16]
+        J::fix(m1, j.p);
+        J::fix(m2, j.p);
         j.st(J::M(J::RBP, XO(rip)), J::R15, 8);
-        j.movI(J::RAX, count);
+        j.movI(J::RAX, 0);
         J::fix(j.jmp(), j.epi);
     }
     // rm (a register, or the memory operand) into rax, n bytes
@@ -274,6 +326,24 @@ struct JitBuild {
 
 static bool canon(uint64_t a) { return (uint64_t)((int64_t)(a << 16) >> 16) == a; }
 
+// The watched region of guest RAM that host page h is in, and its page.
+std::mutex jitWMu_;
+std::vector<std::pair<const uint8_t*, std::pair<size_t, int>>> jitW_;
+int jitRegion(const uint8_t* h, size_t& pg) {
+    std::lock_guard<std::mutex> l(jitWMu_);
+    for (auto& r : jitW_)
+        if (h >= r.first && h < r.first + r.second.first) { pg = (size_t)(h - r.first) >> 12; return r.second.second; }
+    for (auto& d : bus.devices()) {
+        uint8_t* m = d->memory();
+        if (!m || h < m || h >= m + d->size) continue;
+        const int id = (d->size & 4095) ? -1 : WriteWatch::add(m, d->size);
+        jitW_.push_back({m, {d->size, id}});
+        pg = (size_t)(h - m) >> 12;
+        return id;
+    }
+    return -1;
+}
+
 // Translates the block at c.rip (code page at c.codeHost) into b. False when
 // its first instruction is not one it can take.
 bool jitCompile(Cpu& c, XJit::Blk& b) {
@@ -282,6 +352,7 @@ bool jitCompile(Cpu& c, XJit::Blk& b) {
         const XJit::Blk keep = b;
         j.flush();
         b = keep;
+        c.jitLink = nullptr;
     }
     using J = XJit;
     const uint64_t lin0 = c.rip;
@@ -304,10 +375,50 @@ bool jitCompile(Cpu& c, XJit::Blk& b) {
     }
     if (!n) return false;
     const unsigned len = off - off0;
-    // the bytes, then the code
+    // the bytes, the write count last seen, the chain entry, then the code
     uint8_t* bytes = j.buf + j.used;
     memcpy(bytes, page + off0, len);
-    j.p = (uint8_t*)(((uintptr_t)(bytes + len) + 15) & ~(uintptr_t)15);
+    uint32_t* seen = (uint32_t*)(((uintptr_t)(bytes + len) + 7) & ~(uintptr_t)7);
+    j.p = (uint8_t*)(((uintptr_t)(seen + 2) + 15) & ~(uintptr_t)15);
+    b.gen = nullptr;
+    b.seen = nullptr;
+    b.chain = nullptr;
+    b.watched = false;
+    b.host = page;
+    size_t wpg = 0;
+    const int wid = jitRegion(page, wpg);
+    if (wid >= 0 && WriteWatch::watch(wid, wpg)) {
+        b.gen = WriteWatch::genPtr(wid, wpg);
+        b.wid = (int16_t)wid;
+        b.wpg = (uint32_t)wpg;
+        b.seen = seen;
+        b.watched = true;
+        b.rewatch = 0;
+        *seen = b.gen->load(std::memory_order_acquire);
+        // a jump from another block: back to the run loop at this block if
+        // the budget does not hold it, an interrupt is waiting, or the
+        // code page was written since it was last found unchanged
+        uint8_t* back = j.p;
+        j.movI(J::RAX, lin0);
+        j.st(J::M(J::RBP, XO(rip)), J::RAX, 8);
+        j.movI(J::RAX, 0);
+        j.st(J::M(J::RBP, XO(jitLink)), J::RAX, 8);
+        J::fix(j.jmp(), j.epi);
+        b.chain = j.p;
+        j.ld(J::RAX, J::M(J::RBP, XO(jitDone)), 8);
+        j.lea(J::RAX, J::M(J::RAX, (int32_t)n));
+        j.cmpRM(J::RAX, J::M(J::RBP, XO(jitBudget)));
+        J::fix(j.jcc(7), back);
+        j.cmpB0(J::M(J::RBP, XO(pending)));
+        J::fix(j.jcc(5), back);
+        j.cmpB0(J::M(J::RBP, XO(nmiPending)));
+        J::fix(j.jcc(5), back);
+        j.movI(J::RAX, (uint64_t)b.gen);
+        j.ld(J::RAX, J::M(J::RAX, 0), 4);
+        j.movI(J::RCX, (uint64_t)seen);
+        j.enc(0, false, {0x3b}, J::RAX, J::M(J::RCX, 0));
+        J::fix(j.jcc(5), back);
+    }
     uint8_t* code = j.p;
     JitBuild g(j, c.cpl == 3);
     uint64_t lin = lin0;
@@ -385,10 +496,40 @@ bool jitCompile(Cpu& c, XJit::Blk& b) {
                 g.wrReg(e.reg, w, e.rex);
                 break;
             case FK_SHIFT: {
+                const unsigned k = (unsigned)(e.imm & (w == 8 ? 63 : 31));
+                if (e.op >= 4 && k < 8 * w) {
+                    // SHL, SHR, SAR by less than the width: the host's, with
+                    // AF clear and OF as the interpreter has it past a count
+                    // of 1 (SHL: the top bit xor CF; SHR, SAR: clear)
+                    if (e.mem) g.merge();
+                    const uint32_t pre = g.pend;
+                    g.rdRm(e, w, next, lin, cnt);
+                    j.enc(w, w == 8, {(uint8_t)(w == 1 ? 0xc0 : 0xc1)}, e.op, J::R(J::RAX), w == 1);
+                    j.b((uint8_t)k);
+                    g.capture(k == 1 ? JF_LOGIC : (JF_LOGIC & ~0x800u));
+                    if (k > 1 && (e.op == 4 || e.op == 6)) {
+                        j.movRR(J::RCX, J::RAX);
+                        j.shI(5, J::RCX, 8 * w - 1);
+                        j.enc(0, true, {0x33}, J::RCX, J::M(J::RBP, XO(jitFl)));
+                        j.aluI(4, J::R(J::RCX), 1, false);
+                        j.shI(4, J::RCX, 11, false);
+                        j.ld(J::RDX, J::M(J::RBP, XO(jitFl)), 8);
+                        j.aluI(4, J::R(J::RDX), (int32_t)~0x800, true);
+                        j.alu(1, J::RDX, J::RCX, 8);
+                        j.st(J::M(J::RBP, XO(jitFl)), J::RDX, 8);
+                        g.host = false;
+                        g.pend = JF_LOGIC;
+                    }
+                    if (e.mem) {
+                        j.movRR(J::R14, J::RAX);
+                        g.store(w, JitBuild::stackSeg(e), lin, cnt, pre);
+                        stored = true;
+                    } else g.wrReg(e.rm, w, e.rex);
+                    break;
+                }
                 g.merge();
                 if (e.mem) { g.ea(e, next, true); g.load(w, JitBuild::stackSeg(e), lin, cnt); }
                 else j.ld(J::RAX, jG(e.rm, w, e.rex), w);
-                const unsigned k = (unsigned)(e.imm & (w == 8 ? 63 : 31));
                 j.movRR(J::RDI, J::RBP);
                 j.movRR(J::RSI, J::RAX);
                 j.movI(J::RDX, e.op | w << 4 | k << 8);
@@ -494,11 +635,8 @@ bool jitCompile(Cpu& c, XJit::Blk& b) {
                 g.canonRax(lin, cnt);
                 j.lea(J::R13, J::M(J::R13, 8));
                 j.st(jG(4, 8, 1), J::R13, 8);
-                j.movRR(J::RDX, J::RAX);
-                g.merge();
-                j.st(J::M(J::RBP, XO(rip)), J::RDX, 8);
-                j.movI(J::RAX, cnt);
-                J::fix(j.jmp(), j.epi);
+                j.movRR(J::R15, J::RAX);
+                g.exitR15(cnt);
                 break;
             }
             case FK_JMP: g.exitNow(next + (uint64_t)e.imm, cnt); break;
@@ -559,15 +697,43 @@ unsigned jitRun(Cpu& c, uint64_t budget) {
         b.hot = 1;
         return 0;
     }
-    if (!b.code || memcmp(c.codeHost + (lin & 0xfff), b.bytes, b.len)) {
-        if (b.code) { b.code = nullptr; b.hot = 1; return 0; }  // the code changed: learn it again
+    if (!b.code) {
         if (b.hot == 255 || ++b.hot < JIT_HOT) return 0;
         if (!jitCompile(c, b)) { b.hot = 255; return 0; }
+    } else if (!(b.watched && b.host == c.codeHost && b.gen->load(std::memory_order_acquire) == *b.seen)) {
+        // the page was written (or another one is mapped here): compare
+        if (memcmp(c.codeHost + (lin & 0xfff), b.bytes, b.len)) {
+            if (b.seen) *b.seen = JIT_NOSEEN;  // no jumps into it
+            b.code = nullptr;
+            b.hot = 1;
+            return 0;  // the code changed: learn it again
+        }
+        if (b.watched && b.host == c.codeHost) {
+            // unchanged: watch the page again, unless it keeps being written
+            if (b.rewatch < 16 && WriteWatch::watch(b.wid, b.wpg)) {
+                b.rewatch++;
+                *b.seen = b.gen->load(std::memory_order_acquire);
+            } else {
+                *b.seen = JIT_NOSEEN;
+                b.watched = false;
+            }
+        }
     }
     if (b.n > budget) return 0;
+    if (c.jitLink && b.chain && b.watched && *b.seen == b.gen->load(std::memory_order_relaxed) && c.jitLinkTo == lin && c.jitLinkUser == user) {
+        // the block that ran last left for this one: jump straight here
+        uint8_t* rel = c.jitLink + 11;
+        const int32_t v = (int32_t)(b.chain - (rel + 4));
+        memcpy(rel, &v, 4);
+        memcpy(c.jitLink, &c.jitEpoch, 4);
+    }
+    c.jitLink = nullptr;
+    if (b.chain && b.watched) j.jt[XJit::jslot(lin)] = XJit::Jt{lin, c.jitEpoch | (uint64_t)user << 32, b.chain};
     c.intShadow = false;
     c.jitStop = 0;
-    const unsigned k = j.enter(&c, b.code, this);
+    c.jitDone = 0;
+    c.jitBudget = budget;
+    const unsigned k = j.enter(&c, b.code, this) + (unsigned)c.jitDone;
     if (c.jitFaulted) {
         c.jitFaulted = 0;
         c.rip = c.jitFaultLin;

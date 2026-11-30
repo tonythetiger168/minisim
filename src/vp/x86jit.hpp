@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <atomic>
 #include <initializer_list>
 
 #if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__))
@@ -26,7 +27,7 @@ namespace x86 {
 struct XJit {
     static constexpr size_t BUF = 16u << 20;
     static constexpr size_t ROOM = 64u << 10;  // the most one block can take
-    static constexpr unsigned NB = 1u << 14;   // block table entries
+    static constexpr unsigned NB = 1u << 16;   // block table entries
     // A block: the linear address it starts at, at which privilege, the
     // guest bytes it was translated from (kept in the buffer before the
     // code; checked against the code page at every entry), its code.
@@ -38,12 +39,30 @@ struct XJit {
         uint8_t n = 0;      // instructions, at most
         uint8_t user = 0;
         uint8_t hot = 0;    // runs seen before it is translated; 255: not translatable
+        // With the code page watched (wtrack.hpp): its write count, the
+        // count when the block was last found unchanged (in the buffer, read
+        // by blocks that jump here), the page, the entry for those jumps.
+        const std::atomic<uint32_t>* gen = nullptr;
+        uint32_t* seen = nullptr;
+        const uint8_t* host = nullptr;
+        uint8_t* chain = nullptr;
+        int16_t wid = -1;
+        uint8_t rewatch = 0;
+        bool watched = false;  // the page is watched: unchanged while its count is *seen
+        uint32_t wpg = 0;
     };
     uint8_t* buf = nullptr;
     size_t used = 0, codeStart = 0;
     uint8_t* epi = nullptr;
     unsigned (*enter)(void* cpu, uint8_t* code, void* machine) = nullptr;
     Blk* tab = nullptr;
+    // Where an indirect jump (RET, JMP / CALL through a register or memory)
+    // goes on without the run loop: by target, the epoch and privilege it
+    // was entered under (epoch | user << 32), the block's chain entry.
+    struct Jt { uint64_t lin, tag; uint8_t* code; };
+    static constexpr unsigned NJ = 4096;
+    Jt* jt = nullptr;
+    static unsigned jslot(uint64_t lin) { return (unsigned)((lin ^ (lin >> 12)) & (NJ - 1)); }
     bool failed = false;
     uint64_t compiled = 0, flushes = 0;
 
@@ -53,6 +72,8 @@ struct XJit {
         if (m == MAP_FAILED) { failed = true; return; }
         buf = (uint8_t*)m;
         tab = new Blk[NB];
+        jt = new Jt[NJ];
+        for (unsigned i = 0; i < NJ; i++) jt[i] = Jt{~0ull, 0, nullptr};
         prologue();
 #else
         failed = true;
@@ -62,6 +83,7 @@ struct XJit {
 #if MVPLAT_X86_JIT
         if (buf) munmap(buf, BUF);
         delete[] tab;
+        delete[] jt;
 #endif
     }
     XJit(const XJit&) = delete;
@@ -71,6 +93,7 @@ struct XJit {
     void flush() {
         used = codeStart;
         for (unsigned i = 0; i < NB; i++) tab[i] = Blk{};
+        for (unsigned i = 0; i < NJ; i++) jt[i] = Jt{~0ull, 0, nullptr};
         flushes++;
     }
 

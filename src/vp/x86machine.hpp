@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "bus.hpp"
+#include "wtrack.hpp"
 #include "x86.hpp"
 
 namespace vp {
@@ -499,7 +500,7 @@ public:
         {
             DevLock l(*this);
             v = c.apic.deliverable();
-            if (v >= 0 && !(c.fl & F_IF)) { c.pending = true; return; }  // waits for STI
+            if (v >= 0 && !(c.fl & F_IF)) return;  // waits for IF: STI, POPF, IRET and SYSRET that set it set pending again
             if (v >= 0) {
                 Lapic::clrBit(c.apic.irr, (unsigned)v);
                 Lapic::setBit(c.apic.isr, (unsigned)v);
