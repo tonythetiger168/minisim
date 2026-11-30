@@ -155,6 +155,8 @@ set(MINISIM_CORE_VP_HEADERS
     x86dev.hpp
     x86exec.inc
     x86fast.inc
+    x86jit.hpp
+    x86jit.inc
     x86fpu.inc
     x86fpuhost.inc
     x86machine.hpp

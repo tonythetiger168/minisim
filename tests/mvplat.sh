@@ -485,6 +485,14 @@ else bad "x86-64: alu (exit $rc)"; diff x86alu.out "$T/x86/alu.expected" | head 
 MVPLAT_X86_NOCACHE=1 "$MVPLAT" "$X/alu.elf" -q > x86alu2.out 2>&1; rc=$?
 if [ $rc = 0 ] && diff -q x86alu2.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: the same without the decoded-instruction cache"
 else bad "x86-64: alu without the cache (exit $rc)"; fi
+MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/alu.elf" -q > x86alu3.out 2>&1; rc=$?
+if [ $rc = 0 ] && diff -q x86alu3.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: the same without the translator"
+else bad "x86-64: alu without the translator (exit $rc)"; fi
+"$MVPLAT" "$X/jit.elf" -q > x86jit.out 2>&1; rc=$?
+expect "x86-64 translator: interpreted and translated results agree, faults in a block, code rewritten in its block" 0 x86jit.out "jit: all passed"
+MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/jit.elf" -q > x86jit2.out 2>&1
+if diff -q x86jit.out x86jit2.out > /dev/null; then ok "x86-64: the translator's results are the interpreter's"
+else bad "x86-64: translated and interpreted runs differ"; diff x86jit.out x86jit2.out | head -5 | sed 's/^/      /'; fi
 "$MVPLAT" "$X/trap.elf" -q > x86trap.out 2>&1; rc=$?
 expect "x86-64: #DE #UD #BP #GP #PF (CR2, error codes, NX, WP), IST, ring 3, SYSCALL and INT, rewritten code" 0 x86trap.out "trap: all passed"
 "$MVPLAT" "$X/irq.elf" -q > x86irq.out 2>&1; rc=$?
