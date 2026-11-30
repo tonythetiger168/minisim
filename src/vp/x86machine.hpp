@@ -32,8 +32,8 @@ class IoApic;
 
 // Feature switches the platform may turn off (CPUID follows them).
 struct Features {
-    bool sse3 = true, ssse3 = true, sse41 = true, sse42 = true, popcnt = true, avx = false, avx2 = false;
-    bool bmi1 = false, bmi2 = false, lzcnt = false, movbe = true, cx16 = true, x2apic = true;
+    bool sse3 = true, ssse3 = true, sse41 = true, sse42 = true, popcnt = true, avx = true, avx2 = true, fma = true, f16c = true;
+    bool bmi1 = true, bmi2 = true, lzcnt = true, movbe = true, cx16 = true, x2apic = true;
     bool tscDeadline = true, rdtscp = true, nx = true, pdpe1gb = true, fsgsbase = false, xsave = true;
     bool rdrand = false;
     std::string vendor = "MvplatX86CPU";
@@ -1044,6 +1044,7 @@ public:
 #include "x86exec.inc"
 #include "x86sys.inc"
 #include "x86sse.inc"
+#include "x86avx.inc"
 #include "x86fpu.inc"
 #include "x86fast.inc"
 #include "x86jit.inc"

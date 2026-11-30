@@ -128,7 +128,9 @@ template <class T> bool fpCmp(Cpu& c, unsigned p, T a, T b) {
     a = daz(c, a, den);
     b = daz(c, b, den);
     const bool un = std::isnan(a) || std::isnan(b);
-    const bool signal = ((p & 0xf) < 8) ? ((p & 3) == 1 || (p & 3) == 2 || (p & 7) == 5 || (p & 7) == 6) : false;
+    // signalling (invalid on a quiet NaN too): LT LE NLT NLE NGE NGT GE GT, and the
+    // other way round for predicates 16..31
+    const bool signal = ((0x6666u >> (p & 15)) & 1) ^ ((p >> 4) & 1);
     if (un && (isSnan(a) || isSnan(b) || signal)) c.mxcsr |= 1;
     else if (den && !un) c.mxcsr |= 2;
     bool r;
@@ -264,6 +266,9 @@ static V pshift(V a, unsigned esz, unsigned kind, uint64_t cnt) {
 // --------------------------------------------- the 0F map's SSE instructions
 // pfx: 0 none, 1 66, 2 F2, 3 F3.
 static unsigned ssePfx(const Dec& d) { return d.rep == 0xf3 ? 3 : d.rep == 0xf2 ? 2 : d.p66 ? 1 : 0; }
+// The immediate byte after a ModRM operand (d.immLeft set before the
+// operand was decoded, for RIP-relative addresses).
+uint8_t imm8(Cpu& c, Dec& d) { d.immLeft = 0; return fb(c, d); }
 
 bool sse0f(Cpu& c, Dec& d, uint8_t b) {
     const unsigned pf = ssePfx(d);
@@ -280,6 +285,7 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
         wrM(c, d, d.os == 8 ? 8 : 4, greg(c, d, d.reg, d.os == 8 ? 8 : 4));
         return true;
     }
+    if ((b >= 0x70 && b <= 0x73) || b == 0xc2 || (b >= 0xc4 && b <= 0xc6)) d.immLeft = 1;
     sseAvail(c, d);
     modrm(c, d);
     const unsigned R = d.reg;
@@ -520,7 +526,7 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
         }
         case 0x70: {  // PSHUFD PSHUFHW PSHUFLW
             const V s = xsrc(c, d);
-            const unsigned im = fb(c, d);
+            const unsigned im = imm8(c, d);
             V r = s;
             if (pf == 1) for (unsigned i = 0; i < 4; i++) r.d[i] = s.d[im >> (2 * i) & 3];
             else if (pf == 3) for (unsigned i = 0; i < 4; i++) r.w[4 + i] = s.w[4 + (im >> (2 * i) & 3)];
@@ -531,7 +537,7 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
         }
         case 0x71: case 0x72: case 0x73: {  // shifts by an immediate
             if (pf != 1 || d.mem) undefinedOp(c, d);
-            const unsigned im = fb(c, d), op = d.reg & 7;
+            const unsigned im = imm8(c, d), op = d.reg & 7;
             V a = xr(c, d.rm);
             if (b == 0x73 && (op == 3 || op == 7)) {  // PSRLDQ / PSLLDQ
                 V r{};
@@ -581,7 +587,7 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
         case 0xc2: {  // CMPPS CMPPD CMPSS CMPSD
             V a = xr(c, R);
             const V s = xsrc(c, d, pf == 3 ? 4 : pf == 2 ? 8 : 16);
-            const unsigned p = fb(c, d) & 7;
+            const unsigned p = imm8(c, d) & (d.vex ? 31 : 7);
             switch (pf) {
                 case 0: for (unsigned i = 0; i < 4; i++) a.d[i] = fpCmp(c, p, a.f[i], s.f[i]) ? ~0u : 0; break;
                 case 1: for (unsigned i = 0; i < 2; i++) a.q[i] = fpCmp(c, p, a.g[i], s.g[i]) ? ~0ull : 0; break;
@@ -594,7 +600,7 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
         case 0xc4: {  // PINSRW
             if (pf != 1) undefinedOp(c, d);
             const uint16_t v = (uint16_t)rdRM(c, d, 2);
-            const unsigned im = fb(c, d) & 7;
+            const unsigned im = imm8(c, d) & 7;
             V a = xr(c, R);
             a.w[im] = v;
             xw(c, R, a);
@@ -602,14 +608,14 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
         }
         case 0xc5: {  // PEXTRW r, xmm
             if (pf != 1 || d.mem) undefinedOp(c, d);
-            const unsigned im = fb(c, d) & 7;
+            const unsigned im = imm8(c, d) & 7;
             c.r[R] = xr(c, d.rm).w[im];
             return true;
         }
         case 0xc6: {  // SHUFPS SHUFPD
             if (pf > 1) undefinedOp(c, d);
             const V a = xr(c, R), s = xsrc(c, d);
-            const unsigned im = fb(c, d);
+            const unsigned im = imm8(c, d);
             V r;
             if (pf == 0) { r.d[0] = a.d[im & 3]; r.d[1] = a.d[im >> 2 & 3]; r.d[2] = s.d[im >> 4 & 3]; r.d[3] = s.d[im >> 6 & 3]; }
             else { r.q[0] = a.q[im & 1]; r.q[1] = s.q[im >> 1 & 1]; }
@@ -737,8 +743,8 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
 bool mmx0f(Cpu& c, Dec& d, uint8_t) { undefinedOp(c, d); }
 
 // --------------------------------------------------------- 0F 38
-void exec0f38(Cpu& c, Dec& d) {
-    const uint8_t b = fb(c, d);
+void exec0f38(Cpu& c, Dec& d) { sse0f38(c, d, fb(c, d)); }
+void sse0f38(Cpu& c, Dec& d, uint8_t b) {
     const unsigned pf = ssePfx(d);
     if (b == 0xf0 || b == 0xf1) {
         modrm(c, d);
@@ -840,16 +846,17 @@ void exec0f38(Cpu& c, Dec& d) {
 }
 
 // --------------------------------------------------------- 0F 3A
-void exec0f3a(Cpu& c, Dec& d) {
-    const uint8_t b = fb(c, d);
+void exec0f3a(Cpu& c, Dec& d) { sse0f3a(c, d, imm8(c, d)); }
+void sse0f3a(Cpu& c, Dec& d, uint8_t b) {
     const unsigned pf = ssePfx(d);
+    d.immLeft = 1;
     if (pf != 1 || !(feat.ssse3 || feat.sse41)) undefinedOp(c, d);
     sseAvail(c, d);
     modrm(c, d);
     const unsigned R = d.reg;
     if (b == 0x0f) {  // PALIGNR
         const V a = xr(c, R), s = xsrc(c, d);
-        const unsigned im = fb(c, d);
+        const unsigned im = imm8(c, d);
         uint8_t t[32];
         memcpy(t, s.b, 16);
         memcpy(t + 16, a.b, 16);
@@ -862,7 +869,7 @@ void exec0f3a(Cpu& c, Dec& d) {
     switch (b) {
         case 0x14: case 0x15: case 0x16: case 0x17: {  // PEXTRB PEXTRW PEXTRD/Q EXTRACTPS
             const V a = xr(c, R);
-            const unsigned im = fb(c, d);
+            const unsigned im = imm8(c, d);
             if (b == 0x14) { const uint64_t v = a.b[im & 15]; if (d.mem) wrM(c, d, 1, v); else c.r[d.rm] = v; }
             else if (b == 0x15) { const uint64_t v = a.w[im & 7]; if (d.mem) wrM(c, d, 2, v); else c.r[d.rm] = v; }
             else if (b == 0x16 && d.os == 8) wrRM(c, d, 8, a.q[im & 1]);
@@ -872,7 +879,7 @@ void exec0f3a(Cpu& c, Dec& d) {
         case 0x20: case 0x22: {  // PINSRB PINSRD/Q
             const unsigned n = b == 0x20 ? 1 : d.os == 8 ? 8 : 4;
             const uint64_t v = d.mem ? rdM(c, d, n) : c.r[d.rm];
-            const unsigned im = fb(c, d);
+            const unsigned im = imm8(c, d);
             V a = xr(c, R);
             if (n == 1) a.b[im & 15] = (uint8_t)v;
             else if (n == 4) a.d[im & 3] = (uint32_t)v;
@@ -884,7 +891,7 @@ void exec0f3a(Cpu& c, Dec& d) {
             V a = xr(c, R);
             uint32_t v;
             if (d.mem) v = (uint32_t)rdM(c, d, 4);
-            const unsigned im = fb(c, d);
+            const unsigned im = imm8(c, d);
             if (!d.mem) v = xr(c, d.rm).d[im >> 6 & 3];
             a.d[im >> 4 & 3] = v;
             for (unsigned i = 0; i < 4; i++) if (im >> i & 1) a.d[i] = 0;
@@ -895,7 +902,7 @@ void exec0f3a(Cpu& c, Dec& d) {
     }
     V a = xr(c, R);
     const V s = xsrc(c, d, b == 0x0a ? 4 : b == 0x0b ? 8 : 16);
-    const unsigned im = fb(c, d);
+    const unsigned im = imm8(c, d);
     V r = a;
     switch (b) {
         case 0x08: for (unsigned i = 0; i < 4; i++) r.f[i] = roundImm(c, s.f[i], im); break;
@@ -908,10 +915,12 @@ void exec0f3a(Cpu& c, Dec& d) {
         case 0x40: {  // DPPS
             float t[4];
             for (unsigned i = 0; i < 4; i++) t[i] = (im >> (4 + i) & 1) ? fpOp(c, 1, a.f[i], s.f[i]) : 0.0f;
-            const float lo = fpOp(c, 0, t[0], t[1]), hi = fpOp(c, 0, t[2], t[3]);
-            // the upper two results add the halves the other way round (it shows in which NaN comes out)
-            const float sum = fpOp(c, 0, lo, hi), sum2 = fpOp(c, 0, hi, lo);
-            for (unsigned i = 0; i < 4; i++) r.f[i] = (im >> i & 1) ? (i < 2 ? sum : sum2) : 0.0f;
+            // Result i adds the products in the order j ^ i ^ 1 (pairs first): it
+            // shows in which NaN comes out.
+            for (unsigned i = 0; i < 4; i++) {
+                const unsigned x = i ^ 1;
+                r.f[i] = (im >> i & 1) ? fpOp(c, 0, fpOp(c, 0, t[x], t[x ^ 1]), fpOp(c, 0, t[x ^ 2], t[x ^ 3])) : 0.0f;
+            }
             break;
         }
         case 0x41: {  // DPPD
@@ -1018,6 +1027,3 @@ void pcmpstr(Cpu& c, Dec& d, uint8_t op, const V& a, const V& b, unsigned im) {
         xw(c, 0, m);
     }
 }
-
-// VEX: AVX is not there yet (CPUID says so).
-void vexPrefix(Cpu& c, Dec& d, uint8_t) { undefinedOp(c, d); }
