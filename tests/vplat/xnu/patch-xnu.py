@@ -17,6 +17,10 @@ changes).
    kexts, so g_crypto_funcs is NULL and kmem_crypto_init() faults. When it
    is NULL the probe uses a small splitmix64 generator seeded from the TSC
    (not cryptographic; the probe only needs the kernel to keep booting).
+4. read_random() and write_random() call the kernel PRNG that corecrypto
+   installs (prng_funcs). Until it is installed (never, here) read_random
+   uses the early DRBG that early_random() already uses, and write_random
+   drops its seed.
 """
 import sys
 
@@ -52,6 +56,12 @@ EDITS = [
      "{\n\tg_crypto_funcs->random_kmem_init_fn(ctx);",
      "{\n\tif (g_crypto_funcs == NULL) { *(uint64_t *)ctx = __builtin_ia32_rdtsc() ^ (uint64_t)ctx; return; }\n"
      "\tg_crypto_funcs->random_kmem_init_fn(ctx);"),
+    ("osfmk/prng/prng_random.c",
+     "{\n\tprng_funcs.refresh(prng_ctx);",
+     "{\n\tif (!prng_ready) { read_erandom_generate(buffer, numbytes); return; }\n\tprng_funcs.refresh(prng_ctx);"),
+    ("osfmk/prng/prng_random.c",
+     "{\n\tuint8_t seed[SHA256_DIGEST_LENGTH];\n\tSHA256_CTX ctx;\n",
+     "{\n\tif (!prng_ready) { return 0; }\n\tuint8_t seed[SHA256_DIGEST_LENGTH];\n\tSHA256_CTX ctx;\n"),
 ]
 
 
