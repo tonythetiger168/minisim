@@ -1,0 +1,52 @@
+name: XNU probe
+
+# The mvplat XNU boot probe (docs/VPLAT.md): build Apple's open-source Darwin
+# kernel (XNU, APSL 2.0) on a GitHub macOS runner, build mvplat beside it and
+# try to boot the kernel on mvplat's x86-64 PC. The kernel and everything
+# fetched to build it stay on the runner: no artifacts, no caches, only text
+# in the log. Runs by hand, or on pushes to claude/mvplat-xnu-probe* branches.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/mvplat-xnu-probe*']
+    paths:
+      - '.github/workflows/xnu-probe.yml'
+      - 'tests/vplat/xnu/**'
+      - 'src/vp/x86*'
+      - 'src/mvplat*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xnu-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build mvplat
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMINISIM_WITH_SLANG=OFF > cmake.log 2>&1 || { tail -40 cmake.log; exit 1; }
+          cmake --build build -j"$(sysctl -n hw.ncpu)" --target mvplat > build.log 2>&1 || { grep -n "error" build.log | head -40; exit 1; }
+          ls -l build/mvplat
+
+      - name: Build XNU (x86-64)
+        run: tests/vplat/xnu/build-xnu.sh "$RUNNER_TEMP/xnu"
+
+      - name: Look at the kernel
+        run: |
+          K=$(find "$RUNNER_TEMP/xnu/b/xnu/obj" -name kernel.development -type f | head -1)
+          otool -h "$K"
+          otool -l "$K" | grep -E "cmd LC_|segname|vmaddr|vmsize|fileoff|filesize|entryoff|flavor" | head -80
+          strings -a "$K" | grep -m3 "Darwin Kernel Version" || true
+
+      - name: Boot it on mvplat
+        run: |
+          K=$(find "$RUNNER_TEMP/xnu/b/xnu/obj" -name kernel.development -type f | head -1)
+          if [ -x tests/vplat/xnu/boot-xnu.sh ]; then tests/vplat/xnu/boot-xnu.sh "$PWD/build/mvplat" "$K" "$RUNNER_TEMP/boot"; else echo "no boot script yet"; fi

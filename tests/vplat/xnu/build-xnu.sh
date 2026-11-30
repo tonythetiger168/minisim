@@ -1,0 +1,55 @@
+#!/bin/bash
+# build-xnu.sh WORKDIR - build the open-source Darwin kernel (XNU, Apple
+# Public Source License 2.0) for x86-64 on a Mac with Xcode, from Apple's
+# published sources (github.com/apple-oss-distributions), for the mvplat
+# XNU boot probe (docs/VPLAT.md). Nothing it fetches or builds belongs in
+# this repository: run it on a scratch machine (the GitHub macOS runner of
+# .github/workflows/xnu-probe.yml) and keep the results there.
+#
+# The tags match a macOS 15 SDK; set XNU_TAG, DTRACE_TAG, AV_TAG,
+# DISPATCH_TAG to build another release.
+set -euo pipefail
+W=${1:?usage: build-xnu.sh WORKDIR}
+XNU_TAG=${XNU_TAG:-xnu-11417.140.69}
+DTRACE_TAG=${DTRACE_TAG:-dtrace-411}
+AV_TAG=${AV_TAG:-AvailabilityVersions-151}
+DISPATCH_TAG=${DISPATCH_TAG:-libdispatch-1521.140.2}
+mkdir -p "$W"
+cd "$W"
+SDK=$(xcrun --sdk macosx --show-sdk-path)
+TC=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain
+NCPU=$(sysctl -n hw.ncpu)
+echo "SDK $SDK ($(xcrun --sdk macosx --show-sdk-version)), Xcode $(xcodebuild -version | head -1), $NCPU CPUs"
+get() { [ -d "$2" ] || git clone -q --depth 1 --branch "$1" "https://github.com/apple-oss-distributions/$2.git" "$2"; }
+get "$XNU_TAG" xnu
+get "$DTRACE_TAG" dtrace
+get "$AV_TAG" AvailabilityVersions
+get "$DISPATCH_TAG" libdispatch
+
+echo "== dtrace's CTF tools"
+(cd dtrace && xcodebuild install -quiet -sdk macosx -target ctfconvert -target ctfdump -target ctfmerge \
+   ARCHS=arm64 SRCROOT="$PWD" OBJROOT="$W/b/dtrace/obj" SYMROOT="$W/b/dtrace/sym" DSTROOT="$W/b/dtrace/dst")
+sudo ditto "$W/b/dtrace/dst/$TC" "$TC"
+
+echo "== AvailabilityVersions"
+(cd AvailabilityVersions && make install -j"$NCPU" OBJROOT="$W/b/av/obj" SYMROOT="$W/b/av/sym" DSTROOT="$W/b/av/dst")
+sudo ditto "$W/b/av/dst/usr/local" "$SDK/usr/local"
+
+echo "== XNU headers"
+(cd xnu && make SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT installhdrs \
+   OBJROOT="$W/b/hdrs/obj" SYMROOT="$W/b/hdrs/sym" DSTROOT="$W/b/hdrs/dst" > "$W/hdrs.log" 2>&1) || { tail -40 "$W/hdrs.log"; exit 1; }
+sudo ditto "$W/b/hdrs/dst" "$SDK"
+
+echo "== libfirehose_kernel"
+(cd libdispatch && xcodebuild install -quiet -sdk macosx ARCHS=x86_64 VALID_ARCHS=x86_64 -target libfirehose_kernel \
+   PRODUCT_NAME=firehose_kernel SRCROOT="$PWD" OBJROOT="$W/b/fh/obj" SYMROOT="$W/b/fh/sym" DSTROOT="$W/b/fh/dst")
+sudo ditto "$W/b/fh/dst/usr/local" "$SDK/usr/local"
+
+echo "== XNU (X86_64 DEVELOPMENT)"
+(cd xnu && make -j"$NCPU" SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT BUILD_WERROR=0 \
+   OBJROOT="$W/b/xnu/obj" SYMROOT="$W/b/xnu/sym" DSTROOT="$W/b/xnu/dst" > "$W/xnu.log" 2>&1) ||
+  { grep -n "error:" "$W/xnu.log" | head -40; tail -40 "$W/xnu.log"; exit 1; }
+K=$(find "$W/b/xnu/obj" -name kernel.development -type f | head -1)
+[ -n "$K" ] || { echo "no kernel.development"; exit 1; }
+echo "kernel: $K"
+ls -l "$K"
