@@ -48,6 +48,20 @@ __attribute__((noinline)) static uint64_t mix(uint64_t s) {
     __asm__ volatile("push %0\n push %1\n pop %0\n pop %1\n lea 7(%0,%1,4), %1\n sarl $3, %k0" : "+r"(m), "+r"(a));
     // a call and a return
     m += helper(m, a);
+    // INC / DEC keep CF, NOT, NEG, IMUL's three forms, SETcc, 16-bit forms, AL / eAX immediates
+    __asm__ volatile("stc\n incq %0\n adc $0, %1\n clc\n decl %k1\n adc $0, %0\n notq %2\n negq %0\n adc %2, %1\n"
+                     " imul %2, %1\n imul $-77, %0, %2\n imul $5, %k1, %k2\n incw %w0\n addw $0x7fff, %w1\n adc %w0, %w2\n"
+                     " cmp $0x40, %%al\n sbb $3, %%eax\n xor $0x5a, %%al\n test $0x80, %%al\n setnz %%cl\n"
+                     " cmp %1, %2\n setl %b2\n setbe %%ch\n pause\n nop\n xchg %%ax, %%ax\n add %%rcx, %0"
+                     : "+a"(a), "+r"(c), "+r"(d) : "c"(0ull) : "cc");
+    __asm__ volatile("incb %0\n decw %1\n negl %2\n setge %3\n notw %4"
+                     : "+m"(((volatile uint8_t*)gbuf)[9]), "+m"(((volatile uint16_t*)gbuf)[9]), "+m"(((volatile uint32_t*)gbuf)[7]),
+                       "=m"(((volatile uint8_t*)gbuf)[33]), "+m"(((volatile uint16_t*)gbuf)[21]) : : "cc");
+    // a call and a jump through a register and through memory
+    static uint64_t (*volatile fp)(uint64_t, uint64_t) = helper;
+    m += fp(a, d);
+    uint64_t (*rp)(uint64_t, uint64_t) = fp;
+    m ^= rp(m, c);
     // TEST, then flags kept across a load
     uint32_t t;
     __asm__ volatile("test %2, %1\n mov %3, %0\n jz 1f\n add $9, %0\n1:" : "=&r"(t) : "r"(m), "r"(b), "m"(gbuf[1]) : "cc");

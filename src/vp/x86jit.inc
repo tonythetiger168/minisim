@@ -3,8 +3,9 @@
 //
 // A block starts at an address the run loop has come to often (JIT_HOT
 // times) in 64-bit mode, and runs over the forms the decoded-instruction
-// cache knows (x86fast.inc: MOV, the ALU group, TEST, LEA, MOVZX / MOVSX,
-// shifts by a constant, PUSH / POP, CALL, RET, JMP, Jcc, CMOVcc, NOP) to
+// cache knows (x86fast.inc: MOV, the ALU group, TEST, INC / DEC, NOT / NEG,
+// IMUL, LEA, MOVZX / MOVSX, shifts by a constant, PUSH / POP, CALL, RET,
+// JMP, both through a register or memory, Jcc, CMOVcc, SETcc, NOP) to
 // the first other instruction, an unconditional jump, or the page's end, at
 // most JIT_MAX of them. A taken Jcc leaves the block there.
 //
@@ -235,6 +236,38 @@ struct JitBuild {
         if (host) return;
         j.btM0(J::M(J::RBP, pend ? XO(jitFl) : XO(fl)));
     }
+    // #GP at instruction `ins` unless rax is canonical
+    void canonRax(uint64_t ins, unsigned count) {
+        host = false;
+        j.movRR(J::RCX, J::RAX);
+        j.shI(4, J::RCX, 16);
+        j.shI(7, J::RCX, 16);
+        j.cmpRM(J::RCX, J::R(J::RAX));
+        uint8_t* bad = j.jcc(5);
+        const uint32_t m = pend;
+        J& jj = j;
+        stubs.push_back([&jj, bad, ins, count, m] {
+            J::fix(bad, jj.p);
+            jj.movRR(J::RDI, J::RBP);
+            jj.movI(J::RSI, ins);
+            jj.callAbs((const void*)&jitGp);
+            mergeCode(jj, m);
+            jj.movI(J::RAX, count);
+            J::fix(jj.jmp(), jj.epi);
+        });
+    }
+    // Leaves to the rip in r15.
+    void exitR15(unsigned count) {
+        merge();
+        j.st(J::M(J::RBP, XO(rip)), J::R15, 8);
+        j.movI(J::RAX, count);
+        J::fix(j.jmp(), j.epi);
+    }
+    // rm (a register, or the memory operand) into rax, n bytes
+    void rdRm(const FastIns& e, unsigned n, uint64_t next, uint64_t ins, unsigned count) {
+        if (e.mem) { ea(e, next, true); load(n, stackSeg(e), ins, count); }
+        else j.ld(J::RAX, jG(e.rm, n, e.rex), n);
+    }
     // reg <- rax at size n (4: all 64 bits, the upper half zero)
     void wrReg(unsigned r, unsigned n, uint8_t rex, int src = J::RAX) { j.st(jG(r, n, rex), src, n == 4 ? 8 : n); }
 };
@@ -267,7 +300,7 @@ bool jitCompile(Cpu& c, XJit::Blk& b) {
         if ((e.kind == FK_JMP || e.kind == FK_CALL || e.kind == FK_JCC) && !canon(next + (uint64_t)e.imm)) break;
         off += e.len;
         n++;
-        if (e.kind == FK_JMP || e.kind == FK_CALL || e.kind == FK_RET) { ended = true; break; }
+        if (e.kind == FK_JMP || e.kind == FK_CALL || e.kind == FK_RET || e.kind == FK_JMPI || e.kind == FK_CALLI) { ended = true; break; }
     }
     if (!n) return false;
     const unsigned len = off - off0;
@@ -390,24 +423,75 @@ bool jitCompile(Cpu& c, XJit::Blk& b) {
                 j.st(jG(4, 8, 1), J::R13, 8);
                 g.exitNow(next + (uint64_t)e.imm, cnt);
                 break;
+            case FK_CALLI: case FK_JMPI:
+                g.rdRm(e, 8, next, lin, cnt);
+                g.canonRax(lin, cnt);
+                j.movRR(J::R15, J::RAX);
+                if (e.kind == FK_CALLI) {
+                    j.ld(J::R13, jG(4, 8, 1), 8);
+                    j.lea(J::R13, J::M(J::R13, -8));
+                    j.movI(J::R14, next);
+                    g.store(8, true, lin, cnt, g.pend);
+                    j.st(jG(4, 8, 1), J::R13, 8);
+                }
+                g.exitR15(cnt);
+                break;
+            case FK_INCDEC: case FK_NOTNEG: {
+                const bool flags = e.kind == FK_INCDEC || e.op == 3;
+                if (e.mem && flags) g.merge();
+                const uint32_t pre = g.pend;
+                g.rdRm(e, w, next, lin, cnt);
+                if (e.kind == FK_INCDEC) g.carryIn();
+                j.enc(w, w == 8, {(uint8_t)(e.kind == FK_INCDEC ? (w == 1 ? 0xfe : 0xff) : (w == 1 ? 0xf6 : 0xf7))}, e.op, J::R(J::RAX), w == 1);
+                if (flags) g.capture(JF_ALL);
+                if (e.mem) {
+                    j.movRR(J::R14, J::RAX);
+                    g.store(w, JitBuild::stackSeg(e), lin, cnt, pre);
+                    stored = true;
+                } else g.wrReg(e.rm, w, e.rex);
+                break;
+            }
+            case FK_SETCC: {
+                if (e.mem) g.ea(e, next, true);
+                const unsigned hc = g.cond(e.op);
+                j.enc(0, false, {0x0f, (uint8_t)(0x90 + hc)}, 0, J::R(J::R14), true);
+                if (e.mem) {
+                    g.store(1, JitBuild::stackSeg(e), lin, cnt, g.pend);
+                    stored = true;
+                } else g.wrReg(e.rm, 1, e.rex, J::R14);
+                break;
+            }
+            case FK_IMUL: {
+                g.rdRm(e, w, next, lin, cnt);
+                j.movRR(J::RDX, J::RAX);
+                if (e.src) {
+                    j.enc(w, w == 8, {0x69}, J::RAX, J::R(J::RDX));
+                    if (w == 2) { j.b((uint8_t)e.imm); j.b((uint8_t)(e.imm >> 8)); }
+                    else j.d32((uint32_t)e.imm);
+                } else {
+                    j.ld(J::RAX, jG(e.reg, w, e.rex), w);
+                    j.enc(w, w == 8, {0x0f, 0xaf}, J::RAX, J::R(J::RDX));
+                }
+                // CF and OF from the host; SF, ZF and PF of the result, AF clear, as the interpreter
+                j.pushfq();
+                j.popM(J::M(J::RBP, XO(jitFl)));
+                j.alu(9, J::RAX, J::RAX, w);
+                j.pushfq();
+                j.b(0x59);  // pop rcx
+                j.aluI(4, J::R(J::RCX), 0xc4, false);
+                j.ld(J::RDX, J::M(J::RBP, XO(jitFl)), 4);
+                j.aluI(4, J::R(J::RDX), 0x801, false);
+                j.alu(1, J::RDX, J::RCX, 4);
+                j.st(J::M(J::RBP, XO(jitFl)), J::RDX, 8);
+                g.host = false;
+                g.pend = JF_ALL;
+                g.wrReg(e.reg, w, e.rex);
+                break;
+            }
             case FK_RET: {
                 j.ld(J::R13, jG(4, 8, 1), 8);
                 g.load(8, true, lin, cnt);
-                j.movRR(J::RCX, J::RAX);
-                j.shI(4, J::RCX, 16);
-                j.shI(7, J::RCX, 16);
-                j.cmpRM(J::RCX, J::R(J::RAX));
-                uint8_t* bad = j.jcc(5);
-                const uint32_t m = g.pend;
-                g.stubs.push_back([&j, bad, lin, cnt, m] {
-                    J::fix(bad, j.p);
-                    j.movRR(J::RDI, J::RBP);
-                    j.movI(J::RSI, lin);
-                    j.callAbs((const void*)&jitGp);
-                    JitBuild::mergeCode(j, m);
-                    j.movI(J::RAX, cnt);
-                    J::fix(j.jmp(), j.epi);
-                });
+                g.canonRax(lin, cnt);
                 j.lea(J::R13, J::M(J::R13, 8));
                 j.st(jG(4, 8, 1), J::R13, 8);
                 j.movRR(J::RDX, J::RAX);
@@ -432,7 +516,7 @@ bool jitCompile(Cpu& c, XJit::Blk& b) {
                 break;
             default: break;  // FK_NOP
         }
-        if (stored && e.kind != FK_CALL) g.stopCheck(next, cnt);
+        if (stored && e.kind != FK_CALL && e.kind != FK_CALLI) g.stopCheck(next, cnt);
         lin = next;
     }
     if (!ended) g.exitNow(lin, n);

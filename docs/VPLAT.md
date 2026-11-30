@@ -907,10 +907,11 @@ GiB.
 
 Ubuntu 24.04's generic kernel boots to a BusyBox shell on one to four
 processors, reads a virtio disk and powers off; it reaches the shell in
-about 2 simulated seconds, in under half a minute on one host core (about
-105 million instructions per second). The common 64-bit forms (MOV, the
-ALU group, TEST, LEA, MOVZX / MOVSX, shifts, PUSH / POP, CALL / RET,
-jumps, CMOVcc) are decoded once into a cache by linear address that keeps
+about 2 simulated seconds, in about 16 seconds on one host core (about
+180 million instructions per second). The common 64-bit forms (MOV, the
+ALU group, TEST, INC / DEC, NOT / NEG, IMUL, LEA, MOVZX / MOVSX, shifts,
+PUSH / POP, CALL / RET, jumps, both also through a register or memory,
+CMOVcc, SETcc, PAUSE, most of them also with 16-bit operands) are decoded once into a cache by linear address that keeps
 their bytes, so rewritten code is decoded again; `MVPLAT_X86_NOCACHE=1`
 turns it off (and the translator with it).
 
@@ -924,8 +925,8 @@ a miss, a device access or a fault calls back into the machine, and a fault
 is delivered at its instruction with the flags of the instructions before
 it. A block is used only while the code page still holds the bytes it was
 made from, and a store into its own page ends it after the instruction, so
-rewritten code is always seen. About 87% of the Ubuntu boot's instructions
-run in translated blocks, about 2.3 times as fast as with the cache alone.
+rewritten code is always seen. About 96% of the Ubuntu boot's instructions
+run in translated blocks, about 4 times as fast as with the cache alone.
 `MVPLAT_X86_NOJIT=1` turns translation off; without -q the summary says how
 many blocks were translated and what share of the instructions ran in them.
 

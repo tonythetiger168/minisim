@@ -1032,6 +1032,7 @@ void exec(Cpu& c, Dec& d) {
                 case 2: {  // CALL near indirect
                     const unsigned m = d.m64 ? 8 : os;
                     const uint64_t t = rdRM(c, d, m);
+                    if (d.m64 && (uint64_t)((int64_t)(t << 16) >> 16) != t) faultE(X_GP, 0);  // before the push
                     push(c, d, d.ip & msk(m), m);
                     jump(c, d, t);
                     return;
