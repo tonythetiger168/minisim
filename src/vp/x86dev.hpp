@@ -484,15 +484,44 @@ public:
 
 // The ACPI sleep control register of a hardware-reduced platform: SLP_TYP 5
 // with SLP_EN is soft-off.
-class AcpiSleep : public Device {
+// ACPI fixed hardware at I/O 0x600 (the FADT points here): PM1a event block
+// 0x600 (status, enable), PM1a control 0x604 (SCI_EN reads 1: the system is
+// in ACPI mode; SLP_TYP 5 with SLP_EN is soft-off, which ends the run) and
+// the 32-bit PM timer at 0x608, 3.579545 MHz from the asking CPU's cycle.
+class AcpiPm : public Device {
 public:
     Machine* m = nullptr;
-    AcpiSleep() { type = "acpi-sleep"; size = 2; }
-    Acc read(uint64_t off, unsigned, uint64_t& v, const Who&) override { v = off == 1 ? 0x80 : 0; return Acc::Ok; }
-    Acc write(uint64_t off, unsigned, uint64_t v, const Who&) override {
-        if (off == 0 && (v & 0x20) && ((v >> 2 & 7) == 5)) m->requestExit(0);
+    AcpiPm() { type = "acpi-pm"; size = 12; }
+    Acc read(uint64_t off, unsigned n, uint64_t& v, const Who& w) override {
+        uint8_t r[12] = {};
+        r[0] = (uint8_t)sts_; r[1] = (uint8_t)(sts_ >> 8);
+        r[2] = (uint8_t)en_; r[3] = (uint8_t)(en_ >> 8);
+        r[4] = (uint8_t)(cnt_ | 1); r[5] = (uint8_t)(cnt_ >> 8);
+        if (off + n > 8) {
+            const uint64_t ps = p ? w.cycle * p->cyclePs() : 0;
+            const uint32_t t = (uint32_t)((unsigned __int128)ps * 3579545 / 1000000000000ull);
+            memcpy(&r[8], &t, 4);
+        }
+        v = 0;
+        for (unsigned i = 0; i < n && off + i < 12; i++) v |= (uint64_t)r[off + i] << 8 * i;
         return Acc::Ok;
     }
+    Acc write(uint64_t off, unsigned n, uint64_t v, const Who&) override {
+        for (unsigned i = 0; i < n; i++) {
+            const unsigned a = (unsigned)off + i;
+            const uint16_t b = (uint16_t)(v >> 8 * i & 0xff);
+            const unsigned sh = (a & 1) * 8;
+            if (a < 2) sts_ &= (uint16_t)~(b << sh);  // write 1 to clear
+            else if (a < 4) en_ = (uint16_t)((en_ & ~(0xff << sh)) | b << sh);
+            else if (a < 6) cnt_ = (uint16_t)((cnt_ & ~(0xff << sh)) | b << sh);
+        }
+        if ((cnt_ & 0x2000) && ((cnt_ >> 10 & 7) == 5)) m->requestExit(0);
+        cnt_ &= (uint16_t)~0x2000;  // SLP_EN reads 0
+        return Acc::Ok;
+    }
+
+private:
+    uint16_t sts_ = 0, en_ = 0, cnt_ = 1;
 };
 
 }  // namespace x86

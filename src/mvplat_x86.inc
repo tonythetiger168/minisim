@@ -118,9 +118,9 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
         pm->p = &m;
         m.io.add(std::move(pm));
     }
-    auto sl = std::make_unique<AcpiSleep>();
-    sl->name = "acpi-sleep";
-    sl->base = 0x604;
+    auto sl = std::make_unique<AcpiPm>();
+    sl->name = "acpi-pm";
+    sl->base = 0x600;
     sl->m = &m;
     sl->p = &m;
     m.io.add(std::move(sl));
@@ -144,10 +144,10 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
 
     // virtio-mmio devices: from the platform file, then -disk, -net, -vcon;
     // at 0xfeb00000 up, on the free ISA interrupts (level, by the MADT)
-    static const unsigned freeIrqs[] = {5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 3};
+    static const unsigned freeIrqs[] = {5, 6, 7, 10, 11, 12, 13, 14, 15, 3};  // 9 is the SCI
     unsigned slot = 0, irqAt = 0;
     auto place = [&](VirtioMmio& v, const char* what) {
-        if (irqAt >= sizeof freeIrqs / sizeof freeIrqs[0]) throw std::runtime_error(std::string(what) + ": no interrupt left (at most 11 virtio devices)");
+        if (irqAt >= sizeof freeIrqs / sizeof freeIrqs[0]) throw std::runtime_error(std::string(what) + ": no interrupt left (at most 10 virtio devices)");
         uint64_t a;
         do a = 0xfeb00000ull + 0x1000ull * slot++; while (m.bus.find(a));
         v.base = a;
@@ -249,16 +249,26 @@ uint64_t acpiTables(X86Board& b, uint64_t at) {
     // FADT (revision 6, 276 bytes)
     header(FADT, "FACP", 276, 6);
     put(FADT + 40, at + DSDT, 4);
-    put(FADT + 109, 1u << 1 | 1u << 3, 2);  // IAPC_BOOT_ARCH: 8042 present (for its reset line only), no MSI
-    put(FADT + 112, 1u << 10 | 1u << 20, 4);  // RESET_REG_SUP, HW_REDUCED_ACPI
+    put(FADT + 46, 9, 2);        // SCI_INT
+    put(FADT + 56, 0x600, 4);    // PM1a_EVT_BLK
+    put(FADT + 64, 0x604, 4);    // PM1a_CNT_BLK
+    put(FADT + 76, 0x608, 4);    // PM_TMR_BLK
+    mem[FADT + 88] = 4; mem[FADT + 89] = 2; mem[FADT + 91] = 4;  // their lengths
+    put(FADT + 96, 101, 2);      // P_LVL2_LAT > 100: no C2
+    put(FADT + 98, 1001, 2);     // P_LVL3_LAT > 1000: no C3
+    mem[FADT + 108] = 0x32;      // CENTURY: CMOS register 0x32
+    put(FADT + 109, 1u << 0 | 1u << 1, 2);  // IAPC_BOOT_ARCH: legacy devices, 8042
+    put(FADT + 112, 1u << 0 | 1u << 2 | 1u << 4 | 1u << 5 | 1u << 8 | 1u << 10, 4);  // WBINVD, C1, power and sleep buttons as control methods, 32-bit timer, RESET_REG_SUP
     // reset register: system I/O 0xcf9, value 6
     mem[FADT + 116] = 1; mem[FADT + 117] = 8; mem[FADT + 119] = 1; put(FADT + 120, 0xcf9, 8);
     mem[FADT + 128] = 6;
     put(FADT + 131, 6, 1);  // minor version
     put(FADT + 140, at + DSDT, 8);
-    // sleep control and status registers: I/O 0x604 / 0x605
-    mem[FADT + 244] = 1; mem[FADT + 245] = 8; mem[FADT + 247] = 1; put(FADT + 248, 0x604, 8);
-    mem[FADT + 256] = 1; mem[FADT + 257] = 8; mem[FADT + 259] = 1; put(FADT + 260, 0x605, 8);
+    // the extended (64-bit) forms of the same blocks
+    auto gas = [&](size_t o, unsigned bits, uint64_t a) { mem[o] = 1; mem[o + 1] = (uint8_t)bits; mem[o + 3] = bits == 32 ? 3 : 2; put(o + 4, a, 8); };
+    gas(FADT + 148, 32, 0x600);
+    gas(FADT + 172, 16, 0x604);
+    gas(FADT + 208, 32, 0x608);
     sum(FADT, 276, 9);
     // MADT
     size_t p = MADT + 44;

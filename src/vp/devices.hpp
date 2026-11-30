@@ -180,7 +180,10 @@ public:
             case 3: v = lcr_; break;
             case 4: v = mcr_; break;
             case 5: v = 0x60 | (rx.empty() ? 0 : 1); break;  // THRE | TEMT | DR
-            case 6: v = 0xb0; break;                           // DCD, DSR, CTS
+            case 6:
+                if (mcr_ & 0x10) v = (uint64_t)((mcr_ & 1) << 5 | (mcr_ & 2) << 3 | (mcr_ & 4) << 4 | (mcr_ & 8) << 4);  // loopback: DTR->DSR RTS->CTS OUT1->RI OUT2->DCD
+                else v = 0xb0;                                 // DCD, DSR, CTS
+                break;
             case 7: v = scr_; break;
         }
         return Acc::Ok;
@@ -192,6 +195,7 @@ public:
         switch (r) {
             case 0:
                 if (lcr_ & 0x80) dll_ = b;
+                else if (mcr_ & 0x10) { rx.push_back(b); thri_ = true; update(); }  // loopback: back to the receiver
                 else { p->out(std::string(1, (char)b)); thri_ = true; tx_++; update(); }
                 break;
             case 1:
