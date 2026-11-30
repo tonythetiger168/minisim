@@ -488,6 +488,14 @@ else bad "x86-64: alu without the cache (exit $rc)"; fi
 MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/alu.elf" -q > x86alu3.out 2>&1; rc=$?
 if [ $rc = 0 ] && diff -q x86alu3.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: the same without the translator"
 else bad "x86-64: alu without the translator (exit $rc)"; fi
+# AVX, AVX2, FMA, F16C, BMI1 and BMI2 (the VEX encodings, 128 and 256 bits):
+# avx.expected is the host processor's results, as for alu
+"$MVPLAT" "$X/avx.elf" -q > x86avx.out 2>&1; rc=$?
+if [ $rc = 0 ] && diff -q x86avx.out "$T/x86/avx.expected" > /dev/null; then ok "x86-64: AVX, AVX2, FMA, F16C, BMI1 and BMI2 results match the host's ($(grep -c . "$T/x86/avx.expected") instruction forms)"
+else bad "x86-64: avx (exit $rc)"; diff x86avx.out "$T/x86/avx.expected" | head -20 | sed 's/^/      /'; fi
+MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/avx.elf" -q > x86avx2.out 2>&1; rc=$?
+if [ $rc = 0 ] && diff -q x86avx2.out "$T/x86/avx.expected" > /dev/null; then ok "x86-64: the same without the translator"
+else bad "x86-64: avx without the translator (exit $rc)"; fi
 "$MVPLAT" "$X/jit.elf" -q > x86jit.out 2>&1; rc=$?
 expect "x86-64 translator: interpreted and translated results agree, faults in a block, code rewritten in its block" 0 x86jit.out "jit: all passed"
 MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/jit.elf" -q > x86jit2.out 2>&1

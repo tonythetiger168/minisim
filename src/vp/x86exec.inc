@@ -14,6 +14,16 @@ struct Dec {
     // VEX
     bool vex = false, vexW = false;
     uint8_t vvvv = 0, vl = 0, pp = 0, map = 1;
+    // a VEX form run through the 128-bit code one lane at a time (x86avx.inc):
+    // the lane (-1: none), the real destination, whether r/m is a vector
+    // register to take the lane of, and whether r/m is a shift count (lane 0
+    // for every lane)
+    int8_t vlane = -1;
+    uint8_t vdst = 0;
+    bool vRm = false, vCnt = false;
+    // immediate bytes after the ModRM operand not read yet (RIP-relative
+    // operands are relative to the end of the instruction)
+    uint8_t immLeft = 0;
     // the code page in host memory
     const uint8_t* page = nullptr;
     uint64_t pageLin = ~0ull;
@@ -80,7 +90,11 @@ uint64_t imm(Cpu& c, Dec& d, unsigned n) {
 uint64_t immZ(Cpu& c, Dec& d) { return d.os == 2 ? imm(c, d, 2) : (uint64_t)(int64_t)(int32_t)imm(c, d, 4); }
 uint64_t immB(Cpu& c, Dec& d) { return (uint64_t)(int64_t)(int8_t)fb(c, d); }
 
-void modrm(Cpu& c, Dec& d) {
+inline void modrm(Cpu& c, Dec& d) {
+    modrm0(c, d);
+    if (__builtin_expect(d.vlane >= 0, 0)) vexLane(c, d);
+}
+void modrm0(Cpu& c, Dec& d) {
     const uint8_t m = fb(c, d);
     d.mod = m >> 6;
     d.reg = (m >> 3 & 7) | (d.rex & 4 ? 8 : 0);
@@ -137,13 +151,13 @@ uint64_t segLin(Cpu& c, unsigned s, uint64_t off, bool m64) {
     return (uint32_t)(c.sg[s].base + off);
 }
 uint64_t eaOff(const Dec& d) const {
-    uint64_t off = d.ea + (d.ripRel ? d.ip : 0);
+    uint64_t off = d.ea + (d.ripRel ? d.ip + d.immLeft : 0);
     if (d.as == 4) off = (uint32_t)off;
     else if (d.as == 2) off &= 0xffff;
     return off;
 }
 uint64_t linEa(Cpu& c, const Dec& d, uint64_t add = 0) {
-    uint64_t off = d.ea + (d.ripRel ? d.ip : 0) + add;
+    uint64_t off = d.ea + (d.ripRel ? d.ip + d.immLeft : 0) + add;
     if (d.as == 4) off = (uint32_t)off;
     else if (d.as == 2) off &= 0xffff;
     return segLin(c, d.seg != SEG_NONE ? d.seg : d.eaSeg, off, d.m64);

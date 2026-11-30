@@ -151,7 +151,7 @@ struct Cpu {
     std::map<uint32_t, uint64_t> msrs;  // the rest: stored, no effect
 
     // SSE / AVX: 16 registers of 256 bits; x87 / MMX.
-    alignas(32) uint8_t xmm[16][32] = {};
+    alignas(32) uint8_t xmm[18][32] = {};  // 16, 17: scratch for the VEX forms (x86avx.inc)
     uint32_t mxcsr = 0x1f80;
     F80 st[8];
     uint16_t fcw = 0x37f, fsw = 0, fop = 0;

@@ -484,6 +484,7 @@ void cpuid(Cpu& c) {
             cx = 1u << 31;  // a virtual machine
             if (feat.sse3) cx |= 1;
             if (feat.ssse3) cx |= 1u << 9;
+            if (feat.fma && feat.avx) cx |= 1u << 12;
             if (feat.cx16) cx |= 1u << 13;
             if (feat.sse41) cx |= 1u << 19;
             if (feat.sse42) cx |= 1u << 20;
@@ -493,6 +494,7 @@ void cpuid(Cpu& c) {
             if (feat.tscDeadline) cx |= 1u << 24;
             if (feat.xsave) cx |= 1u << 26 | ((c.cr4 & CR4_OSXSAVE) ? 1u << 27 : 0);
             if (feat.avx) cx |= 1u << 28;
+            if (feat.f16c && feat.avx) cx |= 1u << 29;
             if (feat.rdrand) cx |= 1u << 30;
             dx = 1u << 0 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 8 | 1u << 9 | 1u << 11 | 1u << 12 |
                  1u << 13 | 1u << 15 | 1u << 16 | 1u << 17 | 1u << 19 | 1u << 23 | 1u << 24 | 1u << 25 | 1u << 26;
@@ -503,7 +505,7 @@ void cpuid(Cpu& c) {
             if (sub == 0) {
                 if (feat.fsgsbase) b |= 1;
                 if (feat.bmi1) b |= 1u << 3;
-                if (feat.avx2) b |= 1u << 5;
+                if (feat.avx2 && feat.avx) b |= 1u << 5;
                 if (feat.bmi2) b |= 1u << 8;
                 b |= 1u << 9;  // ERMS: REP MOVSB / STOSB are fast here
             }
