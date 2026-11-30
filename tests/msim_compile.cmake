@@ -121,6 +121,7 @@ set(CASES
   "examples/widebits.sv"
   "examples/wiresub.sv"
   "examples/wiresubgate.sv"
+  "examples/wiresubpart.sv"
   "examples/boxnet.sv"
   "examples/combring.sv"
   "examples/romfold.sv"
