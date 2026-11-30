@@ -64,7 +64,8 @@ public:
     bool reboot = false;     // a reset restarts the system (firmware runs) instead of ending the run
     unsigned resets = 0;
     bool fastOn = !getenv("MVPLAT_X86_NOCACHE");  // the decoded-instruction cache (x86fast.inc)
-    bool jitOn = fastOn && !getenv("MVPLAT_X86_NOJIT");  // the translator (x86jit.inc)
+    bool jitOn = fastOn && !getenv("MVPLAT_X86_NOJIT");
+    bool msrLog = getenv("MVPLAT_X86_MSRLOG") != nullptr;  // report MSRs the model does not have  // the translator (x86jit.inc)
     uint64_t traceLeft = getenv("MVPLAT_X86_TRACE") ? strtoull(getenv("MVPLAT_X86_TRACE"), nullptr, 0) : 0;
 
     // Platform

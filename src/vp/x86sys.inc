@@ -374,6 +374,7 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         case 0x179: return 0;  // MCG_CAP: no banks
         case 0x17a: return 0;
         case 0x1a0: return c.miscEnable;
+        case 0x1d9: return 0;  // IA32_DEBUGCTL: no last-branch records, no branch trap
         case 0x277: return c.pat;
         case 0x6e0: return feat.tscDeadline ? c.apic.tscDeadline : (faultE(X_GP, 0), 0);
         case 0xc0000080: return c.efer;
@@ -400,6 +401,7 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         if (it != c.msrs.end()) return it->second;
         return m == 0x2ff ? 0xc06 : 0;  // MTRRs on, write-back by default
     }
+    if (msrLog) fprintf(stderr, "mvplat: rdmsr 0x%x at 0x%llx: #GP\n", m, (unsigned long long)c.rip);
     faultE(X_GP, 0);
 }
 void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
@@ -424,6 +426,7 @@ void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
         case 0x176: canon(v); c.sysenterEip = v; return;
         case 0x17a: return;
         case 0x1a0: c.miscEnable = v; return;
+        case 0x1d9: if (v & ~0xffffull) faultE(X_GP, 0); return;  // IA32_DEBUGCTL: accepted, nothing recorded
         case 0x277: c.pat = v; return;
         case 0x6e0:
             if (!feat.tscDeadline) faultE(X_GP, 0);
@@ -453,6 +456,7 @@ void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
         c.msrs[m] = v;
         return;
     }
+    if (msrLog) fprintf(stderr, "mvplat: wrmsr 0x%x = 0x%llx at 0x%llx: #GP\n", m, (unsigned long long)v, (unsigned long long)c.rip);
     faultE(X_GP, 0);
 }
 
