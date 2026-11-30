@@ -2056,14 +2056,27 @@ static void substituteWires(LowerResult& lowered) {
         if (lp.program >= 0 || lp.reactive || p.code.size() != 3 || !p.roots.empty() || !p.spans.empty()) return nullptr;
         const Instr& a = p.code[0];
         if (a.k != IK::Assign || p.code[1].k != IK::WaitEdge || p.code[2].k != IK::Jmp || p.code[2].target != 0) return nullptr;
-        if (a.sig < 0 || (size_t)a.sig >= ns || a.hi >= 0 || a.bidx || a.arr || !a.aidx.empty() || a.de || a.delay || !a.dly.empty() ||
+        if (a.sig < 0 || (size_t)a.sig >= ns || a.bidx || a.arr || !a.aidx.empty() || a.de || a.delay || !a.dly.empty() ||
             !a.dlyE.empty() || a.gate >= 0 || a.udp || a.tmp || a.xq || a.dyn >= 0 || a.s0 != STR_STRONG || a.s1 != STR_STRONG) return nullptr;
-        if (!a.e || a.e->op != Op::Ref || a.e->at || a.e->arr || !a.e->kids.empty()) return nullptr;
-        int b = a.e->sig;
+        // A port bound to the whole of a vector by a part select
+        // (.q(state[3:0])) is a copy too: other simulators collapse it
+        // with the rest, and keeping it alone makes it a delta later than
+        // the copies around it (OpenPiton's MIL state machine then reads
+        // its new inputs with the old state).
+        if (a.hi >= 0 && (a.lo != 0 || a.hi != S.sigs[(size_t)a.sig].w - 1)) return nullptr;
+        if (!a.e) return nullptr;
+        const Expr* r = a.e.get();
+        if (r->op == Op::Slice && r->kids.size() == 1 && r->kids[0] && r->kids[0]->op == Op::Ref && r->kids[0]->sig >= 0 &&
+            (size_t)r->kids[0]->sig < ns && r->lo == 0 && r->hi == S.sigs[(size_t)r->kids[0]->sig].w - 1)
+            r = r->kids[0].get();
+        if (r->op != Op::Ref || r->at || r->arr || !r->kids.empty()) return nullptr;
+        int b = r->sig;
         if (b < 0 || (size_t)b >= ns || b == a.sig) return nullptr;
         const auto& A = S.sigs[(size_t)a.sig];
         const auto& B = S.sigs[(size_t)b];
         if (A.w != B.w || A.val.real || B.val.real || A.kind != NR_WIRE || A.fl || B.fl) return nullptr;
+        // A net b that starts other than a (an undriven net's z; a driven
+        // net starts at x): reading b for a would lose a's change at time 0.
         if (a.drv >= 0 ? A.drv.size() != 1 : !A.drv.empty()) return nullptr;
         return &a;
     };
@@ -2086,16 +2099,59 @@ static void substituteWires(LowerResult& lowered) {
         }
     };
     std::vector<const Instr*> own(lowered.procs.size(), nullptr);
+    std::vector<int> srcOf(lowered.procs.size(), -1);   // the copy's source (through a whole-width slice)
     for (size_t i = 0; i < lowered.procs.size(); i++) {
         own[i] = isCand(lowered.procs[i]);
+        if (own[i]) srcOf[i] = own[i]->e->op == Op::Slice ? own[i]->e->kids[0]->sig : own[i]->e->sig;
         if (own[i]) { int a = own[i]->sig; if (cand[(size_t)a] >= 0) bad[(size_t)a] = 10; else cand[(size_t)a] = (int)i; }
         scan(lowered.procs[i].prog, own[i]);
     }
     for (auto& lp : lowered.finals) scan(lp.prog, nullptr);
     for (auto& sp : lowered.subs) if (sp && seen.insert(sp.get()).second) scan(*sp, nullptr);
+    // a and b start alike (a driven net starts at x; an undriven net's z
+    // or a variable's initializer differ): else reading b for a would lose
+    // a's change at time 0.
+    auto same = [](const Val& p, const Val& q, int w) {   // bits [w-1:0] only
+        for (int k = 0; k * 64 < w; k++) {
+            const uint64_t m = w - k * 64 >= 64 ? ~0ULL : (1ULL << (w - k * 64)) - 1;
+            auto limb = [&](const Val& r, int f) -> uint64_t {
+                if (!k) return f == 0 ? r.v : f == 1 ? r.x : r.z;
+                if ((size_t)(k - 1) >= r.hi.size()) return 0;
+                const auto& h = r.hi[(size_t)(k - 1)];
+                return f == 0 ? h.v : f == 1 ? h.x : h.z;
+            };
+            for (int f = 0; f < 3; f++) if ((limb(p, f) & m) != (limb(q, f) & m)) return false;
+        }
+        return true;
+    };
+    why = 11;
+    for (size_t a = 0; a < ns; a++)
+        if (cand[a] >= 0 && !bad[a] && !same(S.sigs[a].val, S.sigs[(size_t)srcOf[(size_t)cand[a]]].val, S.sigs[a].w)) bad[a] = (char)why;
+    // A source an initial block writes at time 0, before its first wait (a
+    // testbench's reset set as the simulation starts): through the copy, a
+    // reader that starts later (an always @* armed after the initial) still
+    // sees the change a delta later, as the interpreter has it (OpenPiton's
+    // sys_rst_n); read directly it would not. Such copies stay. A write
+    // after a delay is left alone: keeping that copy would put the reset a
+    // delta behind the clock copies around it.
+    {
+        std::vector<char> initW(ns, 0);
+        for (auto& lp : lowered.procs) {
+            if (lp.kind != "Initial") continue;
+            const auto& code = lp.prog.code;
+            for (size_t pc = 0; pc < code.size(); pc++) {
+                const Instr& in = code[pc];
+                if (in.k == IK::Assign || in.k == IK::Nba) { if (in.sig >= 0 && (size_t)in.sig < ns) initW[(size_t)in.sig] = 1; }
+                else if (!((in.k == IK::Jmp || in.k == IK::JmpIfNot) && in.target > (int)pc) && in.k != IK::Display) break;
+            }
+        }
+        why = 12;
+        for (size_t a = 0; a < ns; a++)
+            if (cand[a] >= 0 && !bad[a] && initW[(size_t)srcOf[(size_t)cand[a]]]) bad[a] = (char)why;
+    }
     std::vector<int> alias(ns, -1);
     for (size_t a = 0; a < ns; a++)
-        if (cand[a] >= 0 && !bad[a] && !gateOut[(size_t)own[(size_t)cand[a]]->e->sig]) alias[a] = own[(size_t)cand[a]]->e->sig;
+        if (cand[a] >= 0 && !bad[a] && !gateOut[(size_t)srcOf[(size_t)cand[a]]]) alias[a] = srcOf[(size_t)cand[a]];
     auto root = [&](int a) {
         int r = a;
         for (size_t n = 0; alias[(size_t)r] >= 0; n++) { r = alias[(size_t)r]; if (n > ns) return -1; }   // a loop of copies
@@ -2111,10 +2167,11 @@ static void substituteWires(LowerResult& lowered) {
     for (size_t a = 0; a < ns; a++) if (alias[a] >= 0) { rootOf[a] = root((int)a); n++; S.addMirror((int)a, rootOf[a]); }
     if (dbg) {
         static const char* whyName[] = {"", "virtual interface", "net kind", "switch or net delay", "read other than whole", "array element", "named by a statement",
-                                        "written elsewhere", "container", "$dumpvars", "two copies into it"};
-        size_t by[11] = {};
-        for (size_t a = 0; a < ns; a++) if (cand[a] >= 0 && bad[a] > 0 && bad[a] < 11) by[(size_t)bad[a]]++;
-        for (int k = 1; k < 11; k++) if (by[k]) std::cerr << "wire substitution: " << by[k] << " kept: " << whyName[k] << "\n";
+                                        "written elsewhere", "container", "$dumpvars", "two copies into it",
+                                        "starts other than its source", "source written by an initial block at time 0"};
+        size_t by[13] = {};
+        for (size_t a = 0; a < ns; a++) if (cand[a] >= 0 && bad[a] > 0 && bad[a] < 13) by[(size_t)bad[a]]++;
+        for (int k = 1; k < 13; k++) if (by[k]) std::cerr << "wire substitution: " << by[k] << " kept: " << whyName[k] << "\n";
     }
     if (dbg) std::cerr << "wire substitution: " << n << " of " << std::count_if(cand.begin(), cand.end(), [](int c) { return c >= 0; }) << " copies\n";
     if (!n) return;
@@ -2721,6 +2778,8 @@ static void quietTemps(const LowerResult& lowered, std::vector<CodegenSig>& sigs
     if (std::getenv("MSIM_WHYQUIET")) std::fprintf(stderr, "quiet temporaries: %zu signals\n", k);
 }
 
+// The nets msim's net-init step set to x (main): -compile starts them so too.
+static std::set<int>& netXInit() { static std::set<int> s; return s; }
 static int runCompiled(const LowerResult& lowered, const std::string& dir, const std::string& cc,
                        std::string opt, const std::optional<std::string>& vcdPath, uint64_t maxTime,
                        const Plan& pl, int threads, bool staticPart, bool twoState, bool cycle,
@@ -2748,6 +2807,13 @@ static int runCompiled(const LowerResult& lowered, const std::string& dir, const
             for (auto& h : g.val.hi) z &= !h.v && !h.x && !h.z;
             sigs.back().zeroWide = z;
         }
+    }
+    for (int s : netXInit()) {
+        auto& g = S.sigs[(size_t)s];
+        auto& c = sigs[(size_t)s];
+        c.netInit.push_back({-1, g.val});
+        for (size_t k = 0; k < g.drv.size(); k++)
+            if (!(g.drv[k].v == allz(g.w))) c.netInit.push_back({(int)k, g.drv[k].v});
     }
     for (size_t b = 0; b < S.mirrors.size(); b++)
         for (int a : S.mirrors[b]) sigs[(size_t)a].mirror = (int)b;
@@ -4927,6 +4993,46 @@ static int msimMain(int argc, char** argv) {
     if (compiled && (vcdSva || vcdPower)) {
         std::cerr << "msim: -compile: " << (vcdSva ? "assertions" : "power states") << " in the waveform need the interpreter; using it\n";
         compiled = false;
+    }
+    // A net a continuous assignment drives starts at x, not z: that it
+    // takes its driver's value is no event when the value is x, so a
+    // process waiting on the net (an always @(a or b) whose inputs are all
+    // still x) does not run at time 0, as other simulators have it. A
+    // driver that gives a constant or z still changes it then. Undriven
+    // nets stay z.
+    // Not in a design with timing (module paths, timing checks, SDF) or VPI:
+    // there a net keeps its z until its drivers run, as the clause 30 to 32
+    // and 38 tests have it.
+    if (!getenv("MSIM_NETZ0") && pathRecs().empty() && timingChecks().empty() && sdfRequests().empty() && !sdfAtRunTime() &&
+        !vpi::st().active) {
+        std::set<int> touched, changed;
+        auto xbits = [](Val r, int hi, int lo) {   // the z bits of [hi:lo] become x
+            if (hi >= r.w) hi = r.w - 1;
+            if (r.w <= 64 && r.hi.empty()) {
+                uint64_t m = (hi - lo + 1 >= 64 ? ~0ULL : ((1ULL << (hi - lo + 1)) - 1)) << lo;
+                r.z &= ~m;
+                return r;
+            }
+            for (int b = lo; b <= hi; b++) {
+                Val k = v_slice(r, b, b);
+                if (k.z & 1) { k.z = 0; r = v_insert(r, k, b, b); }
+            }
+            return r;
+        };
+        for (auto& lp : lowered.procs) {
+            if (lp.kind != "assign") continue;
+            for (auto& i : lp.prog.code) {
+                if (i.k != IK::Assign || i.sig < 0 || (size_t)i.sig >= S.sigs.size() || i.bidx || i.arr || i.dyn >= 0 || !i.dly.empty()) continue;
+                auto& g = S.sigs[(size_t)i.sig];
+                if (!g.net || g.kind != NR_WIRE || g.val.real) continue;
+                int hi = i.hi >= 0 ? i.hi : g.w - 1, lo = i.hi >= 0 ? i.lo : 0;
+                if (i.drv >= 0 && (size_t)i.drv < g.drv.size()) { g.drv[i.drv].v = xbits(g.drv[i.drv].v, hi, lo); touched.insert(i.sig); }
+                else if (i.drv < 0) g.val = xbits(g.val, hi, lo);
+                changed.insert(i.sig);
+            }
+        }
+        for (int s : touched) { auto& g = S.sigs[s]; g.val = resolveDrives(g.drv.data(), g.drv.size(), g.w); }
+        netXInit() = std::move(changed);
     }
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !vcdPath && !std::getenv("MSIM_NOWIRESUB"))
         substituteWires(lowered);

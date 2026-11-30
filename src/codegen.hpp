@@ -92,6 +92,9 @@ struct CodegenSig {
     // "_tf..."), which no other process reads or waits on (msim.cpp
     // quietTemps): its writes are stores, with no change event.
     bool quiet = false;
+    // A net that a continuous assignment drives starts at x (msim.cpp): its
+    // value (-1) and its drivers' values (index) before time 0.
+    std::vector<std::pair<int, Val>> netInit;
 };
 
 // msim -compile: the DPI-C libraries simv loads (the user's C files built
@@ -1107,6 +1110,29 @@ public:
                      "            s += r.u();\n"
                      "            Val& g = S.sigs[s].val; g.v = r.u(); g.x = r.u(); g.z = r.u();\n"
                      "        }\n    }\n";
+            {
+                std::string ni;
+                size_t at = 0;
+                for (size_t s = 0; s < sigs.size(); s++)
+                    for (auto& [who, v] : sigs[s].netInit) {
+                        leb(ni, s - at);
+                        at = s;
+                        leb(ni, (uint64_t)(who + 1));
+                        leb(ni, v.hi.size());
+                        leb(ni, v.v); leb(ni, v.x); leb(ni, v.z);
+                        for (size_t k = 0; k < v.hi.size(); k++) { leb(ni, v.hi[k].v); leb(ni, v.hi[k].x); leb(ni, v.hi[k].z); }
+                    }
+                if (!ni.empty())
+                    o << "    {\n        static const char B[] =\n" << blobText(ni) << ";\n"
+                         "        MsimLeb r{(const unsigned char*)B};\n"
+                         "        for (size_t s = 0; r.p < (const unsigned char*)B + sizeof B - 1;) {\n"
+                         "            s += r.u();\n"
+                         "            size_t who = r.u(), n = r.u();\n"
+                         "            Val tmp; Val& g = !who ? S.sigs[s].val : who - 1 < S.sigs[s].drv.size() ? S.sigs[s].drv[who - 1].v : tmp;\n"
+                         "            g.v = r.u(); g.x = r.u(); g.z = r.u();\n"
+                         "            for (size_t k = 0; k < n; k++) { uint64_t a = r.u(), b = r.u(), c = r.u(); if (k < g.hi.size()) { g.hi[k].v = a; g.hi[k].x = b; g.hi[k].z = c; } }\n"
+                         "        }\n    }\n";
+            }
             for (size_t s = 0; s < sigs.size(); s++)
                 if (sigs[s].strInit) o << "    S.sigs[" << s << "].val = mkstr(" << quote(sigs[s].strText) << ");\n";
             {
