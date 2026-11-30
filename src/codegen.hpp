@@ -3898,7 +3898,8 @@ private:
             // open while the clock is low, and gclk = clk & q): q holds still
             // while clk is high, so gclk rises exactly when clk rises with q
             // not 0. A process on posedge gclk joins clk's group and runs
-            // only then (domGate_). Gated clocks of gated clocks, and gclk
+            // only then (domGate_), and below further gates only when each of
+            // their enables is not 0 too (MSIM_NONESTICG=1: not). gclk
             // used at its falling edge or beside another clock, stay apart.
             // MSIM_NOICG=1: off.
             gate_.clear();
@@ -3973,6 +3974,13 @@ private:
                         }
                 }
                 size_t ng = 0;
+                // The clock each enable's writer waits on was found before any
+                // gate joined its clock: compare against the roots of then.
+                const std::vector<int> root0 = root;
+                auto rootOf0 = [&](int x) {
+                    for (int k = 0; k < 1000 && root0[x] != x; k++) x = root0[x];
+                    return x;
+                };
                 for (auto& pr : procs) {
                     if (pr.combRank < 0 || !oneAssign(*pr.prog)) continue;
                     const Instr& a = pr.prog->code[0];
@@ -3984,9 +3992,12 @@ private:
                     for (int side = 0; side < 2; side++) {
                         int c = side ? k1->sig : k0->sig, q = side ? k0->sig : k1->sig;
                         if (c < 0 || q < 0 || (size_t)c >= sigs.size() || (size_t)q >= sigs.size() || sigs[c].w != 1 || sigs[q].w != 1) continue;
-                        int cr = rootOf(c);
+                        int cr = rootOf0(c);
                         if (qEdgeSig[q] != cr || qEdge[q] != NEG) continue;
-                        if (gate_.count(cr) || cr == d) continue;   // a gated clock of a gated clock
+                        if (cr == d) continue;
+                        // A gated clock of a gated clock (OpenSPARC's core gates under
+                        // the tile's): its processes need every enable up the chain.
+                        if (gate_.count(cr) && std::getenv("MSIM_NONESTICG")) continue;
                         root[d] = c;
                         gate_[d] = q;
                         ng++;
@@ -4022,6 +4033,15 @@ private:
             }
             return -1;
         };
+        auto gatesOf = [&](int x) {   // every gate from x up to its clock
+            std::vector<int> r;
+            for (int k = 0; k < 1000; k++) {
+                if (gate_.count(x)) r.push_back(x);
+                if (root[x] == x) break;
+                x = root[x];
+            }
+            return r;
+        };
         auto readsOf = [&](const CodegenProc& pr) {
             std::set<int> rd;
             std::function<void(const E&)> f = [&](const E& x) {
@@ -4038,7 +4058,7 @@ private:
             auto ce = copyEnd_.find(sg);
             return ce != copyEnd_.end() && rd.count(ce->second);
         };
-        domGate_.assign(procs.size(), -1);
+        domGate_.assign(procs.size(), {});
         domGateRst_.assign(procs.size(), {});
         if (!gate_.empty()) {
             std::set<int> bad;
@@ -4060,8 +4080,11 @@ private:
                 const CodegenProc& pr = procs[i];
                 if (!pr.seq || pr.combRank >= 0) continue;
                 for (auto& [sg, ed] : pr.seqEv)
-                    if (int g = sg >= 0 && (size_t)sg < root.size() ? gatedNode(sg) : -1; g >= 0) domGate_[i] = gate_[g];
-                if (domGate_[i] < 0) continue;
+                    if (sg >= 0 && (size_t)sg < root.size() && gatedNode(sg) >= 0) {
+                        domGate_[i].clear();
+                        for (int g : gatesOf(sg)) domGate_[i].push_back(gate_[g]);
+                    }
+                if (domGate_[i].empty()) continue;
                 for (auto& [sg, ed] : pr.seqEv)
                     if (gatedNode(sg) < 0) domGateRst_[i].push_back({sg, ed == NEG ? 0 : 1});
             }
@@ -4839,9 +4862,10 @@ private:
         // A process on a gated clock (domGate_): it returns at once when its
         // enable is a known 0 and no reset of it is at its resetting level.
         auto guard = [&](int n) -> std::string {
-            if ((size_t)n >= domGate_.size() || domGate_[n] < 0) return "";
-            const int q = domGate_[n];
-            std::string c = "!((" + vRef(q) + " | " + xRef(q) + ") & 1)";
+            if ((size_t)n >= domGate_.size() || domGate_[n].empty()) return "";
+            std::string c;
+            for (int q : domGate_[n]) c += (c.empty() ? "" : " || ") + std::string("!((") + vRef(q) + " | " + xRef(q) + ") & 1)";
+            if (domGate_[n].size() > 1) c = "(" + c + ")";
             for (auto& [r, lvl] : domGateRst_[n])
                 c += " && !(" + xRef(r) + " & 1) && " + (lvl ? "!" : "") + "(" + vRef(r) + " & 1)";
             return "    if (" + c + ") return;\n";
@@ -4911,9 +4935,9 @@ private:
     int domClocks_ = 0;
     std::unordered_map<int, int> copyEnd_;
     std::unordered_map<int, int> gate_;      // cycleDomain: a gated clock -> its enable (clk & q, q set at clk's falling edge)
-    // cycleDomain: per process, the enable its clock edge needs (-1: none) and
+    // cycleDomain: per process, the enables its clock edge needs (none: empty) and
     // the resets (signal, level that resets) that run it anyway.
-    std::vector<int> domGate_;
+    std::vector<std::vector<int>> domGate_;   // the enables, innermost first
     std::vector<int> domParent_;   // cycleDomain: per signal, the signal it is a copy of, one step up
     std::vector<std::vector<std::pair<int, int>>> domGateRst_;   // cycleDomain: a one-bit signal copied from a bit of a vector -> that vector   // cycleDomain: the distinct clock edges of the groups (not their resets)
 
