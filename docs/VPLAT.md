@@ -1040,6 +1040,30 @@ system ("minisim", "mvplat x86-64 PC"), the chassis, a processor per CPU
 and an address range for each RAM range, boot status. The UEFI shell's
 `smbiosview` lists them and Linux's DMI reads them.
 
+A Darwin kernel (`-kernel` with an x86-64 Mach-O, `src/mvplat_xnu.inc`)
+starts as Apple's EFI loader leaves it: 32-bit protected mode, paging
+off, EAX pointing at `boot_args` version 2 with the command line
+(`-append`), an EFI memory map, EFI system and runtime tables (CRC32
+checked, ACPI 2.0 configuration entry), a flattened device tree (`/chosen`
+with a random seed, `/efi/platform` with the bus frequency) and the
+display. CPUID 0x40000010 gives the TSC and bus frequencies. This is from
+XNU's public headers (`pexpert/i386/boot.h`, `pexpert/device_tree.h`);
+`tests/vplat/x86/mkmacho.py` checks it with a small Mach-O.
+
+The XNU probe (`.github/workflows/xnu-probe.yml`, run by hand or by a push
+to a `claude/mvplat-xnu-probe` branch) builds XNU 24.6 from Apple's open
+source on GitHub's macOS runner (`tests/vplat/xnu/build-xnu.sh`) and boots
+`kernel.development` on mvplat in the same job. Nothing of XNU is kept:
+no artifacts, no caches, only the text log. Two headers Apple does not
+publish have stand-ins written from their call sites (`tests/vplat/xnu/stub`),
+and `tests/vplat/xnu/patch-xnu.py` lists the four places the probe changes
+XNU (an Intel-only CPU check, a kernel loaded without a kernel collection,
+and two that need the corecrypto kext). With those, the kernel runs Mach
+and BSD startup and IOKit's matching, and stops at "Unable to find driver
+for this platform": the platform expert is a kext (AppleACPIPlatform) that
+is not open source. Going further means writing our own platform, interrupt
+and storage kexts; macOS itself is not a goal.
+
 Not yet on x86-64: AVX-512, USB, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
