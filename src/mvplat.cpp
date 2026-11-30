@@ -34,6 +34,7 @@
 #include "vp/x86dev.hpp"
 #include "vp/x86acpi.hpp"
 #include "vp/x86fwcfg.hpp"
+#include "vp/x86flash.hpp"
 #include "vp/x86pci.hpp"
 #include "vp/x86vga.hpp"
 #include "vp/x86ahci.hpp"
@@ -114,6 +115,10 @@ void usage() {
         "Booting an operating system (as QEMU's -bios, -kernel, -initrd, -append, -dtb):\n"
         "  -bios FILE         firmware run first: OpenSBI fw_dynamic in machine mode, or\n"
         "                     UEFI firmware for the x86-64 PC (an OVMF.fd flash image)\n"
+        "  -bios-vars FILE    the x86-64 PC's UEFI variable store, mapped below -bios (as\n"
+        "                     OVMF_VARS.fd with OVMF_CODE.fd); written back at the end\n"
+        "  -no-reboot         a reset of the x86-64 PC ends the run (with -bios a reset\n"
+        "                     restarts the firmware, as a real reboot)\n"
         "  -kernel FILE       kernel (a raw Image or an ELF) the firmware starts in supervisor mode\n"
         "  -initrd FILE       initial RAM disk\n"
         "  -append TEXT       kernel command line\n"
@@ -141,13 +146,13 @@ void usage() {
 
 struct Options {
     std::string platform, elf, trace, input;
-    std::string bios, kernel, initrd, append, dtb, dumpDtb;
+    std::string bios, biosVars, kernel, initrd, append, dtb, dumpDtb;
     std::vector<std::string> disks, nets;
     std::string netPcap;
     bool vcon = false;
     std::string mmu;
     unsigned vlen = 0;
-    bool diskWrite = false;
+    bool diskWrite = false, noReboot = false;
     bool haveAppend = false;
     int harts = -1;
     unsigned threads = par::defaultThreads();
@@ -701,6 +706,7 @@ int main(int argc, char** argv) {
         else if (s == "-stdin") o.stdinInput = true;
         else if (s == "-trace") o.trace = next("a file");
         else if (s == "-bios") o.bios = next("a firmware file");
+        else if (s == "-bios-vars") o.biosVars = next("a variable store file");
         else if (s == "-kernel") o.kernel = next("a kernel file");
         else if (s == "-initrd") o.initrd = next("a file");
         else if (s == "-append") { o.append = next("a command line"); o.haveAppend = true; }
@@ -708,6 +714,7 @@ int main(int argc, char** argv) {
         else if (s == "-dump-dtb") o.dumpDtb = next("a file");
         else if (s == "-disk") o.disks.push_back(next("a disk image"));
         else if (s == "-disk-write") o.diskWrite = true;
+        else if (s == "-no-reboot") o.noReboot = true;
         else if (s == "-net") o.nets.push_back(next("user or dgram:LOCAL,REMOTE"));
         else if (s == "-net-pcap") o.netPcap = next("a file");
         else if (s == "-vcon") o.vcon = true;

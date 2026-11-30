@@ -133,6 +133,15 @@ struct PciFn {
     virtual bool live() const { return false; }
     virtual void start() {}
     virtual void finish() {}
+    // A system reset: the configuration space as it was at the start (BARs
+    // unassigned, decoding off, MSI off), then the function's own state.
+    std::vector<uint8_t> cfg0;
+    virtual void resetFn() {}
+    void resetAll() {
+        if (cfg0.size() == sizeof cfg) memcpy(cfg, cfg0.data(), sizeof cfg);
+        if (line) { line = false; if (intxChanged) intxChanged(*this); }
+        resetFn();
+    }
 
     // The device's interrupt: MSI on a rising edge when enabled, else INTx.
     void irq(bool level) {
@@ -314,7 +323,16 @@ public:
             if (primary) for (auto& f : h->fns) l |= f->live();
             return l;
         }
-        void start() override { if (primary) for (auto& f : h->fns) f->start(); }
+        void start() override {
+            if (primary)
+                for (auto& f : h->fns) { f->cfg0.assign(f->cfg, f->cfg + sizeof f->cfg); f->start(); }
+        }
+        void reset() override {
+            if (!primary) return;
+            h->addr = 0;
+            h->rcr = 0;
+            for (auto& f : h->fns) f->resetAll();
+        }
         void finish() override { if (primary) for (auto& f : h->fns) f->finish(); }
         bool primary = false;  // the one that passes time on to the functions
     };

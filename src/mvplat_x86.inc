@@ -29,7 +29,7 @@ bool x86Firmware(const std::string& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const auto size = (uint64_t)in.tellg();
-    if (size < 0x10000 || size % 0x10000 || size > (16u << 20)) return false;
+    if (size < 0x10000 || size % 0x1000 || size > (16u << 20)) return false;
     in.seekg(0);
     uint8_t h[0x30] = {};
     in.read((char*)h, sizeof h);
@@ -406,14 +406,25 @@ void x86FwCfgSetup(X86Board& b) {
 void x86FirmwareSetup(X86Board& b, const Options& o) {
     using namespace x86;
     x86::Machine& m = b.m;
-    std::vector<uint8_t> img = readFile(o.bios);
-    if (img.size() % 0x10000 || img.size() > (16u << 20)) throw std::runtime_error(o.bios + ": a firmware image is a multiple of 64 KiB, at most 16 MiB");
-    auto fl = std::make_unique<Ram>(img.size(), true);
-    fl->name = "flash";
-    fl->base = (4ull << 30) - img.size();
-    fl->p = &m;
-    memcpy(fl->memory(), img.data(), img.size());
-    m.bus.add(std::move(fl));
+    // the firmware flash at the top of the first 4 GiB; a variable store
+    // given apart (-bios-vars, as OVMF_VARS.fd beside OVMF_CODE.fd) right
+    // below it, written back at the end
+    uint64_t top = 4ull << 30, total = 0;
+    auto flash = [&](const std::string& path, const char* name, bool writeBack) {
+        std::vector<uint8_t> img = readFile(path);
+        total += img.size();
+        if (img.empty() || img.size() % 0x1000 || total > (16u << 20)) throw std::runtime_error(path + ": a firmware image is a multiple of 4 KiB, at most 16 MiB in all");
+        auto fl = std::make_unique<Pflash>(std::move(img));
+        fl->name = name;
+        fl->base = top - fl->size;
+        top = fl->base;
+        fl->p = &m;
+        if (writeBack) fl->writeBack = path;
+        fl->changed = [&m](unsigned h) { if (h < m.cpus.size()) m.cpus[h]->flushTlb(); };
+        m.bus.add(std::move(fl));
+    };
+    flash(o.bios, "flash", false);
+    if (!o.biosVars.empty()) flash(o.biosVars, "flash-vars", true);
     FwCfg& f = *b.fwcfg;
     // the CMOS's memory sizes: 1 MiB up in KiB, 16 MiB up and 4 GiB up in 64 KiB
     Cmos& c = *b.cmos;
@@ -500,6 +511,7 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
         // the first processor starts at the reset vector, the others wait
         // for INIT and STARTUP
         x86FirmwareSetup(b, o);
+        m.reboot = !o.noReboot;
     } else {
     std::vector<uint8_t> f = readFile(prog);
     const uint64_t rsdp = acpiTables(b, 0xe0000);

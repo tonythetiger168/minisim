@@ -61,6 +61,8 @@ public:
     std::function<void(const std::string&)> output = [](const std::string& s) { std::cout << s << std::flush; };
     std::function<void(unsigned, bool)> irqHook;  // setIrq: to the I/O APIC (x86dev.hpp)
     bool resetRequested = false;
+    bool reboot = false;     // a reset restarts the system (firmware runs) instead of ending the run
+    unsigned resets = 0;
     bool fastOn = !getenv("MVPLAT_X86_NOCACHE");  // the decoded-instruction cache (x86fast.inc)
     bool jitOn = fastOn && !getenv("MVPLAT_X86_NOJIT");  // the translator (x86jit.inc)
     uint64_t traceLeft = getenv("MVPLAT_X86_TRACE") ? strtoull(getenv("MVPLAT_X86_TRACE"), nullptr, 0) : 0;
@@ -148,6 +150,29 @@ public:
         c.flushTlb();
     }
 
+    // A system reset with the firmware: every device back to its power-on
+    // state (memory kept), the first processor at the reset vector, the
+    // others waiting for a start-up IPI. Time goes on.
+    void systemReset() {
+        resetRequested = false;
+        exitCode = 0;
+        resets++;
+        if (!quiet) std::cerr << "mvplat: the system resets\n";
+        for (auto& d : bus.devices()) d->reset();
+        for (auto& d : io.devices()) d->reset();
+        intr_.store(false, std::memory_order_release);
+        for (auto& c : cpus) {
+            reset(*c);
+            c->waitSipi = c->id != 0;
+            c->pending.store(false, std::memory_order_release);
+            c->nmiPending = c->initPending = false;
+            c->sipiVector = -1;
+            c->faultDepth = 0;
+            c->apic.timerFire = UINT64_MAX;
+            if (c->jit) c->jit->flush();
+        }
+    }
+
     // ------------------------------------------------------------ the run
     uint64_t now() const {
         uint64_t t = UINT64_MAX;
@@ -185,7 +210,11 @@ public:
                 if (runCpu(*c, end)) ran = true;
                 if (exit_) break;
             }
-            if (resetRequested) { if (!quiet && exitCode == 0) std::cerr << "mvplat: the system asked for a reset\n"; break; }
+            if (resetRequested) {
+                if (reboot) { systemReset(); continue; }
+                if (!quiet && exitCode == 0) std::cerr << "mvplat: the system asked for a reset\n";
+                break;
+            }
             const uint64_t t1 = now();
             for (auto& d : bus.devices()) d->advance(t1 * cyclePs_);
             for (auto& d : io.devices()) d->advance(t1 * cyclePs_);
@@ -808,8 +837,7 @@ public:
         }
         Device* d = bus.find(pa);
         if (!d) return;
-        if (d->memory()) {
-            if (!d->writable()) return;
+        if (d->memory() && d->writable()) {  // read-only memory takes writes as a device (a flash part's commands)
             if (pa + n > d->base + d->size) { for (unsigned i = 0; i < n; i++) physWrite(c, pa + i, 1, v >> 8 * i); return; }
             ramStore(d->memory() + (pa - d->base), v, n);
             return;

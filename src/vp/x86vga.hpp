@@ -37,10 +37,15 @@ struct StdVga : PciFn {
         ids(0x1234, 0x1111, 0x030000, 2, 0x1af4, 0x1100);
         addBar(0, VRAM, false, false, true);
         addBar(2, 0x1000, false);
+        resetFn();
+    }
+    void resetFn() override {
+        memset(dispi_, 0, sizeof dispi_);
         dispi_[0] = 0xb0c5;
         dispi_[1] = 1024; dispi_[2] = 768; dispi_[3] = 32;
         dispi_[6] = 1024; dispi_[7] = 768;
         dispi_[0xa] = (uint16_t)(VRAM >> 16);
+        dirty_++;
     }
     bool enabled() const { return dispi_[4] & 1; }
     unsigned width() const { return dispi_[1]; }

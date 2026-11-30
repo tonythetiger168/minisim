@@ -133,6 +133,9 @@ struct Device {
     virtual void start() {}
     // Called once at the end of the run.
     virtual void finish() {}
+    // A system reset (x86 firmware runs reboot): back to the power-on state.
+    // Memory keeps its contents; so do disks and inputs given for the run.
+    virtual void reset() {}
 };
 
 // The map: devices sorted by base, with no overlaps.
