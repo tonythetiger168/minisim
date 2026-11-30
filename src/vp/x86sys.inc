@@ -524,7 +524,10 @@ void cpuid(Cpu& c) {
             if (sub == 0) { a = (uint32_t)xcr0Mask(); b = xsaveSize(c.xcr0); cx = xsaveSize(xcr0Mask()); }
             else if (sub == 2 && feat.avx) { a = 256; b = 576; }
             break;
-        case 0x40000000: a = 0x40000000; str("MvplatMvplat", b, cx, dx, dx); { char v[13] = "MvplatMvplat"; memcpy(&b, v, 4); memcpy(&cx, v + 4, 4); memcpy(&dx, v + 8, 4); } break;
+        case 0x40000000: a = 0x40000010; { char v[13] = "MvplatMvplat"; memcpy(&b, v, 4); memcpy(&cx, v + 4, 4); memcpy(&dx, v + 8, 4); } break;
+        // the generic timing leaf of virtual machines (as VMware's): the TSC
+        // and the local APIC timer's frequencies in kHz, both the core clock
+        case 0x40000010: a = b = (uint32_t)(1000000000ull / cyclePs_); break;
         case 0x80000000: a = 0x80000008; break;
         case 0x80000001:
             cx = 1;  // LAHF / SAHF in 64-bit mode

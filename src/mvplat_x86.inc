@@ -12,7 +12,10 @@ const char* kBuiltinX86 = R"({
   "devices": []
 })";
 
-// An x86-64 program: an ELF for machine 62, or a Linux bzImage ("HdrS" at 0x202).
+bool xnuKernelFile(const uint8_t* h, size_t n);
+
+// An x86-64 program: an ELF for machine 62, a Linux bzImage ("HdrS" at
+// 0x202), or a Darwin kernel (a 64-bit x86-64 Mach-O, mvplat_xnu.inc).
 bool x86File(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     uint8_t h[0x210] = {};
@@ -20,6 +23,7 @@ bool x86File(const std::string& path) {
     const auto got = in.gcount();
     if (got < 20) return false;
     if (!memcmp(h, "\x7f" "ELF", 4)) return (h[18] | h[19] << 8) == 62;
+    if (xnuKernelFile(h, (size_t)got)) return true;
     return got >= 0x206 && !memcmp(h + 0x202, "HdrS", 4);
 }
 
@@ -484,6 +488,8 @@ void x86FirmwareSetup(X86Board& b, const Options& o) {
     }
 }
 
+#include "mvplat_xnu.inc"
+
 // Long mode for the first processor: a GDT (0x10 code, 0x18 data), page
 // tables mapping the first 4 GiB one to one with 1 GiB pages, interrupts off.
 void x86LongMode(x86::Machine& m, x86::Cpu& c) {
@@ -543,6 +549,8 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
         c0.r[4] = b.ramLow & ~0xfffull;  // the stack: the top of the low RAM
         c0.r[7] = rsdp;
         (void)top;
+    } else if (xnuKernelFile(f.data(), f.size())) {
+        xnuBoot(b, o, f, rsdp, prog);
     } else {
         // bzImage: the protected-mode kernel at its preferred address, the
         // zero page at 0x7000, the command line at 0x20000
