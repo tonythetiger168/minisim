@@ -891,7 +891,7 @@ vendor `MvplatX86CPU` and the brand "mvplat virtual x86-64 processor".
   priority, level-triggered EOIs to the I/O APIC, LINT1 as NMI.
 - **The PC.** RAM below 2 GiB and above 4 GiB, an I/O APIC with 24 pins,
   an HPET (3 timers at 100 MHz, legacy routing), the 8254 PIT and port
-  0x61, CMOS with the real-time clock (2026-01-01 at power-on), the 8042's
+  0x61, CMOS with the real-time clock (2026-01-01 at power-on),
   port 0xcf9, COM1 (a 16550 with FIFOs and loopback) on IRQ 4,
   the ACPI fixed hardware at 0x600 (PM1 event and control blocks, the PM
   timer, soft-off), the 8042 keyboard controller with a PS/2 keyboard
