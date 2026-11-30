@@ -472,6 +472,25 @@ expect "aarch64: every SME2 encoding form decodes (about 520 forms)" 0 a64sme2co
 expect "aarch64: MTE (-mte): IRG .. SUBPS, LDG .. STZGM, DC GVA / GZVA, synchronous, asynchronous and asymmetric tag checks, TCO" 0 a64mte.out "mte: all passed"
 "$MVPLAT" "$A/mte.elf" -q > a64nomte.out 2>&1; rc=$?
 expect "aarch64: no MTE without -mte" 0 a64nomte.out "mte: not implemented"
+# x86-64 (tests/vplat/x86, built by its build.sh): the built-in PC is chosen
+# from the ELF's machine. alu.expected is the host processor's own results.
+X=$T/x86/elf
+"$MVPLAT" "$X/hello.elf" -input xyz -q > x86hello.out 2>&1; rc=$?
+expect "x86-64: hello on COM1 and its input" 0 x86hello.out "received 'xyz'"
+"$MVPLAT" "$X/hello.elf" -map -q > x86map.out 2>&1; rc=$?
+expect "x86-64: -map shows the PC" 0 x86map.out "ioapic"
+"$MVPLAT" "$X/alu.elf" -q > x86alu.out 2>&1; rc=$?
+if [ $rc = 0 ] && diff -q x86alu.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: integer, SSE to SSE4.2 and x87 results match the host's (736 instructions, 35000 cases)"
+else bad "x86-64: alu (exit $rc)"; diff x86alu.out "$T/x86/alu.expected" | head -20 | sed 's/^/      /'; fi
+"$MVPLAT" "$X/trap.elf" -q > x86trap.out 2>&1; rc=$?
+expect "x86-64: #DE #UD #BP #GP #PF (CR2, error codes, NX, WP), IST, ring 3, SYSCALL and INT" 0 x86trap.out "trap: all passed"
+"$MVPLAT" "$X/irq.elf" -q > x86irq.out 2>&1; rc=$?
+expect "x86-64: local APIC timer (periodic, one-shot, TSC deadline), IPIs, TPR, PIT and HPET through the I/O APIC, x2APIC" 0 x86irq.out "irq: all passed"
+"$MVPLAT" "$X/smp.elf" -harts 4 -q > x86smp.out 2>&1; rc=$?
+expect "x86-64: INIT and STARTUP to real mode and long mode, LOCK XADD, a spin lock, CMPXCHG16B, IPIs on 4 processors" 0 x86smp.out "smp: all passed"
+"$MVPLAT" "$X/smp.elf" -harts 4 -mt -q > x86smp2.out 2>&1; rc=$?
+expect "x86-64: the same with -mt (host threads, the host's atomics)" 0 x86smp2.out "smp: all passed"
+
 # Every block translated to host code at its first run (MVPLAT_JIT_HOT=1):
 # the same results and the same instruction counts as with -nojit.
 jitok=1
@@ -666,6 +685,24 @@ if [ -n "${MVPLAT_ARM64_KERNEL:-}" ] && [ -n "${MVPLAT_ARM64_BUSYBOX:-}" ] && co
   grep -q "0000:00:01.0  0000:00:02.0" linux-arm64-pcie.out && ok "arm64: both PCIe devices enumerated" || bad "arm64: PCIe enumeration"
 else
   echo "skip  Linux arm64: set MVPLAT_ARM64_KERNEL and MVPLAT_ARM64_BUSYBOX (tests/vplat/get-linux-arm64.sh fetches them)"
+fi
+
+# Linux on x86-64: Ubuntu's amd64 kernel and BusyBox on the built-in PC
+# (tests/vplat/get-linux-x86.sh fetches them). The input waits for the shell
+# (-input-at): the 8250 driver's probe turns the receive interrupt on and
+# then empties the FIFO, which would drop text given with -input.
+if [ -n "${MVPLAT_X86_KERNEL:-}" ] && [ -n "${MVPLAT_X86_BUSYBOX:-}" ] && command -v python3 > /dev/null 2>&1; then
+  python3 "$T/mkcpio.py" bbx86.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt "f:bin/busybox:$MVPLAT_X86_BUSYBOX" \
+    "f:init:$T/busybox_init.sh"
+  head -c 65536 /dev/zero > x86disk.img; printf MVPLATDISK | dd of=x86disk.img conv=notrunc 2> /dev/null
+  "$MVPLAT" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q -disk x86disk.img \
+    -max-cycles 20000000000 -input-at 3:"echo x86 \$((6*7)); mount -t devtmpfs d /dev; head -c 10 /dev/vda; echo; poweroff -f
+" > linux-x86.out 2>&1; rc=$?
+  expect "Linux x86-64 and a BusyBox shell on 2 processors" 0 linux-x86.out "shell on x86_64, 2 harts"
+  grep -q "^x86 42" linux-x86.out && ok "the x86-64 shell runs what is typed" || { bad "the x86-64 shell"; sed 's/^/      /' linux-x86.out | tail -20; }
+  grep -q "^MVPLATDISK" linux-x86.out && ok "x86-64: Linux reads virtio-blk (-disk)" || bad "x86-64: virtio-blk"
+else
+  echo "skip  Linux x86-64: set MVPLAT_X86_KERNEL and MVPLAT_X86_BUSYBOX (tests/vplat/get-linux-x86.sh fetches them)"
 fi
 
 exit $fail

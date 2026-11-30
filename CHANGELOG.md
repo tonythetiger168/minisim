@@ -46,6 +46,7 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- mvplat: an x86-64 processor and a PC (`src/vp/x86*.inc`, `src/vp/x86dev.hpp`), written from the Intel and AMD manuals: real, protected, virtual-8086 and long mode, 4-level paging with NX, the integer set, x87 (on the host's own unit on x86-64 hosts), SSE to SSE4.2, local APICs (xAPIC and x2APIC, TSC deadline), INIT / STARTUP for several processors, an I/O APIC, HPET, PIT, CMOS clock, COM1, ACPI tables and fixed hardware, and the Linux 64-bit boot protocol. Ubuntu 24.04's kernel boots to a BusyBox shell on 1 to 4 processors with a virtio disk. Tests in `tests/vplat/x86`: 35000 integer, SSE and x87 results identical to the host processor's, exceptions and ring 3, interrupts and timers, SMP.
 - mvplat AArch64: MTE with `-mte` (FEAT_MTE, MTE2, MTE3): allocation tags
   for RAM, IRG, GMI, ADDG, SUBG, SUBP, SUBPS, the tag loads and stores (LDG
   .. STZGM, STGP), DC GVA and GZVA, synchronous, asynchronous and asymmetric
