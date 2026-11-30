@@ -997,17 +997,28 @@ the `ovmf` package is installed (or `MVPLAT_X86_OVMF` names an image).
   CAPACITY, READ (10) / (12), READ TOC, GET CONFIGURATION, MODE SENSE, the
   sense data), port reset and signatures, the received-FIS area, INTx or
   MSI. Images are mapped; writes stay in the run unless `-disk-write`.
+- **NVMe** (`src/vp/x86nvme.hpp`, PCI 00:03.0 onwards). One NVM Express 1.4
+  controller per `-nvme FILE` (up to 8), one namespace each: the admin
+  queue and up to 16 I/O queue pairs, Identify (controller, namespace,
+  active list, descriptors), queue create / delete, Get / Set Features,
+  Get Log Page, Abort, asynchronous events (held); READ, WRITE, FLUSH,
+  Dataset Management and Write Zeroes with PRP lists; INTx or MSI, with the
+  interrupt mask registers. Images as for `-sata`.
 
 `-keys-at S:TEXT` types TEXT on the PS/2 keyboard at S simulated seconds
 (letters, digits, punctuation with shift, space, Enter for a newline, Tab,
 Backspace, Esc). The DSDT lists the keyboard, mouse, clock and COM1 behind
 the LPC bridge, and the HPET.
 
-OVMF finds a FAT disk on the SATA controller, runs its `startup.nsh` and
-powers off (`tests/vplat/x86/mkfat.py` makes the image).
+OVMF finds a FAT disk on the SATA controller or on an NVMe controller,
+runs its `startup.nsh` and powers off (`tests/vplat/x86/mkfat.py` makes the
+image). It boots a UEFI application from a CD (El Torito) and from
+`\EFI\BOOT\BOOTX64.EFI` on an NVMe disk (`tests/vplat/x86/mkefi.py`,
+`mkiso.py`). Linux's ahci and nvme drivers (modules in Ubuntu's kernel:
+`tests/vplat/get-linux-x86.sh DIR mods` fetches them, `MVPLAT_X86_MODULES`
+names the directory) read and write both disks with MSIs.
 
-Not yet on x86-64: AVX and later, NVMe, USB, booting from the CD (El
-Torito), Linux's AHCI driver in the test (a module in Ubuntu's kernel), a flash device for UEFI variables, the commit log, the gdb server and
+Not yet on x86-64: AVX and later, USB, a flash device for UEFI variables, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
 ## Limits / Not yet
