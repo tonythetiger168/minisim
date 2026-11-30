@@ -10,6 +10,7 @@
 # DISPATCH_TAG (and RC_DARWIN_KERNEL_VERSION) to build another release.
 set -euo pipefail
 W=${1:?usage: build-xnu.sh WORKDIR}
+HERE=$(cd "$(dirname "$0")" && pwd)
 XNU_TAG=${XNU_TAG:-xnu-11417.140.69}
 DTRACE_TAG=${DTRACE_TAG:-dtrace-411}
 AV_TAG=${AV_TAG:-AvailabilityVersions-151}
@@ -56,6 +57,10 @@ echo "== libfirehose_kernel"
 (cd libdispatch && xcodebuild install -quiet -sdk macosx CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ARCHS=x86_64 VALID_ARCHS=x86_64 -target libfirehose_kernel \
    PRODUCT_NAME=firehose_kernel SRCROOT="$PWD" OBJROOT="$W/b/fh/obj" SYMROOT="$W/b/fh/sym" DSTROOT="$W/b/fh/dst")
 sudo ditto "$W/b/fh/dst/usr/local" "$SDK/usr/local"
+
+# the trust-cache header XNU includes is not published: a stand-in
+sudo mkdir -p "$SDK/usr/local/include/TrustCache"
+sudo cp "$HERE/stub/TrustCache/API.h" "$SDK/usr/local/include/TrustCache/API.h"
 
 echo "== XNU (X86_64 DEVELOPMENT)"
 (cd xnu && make -j"$NCPU" SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT BUILD_WERROR=0 \
