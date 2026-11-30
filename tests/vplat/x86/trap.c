@@ -2,7 +2,7 @@
 // #BP, #GP (non-canonical address, privileged instruction in ring 3), #PF
 // (not present, write to read-only, user access to a supervisor page, NX),
 // CR2 and error codes, IST and TSS stacks, iretq to ring 3, SYSCALL/SYSRET
-// and INT from user mode. Prints "trap: all passed".
+// and INT from user mode, and code rewritten after it ran. Prints "trap: all passed".
 #include "rt.h"
 
 // GDT: 0x08 kernel code, 0x10 kernel data, 0x18|3 user data, 0x20|3 user
@@ -180,6 +180,18 @@ pf2: check(lastVec == 14 && lastErr == 3 && lastCr2 == P + 9, "#PF write to a re
     uint16_t cs;
     __asm__ volatile("mov %%cs, %0" : "=r"(cs));
     check(cs == 0x08, "back in ring 0");
+
+    // code rewritten after it ran (the decoded-instruction cache must see it)
+    static uint8_t code[16] __attribute__((aligned(16)));
+    const uint8_t prog[] = {0xb8, 1, 0, 0, 0, 0x83, 0xc0, 2, 0xc3};  // mov eax,1; add eax,2; ret
+    for (unsigned i = 0; i < sizeof prog; i++) code[i] = prog[i];
+    int (*fn)(void) = (int (*)(void))(void*)code;
+    int r1 = 0;
+    for (int i = 0; i < 3; i++) r1 = fn();
+    code[1] = 40;
+    *(volatile uint8_t*)&code[7] = 2;
+    const int r2 = fn();
+    check(r1 == 3 && r2 == 42, "code rewritten after it ran");
 
     puts_(fails ? "trap: failed\n" : "trap: all passed\n");
     return fails ? 1 : 0;

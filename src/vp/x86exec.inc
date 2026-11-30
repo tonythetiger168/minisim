@@ -185,55 +185,71 @@ static void szp(Cpu& c, uint64_t r, unsigned n) {
     if (r & sbit(n)) c.fl |= F_SF;
     if (parity(r)) c.fl |= F_PF;
 }
-static uint64_t add(Cpu& c, uint64_t a, uint64_t b, unsigned ci, unsigned n) {
-    const uint64_t m = msk(n);
+// The arithmetic flags, by operand size N (in bytes) known at compile time.
+template <unsigned N> static uint64_t fszp(uint64_t r) {
+    uint64_t f = 0;
+    if (!r) f |= F_ZF;
+    if (r >> (8 * N - 1) & 1) f |= F_SF;
+    if (!__builtin_parity((unsigned)(r & 0xff))) f |= F_PF;
+    return f;
+}
+template <unsigned N> static inline uint64_t addN(Cpu& c, uint64_t a, uint64_t b, unsigned ci) {
+    constexpr uint64_t m = N >= 8 ? ~0ull : (1ull << (8 * N)) - 1;
     a &= m;
     b &= m;
-    const uint64_t r = (a + b + ci) & m;
-    const bool cf = n == 8 ? (r < a || (ci && r == a)) : ((a + b + ci) >> (8 * n) & 1);
-    c.fl &= ~F_ARITH;
-    if (cf) c.fl |= F_CF;
-    if ((a ^ r) & (b ^ r) & sbit(n)) c.fl |= F_OF;
-    if ((a ^ b ^ r) & 0x10) c.fl |= F_AF;
-    if (!r) c.fl |= F_ZF;
-    if (r & sbit(n)) c.fl |= F_SF;
-    if (parity(r)) c.fl |= F_PF;
+    uint64_t r, cf;
+    if constexpr (N == 8) {
+        unsigned long long t;
+        const bool c1 = __builtin_add_overflow(a, b, &t);
+        const bool c2 = __builtin_add_overflow(t, (unsigned long long)ci, &t);
+        r = t;
+        cf = c1 | c2;
+    } else {
+        const uint64_t w = a + b + ci;
+        r = w & m;
+        cf = w >> (8 * N) & 1;
+    }
+    c.fl = (c.fl & ~F_ARITH) | cf | ((((a ^ r) & (b ^ r)) >> (8 * N - 1) & 1) << 11) | ((a ^ b ^ r) & 0x10) | fszp<N>(r);
     return r;
 }
-static uint64_t sub(Cpu& c, uint64_t a, uint64_t b, unsigned ci, unsigned n) {
-    const uint64_t m = msk(n);
+template <unsigned N> static inline uint64_t subN(Cpu& c, uint64_t a, uint64_t b, unsigned ci) {
+    constexpr uint64_t m = N >= 8 ? ~0ull : (1ull << (8 * N)) - 1;
     a &= m;
     b &= m;
     const uint64_t r = (a - b - ci) & m;
-    const bool cf = n == 8 ? (a < b || (ci && a == b)) : ((a - b - ci) >> (8 * n) & 1);
-    c.fl &= ~F_ARITH;
-    if (cf) c.fl |= F_CF;
-    if ((a ^ b) & (a ^ r) & sbit(n)) c.fl |= F_OF;
-    if ((a ^ b ^ r) & 0x10) c.fl |= F_AF;
-    if (!r) c.fl |= F_ZF;
-    if (r & sbit(n)) c.fl |= F_SF;
-    if (parity(r)) c.fl |= F_PF;
+    const uint64_t cf = N == 8 ? (a < b || (ci && a == b)) : ((a - b - ci) >> (8 * N) & 1);
+    c.fl = (c.fl & ~F_ARITH) | cf | ((((a ^ b) & (a ^ r)) >> (8 * N - 1) & 1) << 11) | ((a ^ b ^ r) & 0x10) | fszp<N>(r);
     return r;
+}
+template <unsigned N> static inline uint64_t logicN(Cpu& c, uint64_t r) {
+    constexpr uint64_t m = N >= 8 ? ~0ull : (1ull << (8 * N)) - 1;
+    r &= m;
+    c.fl = (c.fl & ~F_ARITH) | fszp<N>(r);
+    return r;
+}
+template <unsigned N> static inline uint64_t aluN(Cpu& c, unsigned op, uint64_t a, uint64_t b) {
+    switch (op & 7) {
+        case 0: return addN<N>(c, a, b, 0);
+        case 1: return logicN<N>(c, a | b);
+        case 2: return addN<N>(c, a, b, c.fl & F_CF ? 1 : 0);
+        case 3: return subN<N>(c, a, b, c.fl & F_CF ? 1 : 0);
+        case 4: return logicN<N>(c, a & b);
+        case 5: return subN<N>(c, a, b, 0);
+        case 6: return logicN<N>(c, a ^ b);
+        default: return subN<N>(c, a, b, 0);
+    }
+}
+static uint64_t add(Cpu& c, uint64_t a, uint64_t b, unsigned ci, unsigned n) {
+    switch (n) { case 1: return addN<1>(c, a, b, ci); case 2: return addN<2>(c, a, b, ci); case 4: return addN<4>(c, a, b, ci); default: return addN<8>(c, a, b, ci); }
+}
+static uint64_t sub(Cpu& c, uint64_t a, uint64_t b, unsigned ci, unsigned n) {
+    switch (n) { case 1: return subN<1>(c, a, b, ci); case 2: return subN<2>(c, a, b, ci); case 4: return subN<4>(c, a, b, ci); default: return subN<8>(c, a, b, ci); }
 }
 static uint64_t logic(Cpu& c, uint64_t r, unsigned n) {
-    r &= msk(n);
-    c.fl &= ~F_ARITH;
-    if (!r) c.fl |= F_ZF;
-    if (r & sbit(n)) c.fl |= F_SF;
-    if (parity(r)) c.fl |= F_PF;
-    return r;
+    switch (n) { case 1: return logicN<1>(c, r); case 2: return logicN<2>(c, r); case 4: return logicN<4>(c, r); default: return logicN<8>(c, r); }
 }
 static uint64_t alu(Cpu& c, unsigned op, uint64_t a, uint64_t b, unsigned n) {
-    switch (op & 7) {
-        case 0: return add(c, a, b, 0, n);
-        case 1: return logic(c, a | b, n);
-        case 2: return add(c, a, b, c.fl & F_CF ? 1 : 0, n);
-        case 3: return sub(c, a, b, c.fl & F_CF ? 1 : 0, n);
-        case 4: return logic(c, a & b, n);
-        case 5: return sub(c, a, b, 0, n);
-        case 6: return logic(c, a ^ b, n);
-        default: return sub(c, a, b, 0, n);
-    }
+    switch (n) { case 1: return aluN<1>(c, op, a, b); case 2: return aluN<2>(c, op, a, b); case 4: return aluN<4>(c, op, a, b); default: return aluN<8>(c, op, a, b); }
 }
 static bool cond(const Cpu& c, unsigned cc) {
     const uint64_t f = c.fl;
@@ -380,7 +396,17 @@ void writeFlags(Cpu& c, uint64_t v, unsigned n) {
 }
 
 // ------------------------------------------------------------ the step
-void step(Cpu& c) {
+// One instruction: from the decoded-instruction cache when it is there.
+inline __attribute__((always_inline)) void step(Cpu& c) {
+    int cached = 0;
+    if (fastOn && c.long64() && !(c.fl & F_TF)) {
+        cached = fastStep(c);
+        if (cached > 0) return;
+    }
+    stepFull(c, cached);
+}
+// One instruction through the full decoder; `cached` 0: then into the cache.
+__attribute__((noinline)) void stepFull(Cpu& c, int cached) {
     Dec d;
     d.start = d.ip = c.rip;
     d.m64 = c.long64();
@@ -392,6 +418,7 @@ void step(Cpu& c) {
     try {
         exec(c, d);
         if (!d.ripSet) c.rip = d.m64 ? d.ip : big ? (uint32_t)d.ip : (d.ip & 0xffff);
+        if (cached == 0 && fastOn && d.m64) fastLearn(c, d.start);
     } catch (const Fault& f) {
         c.rip = d.start;
         raise(c, f.vec, f.hasErr, f.err, d.start, false);

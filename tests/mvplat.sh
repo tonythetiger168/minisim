@@ -482,8 +482,11 @@ expect "x86-64: -map shows the PC" 0 x86map.out "ioapic"
 "$MVPLAT" "$X/alu.elf" -q > x86alu.out 2>&1; rc=$?
 if [ $rc = 0 ] && diff -q x86alu.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: integer, SSE to SSE4.2 and x87 results match the host's (736 instructions, 35000 cases)"
 else bad "x86-64: alu (exit $rc)"; diff x86alu.out "$T/x86/alu.expected" | head -20 | sed 's/^/      /'; fi
+MVPLAT_X86_NOCACHE=1 "$MVPLAT" "$X/alu.elf" -q > x86alu2.out 2>&1; rc=$?
+if [ $rc = 0 ] && diff -q x86alu2.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: the same without the decoded-instruction cache"
+else bad "x86-64: alu without the cache (exit $rc)"; fi
 "$MVPLAT" "$X/trap.elf" -q > x86trap.out 2>&1; rc=$?
-expect "x86-64: #DE #UD #BP #GP #PF (CR2, error codes, NX, WP), IST, ring 3, SYSCALL and INT" 0 x86trap.out "trap: all passed"
+expect "x86-64: #DE #UD #BP #GP #PF (CR2, error codes, NX, WP), IST, ring 3, SYSCALL and INT, rewritten code" 0 x86trap.out "trap: all passed"
 "$MVPLAT" "$X/irq.elf" -q > x86irq.out 2>&1; rc=$?
 expect "x86-64: local APIC timer (periodic, one-shot, TSC deadline), IPIs, TPR, PIT and HPET through the I/O APIC, x2APIC" 0 x86irq.out "irq: all passed"
 "$MVPLAT" "$X/smp.elf" -harts 4 -q > x86smp.out 2>&1; rc=$?
