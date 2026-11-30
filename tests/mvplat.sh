@@ -518,6 +518,20 @@ if [ -n "$OVMF" ]; then
   else bad "x86-64: OVMF (exit $rc)"; tail -c 1500 x86ovmf.out | sed 's/^/      /'; fi
   [ "$(grep -ac "UEFI Interactive Shell" x86ovmf.out)" -ge 2 ] && ok "x86-64: the UEFI shell runs 'ver' typed on the PS/2 keyboard" ||
     bad "x86-64: PS/2 keys to the UEFI shell"
+  # a FAT disk on the SATA controller with startup.nsh, which the shell runs;
+  # a CD on the last port; the GOP picture
+  printf 'echo SATA-FAT-OK\r\ntype fs0:\\hello.txt\r\nreset -s\r\n' > startup.nsh
+  printf 'read from the SATA disk\r\n' > hello.txt
+  head -c 2097152 /dev/zero > x86cd.iso
+  if command -v python3 > /dev/null 2>&1 && python3 "$T/x86/mkfat.py" x86fat.img STARTUP.NSH=startup.nsh HELLO.TXT=hello.txt; then
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -sata x86fat.img -cdrom x86cd.iso -screen x86gop.ppm < /dev/null > x86sata.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "^read from the SATA disk" x86sata.out; then
+      ok "x86-64: OVMF reads a FAT disk on the AHCI controller, runs its startup.nsh and powers off"
+    else bad "x86-64: AHCI disk under OVMF (exit $rc)"; tail -c 1500 x86sata.out | sed 's/^/      /'; fi
+    if [ "$(head -c 16 x86gop.ppm 2>/dev/null | tr '\n' ' ')" = "P6 1280 800 255 " ] && [ "$(tail -c +17 x86gop.ppm | tr -d '\000' | wc -c)" -gt 1000 ]; then
+      ok "x86-64: the display adapter gives OVMF a GOP; its picture is written with -screen"
+    else bad "x86-64: the GOP picture"; fi
+  fi
 else
   echo "skip  x86-64 UEFI: install ovmf or set MVPLAT_X86_OVMF"
 fi

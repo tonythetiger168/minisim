@@ -194,6 +194,23 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
         h.reset = [&m] { m.resetRequested = true; };
         h.add(std::make_unique<Q35Host>(), 0);
         h.add(std::make_unique<Q35Lpc>(), 0x1f);
+        auto vga = std::make_unique<StdVga>();
+        vga->screen = o.screen;
+        vga->frames = o.frames;
+        h.add(std::move(vga), 1);
+        auto sata = std::make_unique<Ahci>();
+        if (o.sata.size() > Ahci::PORTS - 1) throw std::runtime_error("-sata: at most " + std::to_string(Ahci::PORTS - 1) + " disks");
+        for (size_t i = 0; i < o.sata.size(); i++) {
+            auto d = std::make_unique<AhciDrive>();
+            d->open(o.sata[i], o.diskWrite, false);
+            sata->attach((unsigned)i, std::move(d));
+        }
+        if (!o.cdrom.empty()) {
+            auto d = std::make_unique<AhciDrive>();
+            d->open(o.cdrom, false, true);
+            sata->attach(Ahci::PORTS - 1, std::move(d));
+        }
+        h.add(std::move(sata), 0x1f, 2);
         for (auto& f : h.fns) f->p = &m;
         auto cp = std::make_unique<PciHost::CfgPort>();
         cp->name = "pci-cfg";

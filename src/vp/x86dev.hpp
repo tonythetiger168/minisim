@@ -836,7 +836,7 @@ private:
 // with SLP_EN is soft-off.
 // ACPI fixed hardware at I/O 0x600 (the FADT points here): PM1a event block
 // 0x600 (status, enable), PM1a control 0x604 (SCI_EN reads 1: the system is
-// in ACPI mode; SLP_TYP 5 with SLP_EN is soft-off, which ends the run) and
+// in ACPI mode; SLP_TYP 0 or 5 with SLP_EN is soft-off, which ends the run) and
 // the 32-bit PM timer at 0x608, 3.579545 MHz from the asking CPU's cycle.
 class AcpiPm : public Device {
 public:
@@ -865,7 +865,9 @@ public:
             else if (a < 4) en_ = (uint16_t)((en_ & ~(0xff << sh)) | b << sh);
             else if (a < 6) cnt_ = (uint16_t)((cnt_ & ~(0xff << sh)) | b << sh);
         }
-        if ((cnt_ & 0x2000) && ((cnt_ >> 10 & 7) == 5)) m->requestExit(0);
+        // soft-off: SLP_TYP 0 (what the DSDT's \_S5 says, and what OVMF
+        // writes) or 5
+        if ((cnt_ & 0x2000) && ((cnt_ >> 10 & 7) == 0 || (cnt_ >> 10 & 7) == 5)) m->requestExit(0);
         cnt_ &= (uint16_t)~0x2000;  // SLP_EN reads 0
         return Acc::Ok;
     }

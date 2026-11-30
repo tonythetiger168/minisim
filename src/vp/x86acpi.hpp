@@ -250,7 +250,7 @@ inline AcpiTables buildAcpi(const AcpiConfig& cf) {
                                A::nameObj("_CRS", A::resources(A::mem32(0xfed00000, 0x400)))});
         root = A::scope("\\_SB", A::cat({A::device("PCI0", pci0), A::device("HPET", hpetDev)}));
     }
-    root = A::cat({root, A::nameObj("\\_S5", A::package({A::num(5), A::num(5), A::num(0), A::num(0)}))});
+    root = A::cat({root, A::nameObj("\\_S5", A::package({A::num(0), A::num(0), A::num(0), A::num(0)}))});
     size_t dsdt = table("DSDT", (uint32_t)(36 + root.size()), 2);
     memcpy(&t[dsdt + 36], root.data(), root.size());
 

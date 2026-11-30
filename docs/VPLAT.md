@@ -984,12 +984,30 @@ same Ubuntu kernel to its shell through UEFI. `pc` checks the 8259s
 through LINT0, PCI configuration space and fw_cfg; the OVMF tests run when
 the `ovmf` package is installed (or `MVPLAT_X86_OVMF` names an image).
 
+- **Display** (`src/vp/x86vga.hpp`, PCI 00:01.0). A display adapter with a
+  16 MiB linear framebuffer (BAR0) and the Bochs "DISPI" mode registers
+  in a register BAR (BAR2), with the IDs 1234:1111 that OVMF's video
+  driver takes: OVMF gives a UEFI GOP on it (1280 x 800, 32 bits). The
+  picture goes to a PPM file at the end of the run (`-screen FILE`) and,
+  while it changes, every simulated second (`-frames PREFIX`).
+- **SATA** (`src/vp/x86ahci.hpp`, PCI 00:1f.2). An AHCI 1.3.1 controller
+  with 6 ports: ATA disks from `-sata FILE` (up to 5; READ / WRITE DMA and
+  PIO, 28- and 48-bit, IDENTIFY, FLUSH, the power commands; no NCQ) and an
+  ATAPI CD/DVD drive from `-cdrom FILE` on the last port (INQUIRY, READ
+  CAPACITY, READ (10) / (12), READ TOC, GET CONFIGURATION, MODE SENSE, the
+  sense data), port reset and signatures, the received-FIS area, INTx or
+  MSI. Images are mapped; writes stay in the run unless `-disk-write`.
+
 `-keys-at S:TEXT` types TEXT on the PS/2 keyboard at S simulated seconds
 (letters, digits, punctuation with shift, space, Enter for a newline, Tab,
 Backspace, Esc). The DSDT lists the keyboard, mouse, clock and COM1 behind
 the LPC bridge, and the HPET.
 
-Not yet on x86-64: AVX and later, PCI devices (AHCI, NVMe, a display), a flash device for UEFI variables, the commit log, the gdb server and
+OVMF finds a FAT disk on the SATA controller, runs its `startup.nsh` and
+powers off (`tests/vplat/x86/mkfat.py` makes the image).
+
+Not yet on x86-64: AVX and later, NVMe, USB, booting from the CD (El
+Torito), Linux's AHCI driver in the test (a module in Ubuntu's kernel), a flash device for UEFI variables, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
 ## Limits / Not yet
