@@ -66,11 +66,17 @@ for h in TrustCache/API.h CodeSignature/Entitlements.h; do
 done
 
 echo "== XNU (X86_64 DEVELOPMENT)"
+rc=0
 (cd xnu && make -k -j"$NCPU" SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT BUILD_WERROR=0 \
-   OBJROOT="$W/b/xnu/obj" SYMROOT="$W/b/xnu/sym" DSTROOT="$W/b/xnu/dst" > "$W/xnu.log" 2>&1) ||
-  { set +e +o pipefail; tail -30 "$W/xnu.log"; echo "-- distinct errors:"
-    grep -h "error:" "$W/xnu.log" | sed "s|^.*/xnu/||" | sort | uniq -c | sort -rn | head -60
-    grep -h -A3 "Undefined symbols\|^ld: " "$W/xnu.log" | sort -u | head -60; exit 1; }
+   OBJROOT="$W/b/xnu/obj" SYMROOT="$W/b/xnu/sym" DSTROOT="$W/b/xnu/dst" > "$W/xnu.log" 2>&1) || rc=$?
+if [ $rc != 0 ]; then
+  set +e +o pipefail
+  echo "-- make exit $rc; failed targets and distinct errors:"
+  grep -h "\*\*\* \[" "$W/xnu.log" | sort -u | head -30
+  grep -h "error:" "$W/xnu.log" | sed "s|^.*/xnu/||" | sort | uniq -c | sort -rn | head -60
+  grep -h -A3 "Undefined symbols" "$W/xnu.log" | sort -u | head -60
+  set -e -o pipefail
+fi
 K=$(find "$W/b/xnu/obj" -name kernel.development -type f | head -1)
 [ -n "$K" ] || { echo "no kernel.development"; exit 1; }
 echo "kernel: $K"
