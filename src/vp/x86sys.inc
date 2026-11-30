@@ -364,6 +364,7 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
     switch (m) {
         case 0x10: return tsc(c);
         case 0x1b: return c.apicBase;
+        case 0x17: return 0;  // IA32_PLATFORM_ID
         case 0x3a: return 1;  // IA32_FEATURE_CONTROL: locked, no VMX
         case 0x8b: return 0;  // microcode revision
         case 0xfe: return 0x508;  // MTRRcap: 8 variable ranges, fixed ranges, WC

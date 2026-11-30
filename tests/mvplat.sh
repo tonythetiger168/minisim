@@ -501,6 +501,23 @@ expect "x86-64: local APIC timer (periodic, one-shot, TSC deadline), IPIs, TPR, 
 expect "x86-64: INIT and STARTUP to real mode and long mode, LOCK XADD, a spin lock, CMPXCHG16B, IPIs on 4 processors" 0 x86smp.out "smp: all passed"
 "$MVPLAT" "$X/smp.elf" -harts 4 -mt -q > x86smp2.out 2>&1; rc=$?
 expect "x86-64: the same with -mt (host threads, the host's atomics)" 0 x86smp2.out "smp: all passed"
+"$MVPLAT" "$X/pc.elf" -q > x86pc.out 2>&1; rc=$?
+expect "x86-64: the 8259s through LINT0 (PIT, HPET on the slave), PCI configuration through 0xcf8 and ECAM, fw_cfg with DMA" 0 x86pc.out "pc: all passed"
+MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/pc.elf" -q > x86pc2.out 2>&1; rc=$?
+expect "x86-64: the same without the translator" 0 x86pc2.out "pc: all passed"
+# UEFI firmware (EDK2's OVMF, the distribution's or $MVPLAT_X86_OVMF): from
+# the reset vector to the UEFI shell on COM1
+OVMF=${MVPLAT_X86_OVMF:-}
+for f in /usr/share/ovmf/OVMF.fd /usr/share/OVMF/OVMF.fd /usr/share/qemu/OVMF.fd; do
+  [ -z "$OVMF" ] && [ -f "$f" ] && OVMF=$f
+done
+if [ -n "$OVMF" ]; then
+  "$MVPLAT" -bios "$OVMF" -q -max-cycles 8000000000 < /dev/null > x86ovmf.out 2>&1; rc=$?
+  if grep -aq "UEFI Interactive Shell" x86ovmf.out; then ok "x86-64: OVMF (UEFI) starts at the reset vector and reaches the UEFI shell"
+  else bad "x86-64: OVMF (exit $rc)"; tail -c 1500 x86ovmf.out | sed 's/^/      /'; fi
+else
+  echo "skip  x86-64 UEFI: install ovmf or set MVPLAT_X86_OVMF"
+fi
 
 # Every block translated to host code at its first run (MVPLAT_JIT_HOT=1):
 # the same results and the same instruction counts as with -nojit.
@@ -712,6 +729,13 @@ if [ -n "${MVPLAT_X86_KERNEL:-}" ] && [ -n "${MVPLAT_X86_BUSYBOX:-}" ] && comman
   expect "Linux x86-64 and a BusyBox shell on 2 processors" 0 linux-x86.out "shell on x86_64, 2 harts"
   grep -q "^x86 42" linux-x86.out && ok "the x86-64 shell runs what is typed" || { bad "the x86-64 shell"; sed 's/^/      /' linux-x86.out | tail -20; }
   grep -q "^MVPLATDISK" linux-x86.out && ok "x86-64: Linux reads virtio-blk (-disk)" || bad "x86-64: virtio-blk"
+  if [ -n "$OVMF" ]; then
+    "$MVPLAT" -bios "$OVMF" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q \
+      -max-cycles 30000000000 -input-at 8:"echo uefi \$((6*7)); poweroff -f
+" > linux-x86-uefi.out 2>&1; rc=$?
+    grep -aq "^uefi 42" linux-x86-uefi.out && ok "x86-64: OVMF boots the same Linux through its EFI stub (ACPI tables from fw_cfg)" ||
+      { bad "x86-64: Linux through OVMF (exit $rc)"; tail -20 linux-x86-uefi.out | sed 's/^/      /'; }
+  fi
 else
   echo "skip  Linux x86-64: set MVPLAT_X86_KERNEL and MVPLAT_X86_BUSYBOX (tests/vplat/get-linux-x86.sh fetches them)"
 fi

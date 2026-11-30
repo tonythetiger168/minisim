@@ -854,6 +854,8 @@ it with `"arch": "x86_64"`.
 mvplat prog.elf                         # bare metal: 64-bit mode, ring 0
 mvplat prog.elf -harts 4                # four processors; INIT and STARTUP wake 1 to 3
 mvplat -kernel bzImage -initrd root.cpio -append "console=ttyS0" -harts 2 -disk root.img
+mvplat -bios OVMF.fd                    # UEFI firmware: to the UEFI shell on COM1
+mvplat -bios OVMF.fd -kernel bzImage -initrd root.cpio -append "console=ttyS0"   # Linux through UEFI
 ```
 
 The processor model is written from the public Intel and AMD manuals (the
@@ -885,14 +887,35 @@ vendor `MvplatX86CPU` and the brand "mvplat virtual x86-64 processor".
   (MSR) modes: the timer (one-shot, periodic, TSC deadline), IPIs with
   every destination mode and shorthand, INIT and STARTUP, the task
   priority, level-triggered EOIs to the I/O APIC, LINT1 as NMI.
-- **The PC.** RAM below 3 GiB and above 4 GiB, an I/O APIC with 24 pins,
+- **The PC.** RAM below 2 GiB and above 4 GiB, an I/O APIC with 24 pins,
   an HPET (3 timers at 100 MHz, legacy routing), the 8254 PIT and port
   0x61, CMOS with the real-time clock (2026-01-01 at power-on), the 8042's
   reset line, port 0xcf9, COM1 (a 16550 with FIFOs and loopback) on IRQ 4,
   the ACPI fixed hardware at 0x600 (PM1 event and control blocks, the PM
-  timer, soft-off), and the 8259 PICs, present for probing (they deliver
-  nothing: the I/O APIC does). ACPI tables (RSDP, XSDT, FADT, MADT, HPET and
-  a DSDT with \_S5) describe it. Port 0xe9 prints a character and port
+  timer, soft-off), and the two 8259s (cascaded, edge or level by ICW1 or
+  the registers at 0x4d0, rotation, special mask, poll), whose output
+  reaches the first processor through LINT0 set to ExtINT (virtual wire
+  mode) or while its APIC is off; every ISA interrupt goes to both the
+  8259 and the I/O APIC. ACPI tables (RSDP, XSDT, FADT, FACS, MADT, HPET,
+  MCFG and a DSDT with the PCI root bridge and \_S5) describe it.
+- **PCI** (`src/vp/x86pci.hpp`). Configuration space through ports 0xcf8 /
+  0xcfc and through ECAM (256 MiB at 0xe0000000); BARs with sizing, in a
+  32-bit window [2 GiB, 0xe0000000), a 64-bit one above the RAM (32 GiB,
+  aligned to its size) and I/O ports 0x6000..0xffff; INTx of device d's
+  pin p on I/O APIC input 16 + (d + p - 1) % 4 (the DSDT's _PRT), MSI. The
+  host bridge (00.0) and the LPC bridge (1f.0) have the register layout and
+  IDs of a Q35 chipset (PCIEXBAR, PAM, PMBASE, PIRQ routing), which EDK2's
+  OVMF recognizes.
+- **Firmware.** `-bios` takes a UEFI flash image (OVMF.fd, 2 or 4 MiB) and
+  maps it, writable, at the top of 4 GiB; the first processor starts at
+  the reset vector, the others wait for INIT and STARTUP. The firmware
+  configuration interface at ports 0x510..0x51b (`src/vp/x86fwcfg.hpp`, the
+  interface QEMU documents, with DMA) gives the memory size, the processor
+  count, `etc/e820`, the ACPI tables with the `etc/table-loader` commands
+  that place them, and the kernel, initrd and command line of `-kernel`,
+  `-initrd` and `-append`, which OVMF boots through the kernel's EFI stub.
+  The CMOS holds the memory sizes too. OVMF keeps its variables in memory
+  (no flash device yet). Port 0xe9 prints a character and port
   0xf4 ends the run with the value written, for bare-metal programs.
   virtio-mmio devices from `-disk`, `-net`, `-vcon` and the platform file
   sit at 0xfeb00000 up, on free ISA interrupts; the kernel command line
@@ -950,8 +973,14 @@ read-modify-write) and rewrites the next instruction of a block from inside
 it. `tests/vplat/get-linux-x86.sh` fetches the kernel and
 BusyBox for the Linux test.
 
-Not yet on x86-64: AVX and later, UEFI firmware, PCI and its devices (AHCI,
-NVMe, a display), PS/2 input, the commit log, the gdb server and
+With `-bios OVMF.fd`, the distribution's OVMF reaches the UEFI shell in
+about 4 simulated seconds (about 20 seconds on one host core), and boots the
+same Ubuntu kernel to its shell through UEFI. `pc` checks the 8259s
+through LINT0, PCI configuration space and fw_cfg; the OVMF tests run when
+the `ovmf` package is installed (or `MVPLAT_X86_OVMF` names an image).
+
+Not yet on x86-64: AVX and later, PCI devices (AHCI, NVMe, a display), PS/2
+input, a flash device for UEFI variables, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
 ## Limits / Not yet
