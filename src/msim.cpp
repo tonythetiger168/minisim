@@ -1093,9 +1093,40 @@ static void fixArrayNbas(LowerResult& lowered) {
 // process that waits once on the same inputs, so the body runs from the
 // first change on, as the waiting process would. MSIM_NOATSTAR=1 keeps the
 // coroutines.
-static void rotateAtStar(LowerResult& lowered) {
+//
+// A block that writes its outputs with nonblocking assignments
+// (`always @(a or b) t <= a + b;`, as OpenPiton's credit counters do) is
+// taken the same way when nothing else writes those outputs and the block
+// does not read them: the writes become blocking, as Verilator makes them
+// (its COMBDLY), in -compile only. Its readers see the new value in the active region
+// instead of after the NBA region, which a design without races cannot
+// tell apart. MSIM_NOCOMBDLY=1 keeps such blocks as coroutines.
+static void rotateAtStar(LowerResult& lowered, bool compiled) {
     const bool dbg = std::getenv("MSIM_WHYATSTAR") != nullptr;
+    const bool combDly = compiled && !std::getenv("MSIM_NOCOMBDLY");   // the interpreter keeps 9.4.2's NBA timing
     size_t done = 0, np = lowered.procs.size();
+    std::vector<int> writers;   // per signal: the processes that write it (2: more than one)
+    if (combDly) {
+        writers.assign(S.sigs.size(), 0);
+        for (auto& lp : lowered.procs) {
+            std::set<int> mine;
+            std::vector<const Prog*> todo{&lp.prog}, seen;
+            while (!todo.empty()) {
+                const Prog* p = todo.back(); todo.pop_back();
+                if (std::find(seen.begin(), seen.end(), p) != seen.end()) continue;
+                seen.push_back(p);
+                for (const Instr& i : p->code) {
+                    if ((i.k == IK::Assign || i.k == IK::Nba || i.k == IK::Force || i.k == IK::Release) && i.sig >= 0) mine.insert(i.sig);
+                    if (i.arr) for (int k = 0; k < i.arr->count; k++) mine.insert((int)(i.arr->base + k));
+                    if (i.callee) todo.push_back(i.callee);
+                    for (const Prog* b : i.branches) if (b) todo.push_back(b);
+                }
+            }
+            for (int x : mine) if ((size_t)x < writers.size()) writers[(size_t)x] = std::min(2, writers[(size_t)x] + 1);
+        }
+        for (auto& lp : lowered.finals)
+            for (const Instr& i : lp.prog.code) if (i.sig >= 0 && (size_t)i.sig < writers.size()) writers[(size_t)i.sig] = 2;
+    }
     for (size_t pi = 0; pi < np; pi++) {
         auto& pr = lowered.procs[pi];
         Prog& q = pr.prog;
@@ -1108,14 +1139,20 @@ static void rotateAtStar(LowerResult& lowered) {
         std::vector<std::pair<int, Edge>> ev = w.events.empty() ? std::vector<std::pair<int, Edge>>{{w.sig, w.edge}} : w.events.vec();
         bool ok = true;
         for (auto& [sg, ed] : ev) ok &= ed == ANY && sg >= 0;
+        std::set<int> nbaT, asgT;
         for (size_t pc = 1; ok && pc + 1 < n; pc++) {
             const Instr& x = q.code[pc];
             if (x.k == IK::Jmp || x.k == IK::JmpIfNot) {
                 ok &= x.target > pc && x.target <= n - 1 && (x.xt == Instr::NOX || (x.xt > pc && x.xt <= n - 1));
             } else if (x.k == IK::Assert) ok &= x.join == 1 || x.join == 2;
-            else ok &= x.k == IK::Assign && !x.de && !x.delay && x.dly.empty();
+            else if (x.k == IK::Nba && combDly && !x.de && !x.delay && x.dly.empty() && x.dlyE.empty() && !x.nbaLater && x.drv < 0 &&
+                     x.sig >= 0 && (size_t)x.sig < writers.size() && !x.arr && x.aidx.empty() && !x.bidx)
+                nbaT.insert(x.sig);
+            else { ok &= x.k == IK::Assign && !x.de && !x.delay && x.dly.empty(); if (ok) asgT.insert(x.sig); }
         }
         if (!ok) continue;
+        for (int t : nbaT) ok &= writers[(size_t)t] == 1 && !asgT.count(t);
+        if (!ok) { if (dbg) std::cerr << "@* kept: an NBA target written elsewhere, line " << q.code[1].line << "\n"; continue; }
         // The wait must cover everything the body reads (the sensitivity of
         // @*, or a complete hand-written list).
         auto rs = combReadSet(q);
@@ -1123,6 +1160,9 @@ static void rotateAtStar(LowerResult& lowered) {
         for (auto& e : ev) have.insert(e.first);
         for (auto& e : rs) ok &= have.count(e.first) > 0;
         if (!ok) { if (dbg) std::cerr << "@* kept: the wait misses a read, line " << q.code[1].line << "\n"; continue; }
+        for (auto& e : rs) ok &= !nbaT.count(e.first);
+        if (!ok) { if (dbg) std::cerr << "@* kept: reads its own NBA target, line " << q.code[1].line << "\n"; continue; }
+        for (size_t pc = 1; pc + 1 < n; pc++) if (q.code[pc].k == IK::Nba) q.code[pc].k = IK::Assign;
         int armed = S.sig("$atstar" + std::to_string(done), 1, false);
         S.sigs[(size_t)armed].val = Val{0, 0, 1, 0, false};
         S.sigs[(size_t)armed].hide = true;
@@ -4949,7 +4989,7 @@ static int msimMain(int argc, char** argv) {
         mergePartialDrivers(lowered);
     phaseMark(" partial drivers merged");
     if (!vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOEMPTYCALL")) dropEmptyCalls(lowered);
-    if (staticComb && !vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOATSTAR")) rotateAtStar(lowered);
+    if (staticComb && !vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOATSTAR")) rotateAtStar(lowered, compiled);
     phaseMark(" empty calls, @*");
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOUNROLL") &&
         !std::getenv("MSIM_NOSUBUNROLL"))

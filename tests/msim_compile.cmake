@@ -123,6 +123,7 @@ set(CASES
   "examples/wiresubgate.sv"
   "examples/wiresubpart.sv"
   "examples/icglatch.sv"
+  "examples/combdly.sv"
   "examples/boxnet.sv"
   "examples/combring.sv"
   "examples/romfold.sv"
@@ -338,6 +339,14 @@ foreach(c IN LISTS CASES)
                     OUTPUT_QUIET ERROR_VARIABLE werr)
     if(NOT werr MATCHES "wire substitution: 8 of 9 copies")
       message(FATAL_ERROR "${c}: copies not substituted as expected\n${werr}")
+    endif()
+  endif()
+  # A comb block with NBAs and a full list is ranked as comb logic.
+  if(c STREQUAL "examples/combdly.sv")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_WHYATSTAR=1 ${MSIM} -compile -O1 -cc /bin/false -o ${OUT}/c${n}d ${files}
+                    OUTPUT_QUIET ERROR_VARIABLE derr)
+    if(NOT derr MATCHES "@\\* rotated: 1")
+      message(FATAL_ERROR "${c}: the NBA comb block was not ranked\n${derr}")
     endif()
   endif()
   # Latch clock gates, one under another, all join clk's group.
