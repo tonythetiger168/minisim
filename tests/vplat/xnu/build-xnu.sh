@@ -46,7 +46,11 @@ sudo ditto "$W/b/av/dst/usr/local" "$SDK/usr/local"
 echo "== XNU headers"
 (cd xnu && make SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT installhdrs \
    OBJROOT="$W/b/hdrs/obj" SYMROOT="$W/b/hdrs/sym" DSTROOT="$W/b/hdrs/dst" > "$W/hdrs.log" 2>&1) || { tail -40 "$W/hdrs.log"; exit 1; }
-sudo ditto "$W/b/hdrs/dst" "$SDK"
+# only the kernel's own headers (Kernel.framework, usr/local): its
+# usr/include copies would replace the SDK's user headers
+for d in System/Library/Frameworks/Kernel.framework usr/local; do
+  [ -d "$W/b/hdrs/dst/$d" ] && sudo ditto "$W/b/hdrs/dst/$d" "$SDK/$d"
+done
 
 echo "== libfirehose_kernel"
 (cd libdispatch && xcodebuild install -quiet -sdk macosx CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ARCHS=x86_64 VALID_ARCHS=x86_64 -target libfirehose_kernel \
