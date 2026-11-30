@@ -58,9 +58,12 @@ echo "== libfirehose_kernel"
    PRODUCT_NAME=firehose_kernel SRCROOT="$PWD" OBJROOT="$W/b/fh/obj" SYMROOT="$W/b/fh/sym" DSTROOT="$W/b/fh/dst")
 sudo ditto "$W/b/fh/dst/usr/local" "$SDK/usr/local"
 
-# the trust-cache header XNU includes is not published: a stand-in
-sudo mkdir -p "$SDK/usr/local/include/TrustCache"
-sudo cp "$HERE/stub/TrustCache/API.h" "$SDK/usr/local/include/TrustCache/API.h"
+# headers XNU includes that Apple does not publish: stand-ins, where the
+# kernel build looks (usr/local/include/kernel)
+for h in TrustCache/API.h CodeSignature/Entitlements.h; do
+  sudo mkdir -p "$SDK/usr/local/include/kernel/$(dirname $h)"
+  sudo cp "$HERE/stub/$h" "$SDK/usr/local/include/kernel/$h"
+done
 
 echo "== XNU (X86_64 DEVELOPMENT)"
 (cd xnu && make -k -j"$NCPU" SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT BUILD_WERROR=0 \
