@@ -531,6 +531,11 @@ if [ -n "$OVMF" ]; then
     if [ "$(head -c 16 x86gop.ppm 2>/dev/null | tr '\n' ' ')" = "P6 1280 800 255 " ] && [ "$(tail -c +17 x86gop.ppm | tr -d '\000' | wc -c)" -gt 1000 ]; then
       ok "x86-64: the display adapter gives OVMF a GOP; its picture is written with -screen"
     else bad "x86-64: the GOP picture"; fi
+    # the same FAT disk as an NVMe namespace
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -nvme x86fat.img < /dev/null > x86nvme.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "^read from the SATA disk" x86nvme.out; then
+      ok "x86-64: OVMF reads the FAT disk on an NVMe controller (-nvme) and runs its startup.nsh"
+    else bad "x86-64: NVMe disk under OVMF (exit $rc)"; tail -c 1500 x86nvme.out | sed 's/^/      /'; fi
   fi
 else
   echo "skip  x86-64 UEFI: install ovmf or set MVPLAT_X86_OVMF"
@@ -748,6 +753,20 @@ if [ -n "${MVPLAT_X86_KERNEL:-}" ] && [ -n "${MVPLAT_X86_BUSYBOX:-}" ] && comman
   grep -q "^MVPLATDISK" linux-x86.out && ok "x86-64: Linux reads virtio-blk (-disk)" || bad "x86-64: virtio-blk"
   grep -q "01 00 1e 00 01 00 00 00" linux-x86.out && ok "x86-64: Linux's atkbd gets the key typed on the PS/2 keyboard (KEY_A pressed)" ||
     { bad "x86-64: PS/2 keyboard in Linux"; grep -a "i8042\|serio\|input:" linux-x86.out | sed 's/^/      /'; }
+  # the AHCI and NVMe drivers (modules of this kernel): read, write back, read
+  # again after dropping the page cache; interrupts are MSIs
+  if [ -n "${MVPLAT_X86_MODULES:-}" ]; then
+    python3 "$T/mkcpio.py" bbx86m.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt d:lib "f:bin/busybox:$MVPLAT_X86_BUSYBOX" \
+      "f:init:$T/busybox_init.sh" $(for m in nvme-auth nvme-core nvme libahci ahci; do echo "f:lib/$m.ko:$MVPLAT_X86_MODULES/$m.ko"; done)
+    cp x86disk.img x86nv.img; printf NVMEDISK1 | dd of=x86nv.img conv=notrunc 2> /dev/null
+    "$MVPLAT" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86m.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q \
+      -nvme x86nv.img -sata x86disk.img -max-cycles 30000000000 -input-at 3:"mount -t devtmpfs d /dev; for m in nvme-auth nvme-core nvme libahci ahci; do insmod /lib/\$m.ko; done; sleep 1; echo N=\$(head -c 9 /dev/nvme0n1) S=\$(head -c 10 /dev/sda); echo hello > /mnt/x; for d in nvme0n1 sda; do dd if=/mnt/x of=/dev/\$d bs=512 seek=5 conv=sync 2>/dev/null; done; sync; echo 3 > /proc/sys/vm/drop_caches; for d in nvme0n1 sda; do echo \$d=\$(dd if=/dev/\$d bs=512 skip=5 count=1 2>/dev/null | head -c 5); done; grep -c MSI /proc/interrupts; poweroff -f
+" > linux-x86-disks.out 2>&1; rc=$?
+    grep -q "^N=NVMEDISK1 S=MVPLATDISK" linux-x86-disks.out && ok "x86-64: Linux's nvme and ahci drivers read their disks" ||
+      { bad "x86-64: Linux nvme/ahci (exit $rc)"; tail -20 linux-x86-disks.out | sed 's/^/      /'; }
+    grep -q "^nvme0n1=hello" linux-x86-disks.out && grep -q "^sda=hello" linux-x86-disks.out &&
+      ok "x86-64: Linux writes both disks and reads the data back from them" || bad "x86-64: Linux disk writes"
+  fi
   if [ -n "$OVMF" ]; then
     "$MVPLAT" -bios "$OVMF" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q \
       -max-cycles 30000000000 -input-at 8:"echo uefi \$((6*7)); poweroff -f

@@ -37,6 +37,7 @@
 #include "vp/x86pci.hpp"
 #include "vp/x86vga.hpp"
 #include "vp/x86ahci.hpp"
+#include "vp/x86nvme.hpp"
 #include "vp/pl011.hpp"
 #include "vp/virtio.hpp"
 #include "vp/pci.hpp"
@@ -94,6 +95,7 @@ void usage() {
         "  -sata FILE         x86-64: a disk on the SATA (AHCI) controller (repeatable, up to 5;\n"
         "                     writes reach the file with -disk-write)\n"
         "  -cdrom FILE        x86-64: a CD/DVD image (ISO) on the SATA controller's last port\n"
+        "  -nvme FILE         x86-64: an NVMe controller with FILE as its namespace (repeatable, up to 8)\n"
         "  -screen FILE       x86-64: the display's picture at the end of the run, as PPM\n"
         "  -frames PREFIX     x86-64: the picture every simulated second while it changes,\n"
         "                     as PREFIX-<milliseconds>.ppm\n"
@@ -157,6 +159,7 @@ struct Options {
     std::vector<std::pair<double, std::string>> keysAt;  // x86-64: typed on the PS/2 keyboard
     std::vector<std::string> sata;  // x86-64: disks on the SATA (AHCI) controller
     std::string cdrom;              // x86-64: a CD/DVD image on the SATA controller
+    std::vector<std::string> nvme;  // x86-64: NVMe controllers, one namespace each
     std::string screen, frames;  // x86-64: the display's picture as PPM, at the end / while it changes
 };
 
@@ -682,6 +685,7 @@ int main(int argc, char** argv) {
         else if (s == "-screen") o.screen = next("a PPM file");
         else if (s == "-sata") o.sata.push_back(next("a disk image"));
         else if (s == "-cdrom") o.cdrom = next("an ISO image");
+        else if (s == "-nvme") o.nvme.push_back(next("a disk image"));
         else if (s == "-frames") o.frames = next("a file prefix");
         else if (s == "-keys-at") {
             std::string a = next("SECONDS:TEXT");

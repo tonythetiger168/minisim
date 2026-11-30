@@ -163,6 +163,7 @@ set(MINISIM_CORE_VP_HEADERS
     x86fpu.inc
     x86fpuhost.inc
     x86machine.hpp
+    x86nvme.hpp
     x86pci.hpp
     x86vga.hpp
     x86sse.inc

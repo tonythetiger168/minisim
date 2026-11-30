@@ -211,6 +211,14 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
             sata->attach(Ahci::PORTS - 1, std::move(d));
         }
         h.add(std::move(sata), 0x1f, 2);
+        if (o.nvme.size() > 8) throw std::runtime_error("-nvme: at most 8 controllers");
+        for (size_t i = 0; i < o.nvme.size(); i++) {
+            auto nv = std::make_unique<Nvme>();
+            nv->index = (unsigned)i;
+            nv->disk = std::make_unique<AhciDrive>();
+            nv->disk->open(o.nvme[i], o.diskWrite, false);
+            h.add(std::move(nv), 3 + (unsigned)i);
+        }
         for (auto& f : h.fns) f->p = &m;
         auto cp = std::make_unique<PciHost::CfgPort>();
         cp->name = "pci-cfg";
