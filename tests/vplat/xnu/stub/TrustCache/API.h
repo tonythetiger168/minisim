@@ -79,6 +79,12 @@ typedef struct {
 	TrustCache_t *trustCacheList;
 } TrustCacheMutableRuntime_t;
 
+/* per type: the entitlement value a process needs to load one (none here) */
+typedef struct {
+	const char *entitlementValue;
+} TCTypeConfig_t;
+static const TCTypeConfig_t TCTypeConfig[kTCTypeTotal] = {{0}};
+
 static inline void
 trustCacheInitializeRuntime(TrustCacheRuntime_t *rt, TrustCacheMutableRuntime_t *mrt,
     bool allowSecondStatic, bool allowEngineering, bool allowLegacy, const void *image4RT)
