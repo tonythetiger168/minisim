@@ -39,6 +39,7 @@
 #include "vp/x86vga.hpp"
 #include "vp/x86ahci.hpp"
 #include "vp/x86nvme.hpp"
+#include "vp/x86smbios.hpp"
 #include "vp/pl011.hpp"
 #include "vp/virtio.hpp"
 #include "vp/pci.hpp"
