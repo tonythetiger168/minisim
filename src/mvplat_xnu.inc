@@ -10,7 +10,7 @@
 //     protected mode without paging, flat segments, EAX = the boot_args;
 //   - boot_args version 2: the command line, an EFI memory map, the
 //     flattened device tree, the kernel's range, the EFI system table;
-//   - a device tree with /chosen and /efi/platform;
+//   - a device tree with /chosen (64 bytes of random-seed) and /efi/platform;
 //   - an EFI system table whose configuration table points at the ACPI
 //     RSDP, and a runtime services table whose services all answer
 //     EFI_UNSUPPORTED (there is no firmware behind them).
@@ -200,6 +200,20 @@ void xnuBoot(X86Board& b, const Options& o, const std::vector<uint8_t>& f, uint6
     root.prop("name", "device-tree").prop("compatible", "mvplat,x86-64-pc").prop("model", "mvplat x86-64 PC");
     DtNode chosen;
     chosen.prop("name", "chosen");
+    {   // the boot loader's entropy (the kernel panics without 64 bytes of
+        // it); fixed, so that runs repeat
+        std::vector<uint8_t> seed(64);
+        uint64_t x = 0x6d76706c61742121ull;
+        for (size_t i = 0; i < seed.size(); i += 8) {
+            x += 0x9e3779b97f4a7c15ull;
+            uint64_t z = x;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+            z ^= z >> 31;
+            memcpy(&seed[i], &z, 8);
+        }
+        chosen.props.push_back({"random-seed", seed});
+    }
     DtNode efi;
     efi.prop("name", "efi").prop("firmware-vendor", "mvplat").prop("firmware-abi", "EFI64");
     DtNode plat;
