@@ -490,6 +490,33 @@ void x86FirmwareSetup(X86Board& b, const Options& o) {
 
 #include "mvplat_xnu.inc"
 
+// MVPLAT_X86_STATE=1: each processor's state at the end of the run and the
+// return addresses found by following RBP (for symbolising a hang)
+void x86DumpState(x86::Machine& m) {
+    using namespace x86;
+    for (auto& cp : m.cpus) {
+        Cpu& c = *cp;
+        char buf[400];
+        snprintf(buf, sizeof buf, "mvplat: cpu%u rip=0x%llx rsp=0x%llx rbp=0x%llx rax=0x%llx rdi=0x%llx rsi=0x%llx fl=0x%llx cpl=%u cr0=0x%llx cr2=0x%llx cr3=0x%llx cr4=0x%llx efer=0x%llx%s\n",
+                 c.id, (unsigned long long)c.rip, (unsigned long long)c.r[4], (unsigned long long)c.r[5], (unsigned long long)c.r[0],
+                 (unsigned long long)c.r[7], (unsigned long long)c.r[6], (unsigned long long)c.fl, c.cpl, (unsigned long long)c.cr0,
+                 (unsigned long long)c.cr2, (unsigned long long)c.cr3, (unsigned long long)c.cr4, (unsigned long long)c.efer,
+                 c.waitSipi ? " (waits for STARTUP)" : "");
+        std::cerr << buf;
+        uint64_t bp = c.r[5];
+        for (int i = 0; i < 24 && bp; i++) {
+            try {
+                const uint64_t ret = m.physRead(c, m.xlate(c, bp + 8, 0, false), 8);
+                const uint64_t next = m.physRead(c, m.xlate(c, bp, 0, false), 8);
+                snprintf(buf, sizeof buf, "mvplat:   frame 0x%llx\n", (unsigned long long)ret);
+                std::cerr << buf;
+                if (next <= bp) break;
+                bp = next;
+            } catch (...) { break; }
+        }
+    }
+}
+
 // Long mode for the first processor: a GDT (0x10 code, 0x18 data), page
 // tables mapping the first 4 GiB one to one with 1 GiB pages, interrupts off.
 void x86LongMode(x86::Machine& m, x86::Cpu& c) {
@@ -643,6 +670,7 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
     int code = m.run();
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     fflush(stdout);
+    if (getenv("MVPLAT_X86_STATE")) x86DumpState(m);
     uint64_t cyc = 0;
     for (auto& c : m.cpus) cyc = std::max(cyc, c->cycle);
     if (!m.exit_ && !m.resetRequested && cyc >= m.maxCycles) {

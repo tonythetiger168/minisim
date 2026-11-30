@@ -13,10 +13,15 @@ for mode in "" nojit; do
   log="$OUT/boot${mode:+-$mode}.log"
   echo "== mvplat -kernel kernel.development ${mode:+(MVPLAT_X86_NOJIT=1)} -append \"$ARGS\""
   if [ "$mode" = nojit ]; then export MVPLAT_X86_NOJIT=1; fi
-  perl -e 'alarm shift; exec @ARGV' 3000 "$MV" -kernel "$K" -append "$ARGS" -max-cycles "$CYCLES" < /dev/null > "$log" 2>&1
+  MVPLAT_X86_STATE=1 perl -e 'alarm shift; exec @ARGV' 3000 "$MV" -kernel "$K" -append "$ARGS" -max-cycles "$CYCLES" < /dev/null > "$log" 2>&1
   echo "exit $?, $(wc -l < "$log") lines"
   tr -d '\r' < "$log" | tail -60
   grep -a -m5 -i "panic" "$log" || true
+  # where the processors stopped, by symbol (the kernel keeps its symbols)
+  addrs=$(grep -a "^mvplat: cpu\|^mvplat:   frame" "$log" | grep -oE "(rip=|frame )0x[0-9a-f]+" | grep -oE "0x[0-9a-f]+" | grep "^0xffffff")
+  if [ -n "$addrs" ] && command -v atos > /dev/null; then
+    echo "-- symbols:"; atos -o "$K" -arch x86_64 $addrs 2>&1 | head -30
+  fi
   unset MVPLAT_X86_NOJIT
   [ "$mode" = "" ] && [ -n "${XNU_ONE:-}" ] && break
 done
