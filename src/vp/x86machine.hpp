@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "bus.hpp"
+#include "wtrack.hpp"
 #include "x86.hpp"
 
 namespace vp {
@@ -318,6 +319,21 @@ public:
         }
     }
     std::function<void(unsigned)> eoiHook;  // level EOIs to the I/O APIC
+    // The 8259's output (x86dev.hpp) on the first processor's LINT0, and
+    // its interrupt acknowledge, which gives the vector.
+    std::atomic<bool> intr_{false};
+    std::function<unsigned()> intAck;
+    void extIntr(bool level) {
+        intr_.store(level, std::memory_order_release);
+        if (level && !cpus.empty()) cpus[0]->pending.store(true, std::memory_order_release);
+    }
+    // Does LINT0 pass the 8259's interrupt: the APIC is off, or LINT0 is
+    // unmasked with ExtINT delivery (virtual wire mode).
+    static bool lint0Ext(const Cpu& c) {
+        if (!(c.apicBase & 0x800)) return true;
+        const uint32_t l = c.apic.lvt[Lapic::L_LINT0];
+        return !(l & 0x10000) && (l >> 8 & 7) == 7;
+    }
     void apicEoi(Cpu& c) {
         int v = Lapic::highest(c.apic.isr);
         if (v < 0) return;
@@ -443,6 +459,7 @@ public:
             case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
                 a.lvt[r - 0x31] = w & (r == 0x37 ? 0x100ff : 0x1a7ff);
                 if (!(a.svr & 0x100)) a.lvt[r - 0x31] |= 0x10000;
+                c.pending = true;  // LINT0 may now take the 8259's interrupt
                 break;
             case 0x38:
                 if ((a.lvt[Lapic::L_TIMER] >> 17 & 3) == 2) break;
@@ -495,11 +512,24 @@ public:
             return;
         }
         if (c.nmiPending) c.pending = true;
+        if (c.id == 0 && intr_.load(std::memory_order_acquire) && intAck && lint0Ext(c)) {
+            if (!(c.fl & F_IF)) return;  // as below
+            unsigned vec;
+            {
+                DevLock l(*this);
+                if (!intr_) { c.pending = true; return; }
+                vec = intAck() & 0xff;
+            }
+            c.halted = false;
+            raise(c, vec, false, 0, c.rip, true);
+            c.pending = true;
+            return;
+        }
         int v;
         {
             DevLock l(*this);
             v = c.apic.deliverable();
-            if (v >= 0 && !(c.fl & F_IF)) { c.pending = true; return; }  // waits for STI
+            if (v >= 0 && !(c.fl & F_IF)) return;  // waits for IF: STI, POPF, IRET and SYSRET that set it set pending again
             if (v >= 0) {
                 Lapic::clrBit(c.apic.irr, (unsigned)v);
                 Lapic::setBit(c.apic.isr, (unsigned)v);

@@ -64,6 +64,8 @@ public:
     }
     static const uint8_t* base(int id) { return state().r[id].base; }
     static uint32_t gen(int id, size_t pg) { return state().r[id].gen[pg].load(std::memory_order_acquire); }
+    // where a page's count is (translated code compares it)
+    static const std::atomic<uint32_t>* genPtr(int id, size_t pg) { return &state().r[id].gen[pg]; }
     static bool readOnly(int id, size_t pg) { return state().r[id].ro[pg].load(std::memory_order_acquire) != 0; }
     // Writes to watched pages so far, in every region: unchanged, no page
     // was written.

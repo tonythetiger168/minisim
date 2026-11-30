@@ -32,6 +32,9 @@
 #include "vp/machine.hpp"
 #include "vp/a64machine.hpp"
 #include "vp/x86dev.hpp"
+#include "vp/x86acpi.hpp"
+#include "vp/x86fwcfg.hpp"
+#include "vp/x86pci.hpp"
 #include "vp/pl011.hpp"
 #include "vp/virtio.hpp"
 #include "vp/pci.hpp"
@@ -98,7 +101,8 @@ void usage() {
         "                     directly and translated, as QEMU's MTTCG: the fastest for\n"
         "                     harts that compute in parallel; a run is not the same twice\n"
         "Booting an operating system (as QEMU's -bios, -kernel, -initrd, -append, -dtb):\n"
-        "  -bios FILE         firmware run first, in machine mode (OpenSBI fw_dynamic)\n"
+        "  -bios FILE         firmware run first: OpenSBI fw_dynamic in machine mode, or\n"
+        "                     UEFI firmware for the x86-64 PC (an OVMF.fd flash image)\n"
         "  -kernel FILE       kernel (a raw Image or an ELF) the firmware starts in supervisor mode\n"
         "  -initrd FILE       initial RAM disk\n"
         "  -append TEXT       kernel command line\n"
@@ -730,11 +734,13 @@ int main(int argc, char** argv) {
             const std::string prog = !o.elf.empty() ? o.elf : o.kernel;
             a64 = !prog.empty() && a64File(prog);
             x86 = !prog.empty() && !a64 && x86File(prog);
+            if (!o.bios.empty() && x86Firmware(o.bios)) { x86 = true; a64 = false; }
             text = x86 ? kBuiltinX86 : kBuiltinA64;
         }
         if (x86) {
             try {
-                if (!o.bios.empty()) throw std::runtime_error("-bios: the x86-64 platform loads the kernel itself (no firmware yet)");
+                if (!o.bios.empty() && !x86Firmware(o.bios))
+                    throw std::runtime_error("-bios: " + o.bios + " is not UEFI firmware for a PC (a flash image with a firmware volume, such as OVMF.fd)");
                 return runX86(o, text, dir);
             } catch (std::exception& e) {
                 fflush(stdout);

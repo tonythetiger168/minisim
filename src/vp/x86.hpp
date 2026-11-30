@@ -192,14 +192,25 @@ struct Cpu {
     uint64_t jitFl = 0, jitFaultLin = 0, jitInsns = 0;
     Fault jitFault{};
     uint8_t jitFaulted = 0, jitStop = 0;
+    // Chaining: instructions run by the blocks before this one in one entry,
+    // the most there may be, and the exit to link to the next block run
+    // (its epoch field; jitLinkTo, jitLinkUser: where it goes, at which
+    // privilege). jitEpoch changes with every TLB flush, so links made
+    // under another mapping are not taken.
+    uint64_t jitDone = 0, jitBudget = 0, jitLinkTo = 0;
+    uint8_t* jitLink = nullptr;
+    uint32_t jitEpoch = 0;
+    uint8_t jitLinkUser = 0;
     void flushTlb() {
         codeKey = ~0ull;
+        jitEpoch++;
         for (auto& f : fastR) f.key = ~0ull;
         for (auto& f : fastW) f.key = ~0ull;
         for (auto& f : fastX) f.key = ~0ull;
     }
     void flushPage(uint64_t lin) {
         codeKey = ~0ull;
+        jitEpoch++;
         for (unsigned u = 0; u < 2; u++) {
             uint64_t k = (lin >> 12) << 1 | u;
             unsigned i = (unsigned)(lin >> 12) & (FAST_N - 1);

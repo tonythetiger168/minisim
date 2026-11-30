@@ -1,8 +1,8 @@
 // x86dev.hpp - the PC devices of mvplat's x86-64 platform, written from
 // their public specifications: the I/O APIC (82093AA datasheet), the HPET
 // (IA-PC HPET specification 1.0a), the 8254 timer with port 0x61, the 8259
-// interrupt controllers (kept only for software that probes them; they
-// deliver nothing, every interrupt goes through the I/O APIC), the CMOS
+// interrupt controllers (in front of the first processor's LINT0, for
+// firmware and software that does not use the I/O APIC), the CMOS
 // clock (MC146818), the 8042's reset line, the ACPI reset and sleep ports,
 // and the debug ports (0xe9 console, 0xf4 exit).
 #pragma once
@@ -381,31 +381,153 @@ public:
     Acc write(uint64_t, unsigned n, uint64_t v, const Who& w) override { return pit->write(0x21, n, v, w); }
 };
 
-// The 8259 pair: registers that read back what was written, no interrupts.
+// One 8259A interrupt controller (Intel 8259A datasheet): ICW1..4, the mask
+// (OCW1), EOIs and priority rotation (OCW2), reading IRR / ISR and polling
+// (OCW3), special mask, automatic EOI, edge or level inputs (ICW1's LTIM, or
+// the edge / level control register at 0x4d0 / 0x4d1). The master's output
+// goes to the first processor's LINT0 (ExtINT, as in virtual wire mode, or
+// straight to INTR while that APIC is off); the slave sits on input 2.
 class Pic : public Device {
 public:
+    Machine* m = nullptr;
+    Pic* slave = nullptr;   // on the master
+    Pic* master = nullptr;  // on the slave
+    uint8_t elcr = 0;       // level-triggered inputs (0x4d0 / 0x4d1)
     Pic() { type = "pic"; size = 2; }
+
+    // An input line: level true = high.
+    void input(unsigned irq, bool level) {
+        const uint8_t b = (uint8_t)(1u << irq);
+        const bool was = lines_ & b;
+        if (level) lines_ |= b; else lines_ &= (uint8_t)~b;
+        if (levelMode(irq)) { if (level) irr_ |= b; else irr_ &= (uint8_t)~b; }
+        else if (level && !was) irr_ |= b;
+        update();
+    }
+    // The interrupt acknowledge cycle: the vector, with the cascade.
+    unsigned ack() {
+        const int irq = best();
+        if (irq < 0) {  // nothing left: the spurious IRQ 7
+            update();
+            return base_ | 7;
+        }
+        const uint8_t b = (uint8_t)(1u << irq);
+        if (!levelMode((unsigned)irq)) irr_ &= (uint8_t)~b;
+        else if (!(lines_ & b)) irr_ &= (uint8_t)~b;
+        if (autoEoi_) { if (rotateAeoi_) prio_ = (uint8_t)((irq + 1) & 7); }
+        else isr_ |= b;
+        unsigned v = base_ | (unsigned)irq;
+        if (slave && irq == 2 && !sngl_) v = slave->ack();
+        update();
+        return v;
+    }
+    bool output() const { return out_; }
+
     Acc read(uint64_t off, unsigned, uint64_t& v, const Who&) override {
+        if (poll_) { poll_ = false; const int irq = best(); if (irq >= 0) { ack(); v = 0x80 | (unsigned)irq; } else v = 0; return Acc::Ok; }
         if (off == 1) v = imr_;
-        else v = readIsr_ ? 0 : 0;  // IRR / ISR: nothing pending
+        else v = readIsr_ ? isr_ : irr_;
         return Acc::Ok;
     }
     Acc write(uint64_t off, unsigned, uint64_t v, const Who&) override {
         const uint8_t b = (uint8_t)v;
         if (off == 0) {
-            if (b & 0x10) { icw_ = 1; imr_ = 0; return Acc::Ok; }  // ICW1
-            if ((b & 0x18) == 0x08) readIsr_ = (b & 3) == 3;     // OCW3
+            if (b & 0x10) {  // ICW1
+                icw_ = 2;
+                ic4_ = b & 1;
+                sngl_ = b & 2;
+                ltim_ = b & 8;
+                imr_ = 0; isr_ = 0; irr_ = 0; prio_ = 0;
+                specialMask_ = false; autoEoi_ = false; readIsr_ = false;
+                irr_ = ltim_ ? lines_ : 0;
+                update();
+                return Acc::Ok;
+            }
+            if (b & 0x08) {  // OCW3
+                if (b & 2) readIsr_ = b & 1;
+                if (b & 4) poll_ = true;
+                if (b & 0x40) specialMask_ = b & 0x20;
+                update();
+                return Acc::Ok;
+            }
+            // OCW2
+            const unsigned cmd = b >> 5, lvl = b & 7;
+            switch (cmd) {
+                case 0: rotateAeoi_ = false; break;
+                case 4: rotateAeoi_ = true; break;
+                case 1: case 5: {  // non-specific EOI (and rotate)
+                    const int irq = highestIsr();
+                    if (irq >= 0) { isr_ &= (uint8_t)~(1u << irq); if (cmd == 5) prio_ = (uint8_t)((irq + 1) & 7); }
+                    break;
+                }
+                case 3: isr_ &= (uint8_t)~(1u << lvl); break;                         // specific EOI
+                case 7: isr_ &= (uint8_t)~(1u << lvl); prio_ = (uint8_t)((lvl + 1) & 7); break;  // and rotate
+                case 6: prio_ = (uint8_t)((lvl + 1) & 7); break;                     // set priority
+                default: break;
+            }
+            update();
             return Acc::Ok;
         }
-        if (icw_) { if (++icw_ > 3) icw_ = 0; return Acc::Ok; }  // ICW2..4
-        imr_ = b;
+        switch (icw_) {
+            case 2: base_ = b & 0xf8; icw_ = sngl_ ? (ic4_ ? 4 : 0) : 3; return Acc::Ok;
+            case 3: icw_ = ic4_ ? 4 : 0; return Acc::Ok;
+            case 4: autoEoi_ = b & 2; icw_ = 0; return Acc::Ok;
+            default: break;
+        }
+        imr_ = b;  // OCW1
+        update();
         return Acc::Ok;
     }
 
 private:
-    uint8_t imr_ = 0xff;
+    bool levelMode(unsigned irq) const { return ltim_ || (elcr >> irq & 1) || (slave && irq == 2); }
+    // The input with the highest priority, counting from prio_.
+    int highestIsr() const {
+        for (unsigned i = 0; i < 8; i++) { const unsigned q = (prio_ + i) & 7; if (isr_ >> q & 1) return (int)q; }
+        return -1;
+    }
+    // The request to take: the first requested and unmasked input, counting
+    // from the lowest priority's successor, unless one in service comes
+    // first (in special mask mode, masked inputs in service do not count).
+    int best() const {
+        const uint8_t req = irr_ & (uint8_t)~imr_;
+        if (!req) return -1;
+        const uint8_t isr = specialMask_ ? (uint8_t)(isr_ & ~imr_) : isr_;
+        for (unsigned i = 0; i < 8; i++) {
+            const unsigned q = (prio_ + i) & 7;
+            if (req >> q & 1) return (int)q;
+            if (isr >> q & 1) return -1;
+        }
+        return -1;
+    }
+    void update() {
+        const bool o = best() >= 0;
+        if (o == out_) return;
+        out_ = o;
+        if (master) master->input(2, o);
+        else if (m) m->extIntr(o);
+    }
+    uint8_t irr_ = 0, isr_ = 0, imr_ = 0xff, lines_ = 0, base_ = 0, prio_ = 0;
     unsigned icw_ = 0;
-    bool readIsr_ = false;
+    bool ic4_ = false, sngl_ = false, ltim_ = false, autoEoi_ = false, rotateAeoi_ = false;
+    bool readIsr_ = false, poll_ = false, specialMask_ = false, out_ = false;
+};
+
+// The edge / level control registers of the two 8259s (0x4d0, 0x4d1).
+class Elcr : public Device {
+public:
+    Pic* pic[2] = {};
+    Elcr() { type = "elcr"; size = 2; }
+    Acc read(uint64_t off, unsigned n, uint64_t& v, const Who&) override {
+        v = 0;
+        for (unsigned i = 0; i < n && off + i < 2; i++) v |= (uint64_t)pic[off + i]->elcr << 8 * i;
+        return Acc::Ok;
+    }
+    Acc write(uint64_t off, unsigned n, uint64_t v, const Who&) override {
+        for (unsigned i = 0; i < n && off + i < 2; i++)
+            pic[off + i]->elcr = (uint8_t)(v >> 8 * i) & (off + i == 0 ? 0xf8 : 0xde);  // IRQ 0-2, 8, 13 are edge
+        return Acc::Ok;
+    }
 };
 
 // MC146818 clock at ports 0x70, 0x71: the time is `epoch` plus the simulated

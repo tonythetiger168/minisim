@@ -1,8 +1,8 @@
 // mvplat_x86.inc - mvplat's x86-64 PC: the built-in board, a platform file
-// with "arch": "x86_64", the ACPI tables, loading a bare-metal ELF or booting
-// a Linux bzImage through its 64-bit boot protocol
-// (Documentation/arch/x86/boot.rst), and the run. Part of mvplat.cpp
-// (inside its anonymous namespace).
+// with "arch": "x86_64", loading a bare-metal ELF, booting a Linux bzImage
+// through its 64-bit boot protocol (Documentation/arch/x86/boot.rst) or
+// starting UEFI firmware (-bios, e.g. EDK2's OVMF) at the reset vector, and
+// the run. Part of mvplat.cpp (inside its anonymous namespace).
 
 const char* kBuiltinX86 = R"({
   "arch": "x86_64",
@@ -23,10 +23,28 @@ bool x86File(const std::string& path) {
     return got >= 0x206 && !memcmp(h + 0x202, "HdrS", 4);
 }
 
+// UEFI firmware for a PC: a flash image that starts with a firmware volume
+// ("_FVH" at 0x28, PI specification volume 3) and is a whole number of 64 KiB.
+bool x86Firmware(const std::string& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const auto size = (uint64_t)in.tellg();
+    if (size < 0x10000 || size % 0x10000 || size > (16u << 20)) return false;
+    in.seekg(0);
+    uint8_t h[0x30] = {};
+    in.read((char*)h, sizeof h);
+    return in.gcount() == sizeof h && !memcmp(h + 0x28, "_FVH", 4);
+}
+
 struct X86Board {
     x86::Machine m;
     x86::IoApic* ioapic = nullptr;
+    x86::PciHost pci;
+    x86::FwCfg* fwcfg = nullptr;
+    x86::Cmos* cmos = nullptr;
+    x86::Pic* pic[2] = {};
     uint64_t ramLow = 0, ramHigh = 0;  // below 4 GiB (from 0), above (from 4 GiB)
+    uint64_t mmio64Base = 0, mmio64End = 0;  // the PCI 64-bit window
     struct Mmio { uint64_t base; unsigned irq; };
     std::vector<Mmio> virtio;  // for the kernel's command line
     std::vector<unsigned> levelIrqs;
@@ -50,10 +68,11 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
         m.feat.vendor = v->str();
     }
     m.addCpus(n);
-    // RAM: from 0 up to 3 GiB, the rest above 4 GiB
+    // RAM: from 0 up to 2 GiB, the rest above 4 GiB (PCI's windows and
+    // ECAM are in between)
     const uint64_t ram = pl.get("ram") ? pl.get("ram")->u64() : 1ull << 30;
     if (ram < (16ull << 20)) throw std::runtime_error("an x86-64 platform needs at least 16 MiB of \"ram\"");
-    b.ramLow = std::min<uint64_t>(ram, 3ull << 30);
+    b.ramLow = std::min<uint64_t>(ram, 2ull << 30);
     b.ramHigh = ram - b.ramLow;
     {
         auto r = std::make_unique<Ram>(b.ramLow, true);
@@ -78,7 +97,14 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
     io->reset();
     b.ioapic = io.get();
     m.ioapic = io.get();
-    m.irqHook = [ia = io.get()](unsigned src, bool lvl) { ia->set(src, lvl); };
+    // a device's interrupt goes to its I/O APIC input and, for the ISA ones,
+    // to the 8259 input of the same number (IRQ0 is I/O APIC input 2)
+    m.irqHook = [&b, ia = io.get()](unsigned src, bool lvl) {
+        ia->set(src, lvl);
+        if (src >= 16 || src == 0 || !b.pic[0]) return;
+        const unsigned irq = src == 2 ? 0 : src;
+        if (irq < 8) b.pic[0]->input(irq, lvl); else b.pic[1]->input(irq - 8, lvl);
+    };
     m.eoiHook = [ia = io.get()](unsigned vec) { ia->eoi(vec); };
     m.bus.add(std::move(io));
     auto hp = std::make_unique<Hpet>();
@@ -99,19 +125,32 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
     p61->p = &m;
     m.io.add(std::move(pit));
     m.io.add(std::move(p61));
-    for (unsigned a : {0x20u, 0xa0u}) {
+    for (unsigned i = 0; i < 2; i++) {
         auto pic = std::make_unique<Pic>();
-        pic->name = a == 0x20 ? "pic-master" : "pic-slave";
-        pic->base = a;
+        pic->name = i == 0 ? "pic-master" : "pic-slave";
+        pic->base = i == 0 ? 0x20 : 0xa0;
         pic->p = &m;
+        pic->m = &m;
+        b.pic[i] = pic.get();
         m.io.add(std::move(pic));
     }
+    b.pic[0]->slave = b.pic[1];
+    b.pic[1]->master = b.pic[0];
+    m.intAck = [&b] { return b.pic[0]->ack(); };
+    auto el = std::make_unique<Elcr>();
+    el->name = "elcr";
+    el->base = 0x4d0;
+    el->pic[0] = b.pic[0];
+    el->pic[1] = b.pic[1];
+    el->p = &m;
+    m.io.add(std::move(el));
     auto cm = std::make_unique<Cmos>();
     cm->name = "cmos";
     cm->base = 0x70;
     cm->p = &m;
+    b.cmos = cm.get();
     m.io.add(std::move(cm));
-    for (auto [port, len] : {std::pair<unsigned, unsigned>{0x60, 1}, {0x64, 1}, {0x80, 1}, {0xcf9, 1}, {0xe9, 1}, {0xf4, 1}}) {
+    for (auto [port, len] : {std::pair<unsigned, unsigned>{0x60, 1}, {0x64, 1}, {0x80, 1}, {0xe9, 1}, {0xf4, 1}}) {
         auto pm = std::make_unique<PortMisc>(port, len);
         pm->name = "port" + std::to_string(port);
         pm->m = &m;
@@ -124,6 +163,58 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
     sl->m = &m;
     sl->p = &m;
     m.io.add(std::move(sl));
+    // PCI: the Q35 host and LPC bridges, configuration through 0xcf8 and
+    // ECAM, the 32-bit window [2 GiB, ECAM), the 64-bit one where OVMF puts
+    // it (above the RAM, aligned to its 32 GiB size), I/O from 0x6000
+    {
+        PciHost& h = b.pci;
+        h.setGsi = [&m](unsigned g, bool lvl) { m.setIrq(g, lvl); };
+        h.msi = [&m](uint64_t a, uint32_t d) {
+            if ((a >> 20) != 0xfee) return;
+            const unsigned mode = d >> 8 & 7;
+            m.apicSend(nullptr, (uint32_t)(a >> 12 & 0xff), a >> 2 & 1, mode == 1 ? 0 : mode, d & 0xff, false, 0, false);
+        };
+        h.reset = [&m] { m.resetRequested = true; };
+        h.add(std::make_unique<Q35Host>(), 0);
+        h.add(std::make_unique<Q35Lpc>(), 0x1f);
+        for (auto& f : h.fns) f->p = &m;
+        auto cp = std::make_unique<PciHost::CfgPort>();
+        cp->name = "pci-cfg";
+        cp->base = 0xcf8;
+        cp->h = &h;
+        cp->p = &m;
+        m.io.add(std::move(cp));
+        auto ec = std::make_unique<PciHost::Ecam>();
+        ec->name = "pci-ecam";
+        ec->h = &h;
+        ec->p = &m;
+        m.bus.add(std::move(ec));
+        const uint64_t top = (4ull << 30) + b.ramHigh;
+        b.mmio64Base = (top + (32ull << 30) - 1) & ~((32ull << 30) - 1);
+        b.mmio64End = b.mmio64Base + (32ull << 30);
+        struct W { const char* n; uint64_t a, e; bool io; };
+        for (W w : {W{"pci-mmio32", 0x80000000ull, PciHost::ECAM, false}, W{"pci-mmio64", b.mmio64Base, b.mmio64End, false},
+                    W{"pci-io", 0x6000, 0x10000, true}}) {
+            auto win = std::make_unique<PciHost::Window>();
+            win->name = w.n;
+            win->base = w.a;
+            win->size = w.e - w.a;
+            win->io = w.io;
+            win->h = &h;
+            win->p = &m;
+            win->primary = w.io;
+            (w.io ? m.io : m.bus).add(std::move(win));
+        }
+    }
+    // the firmware configuration interface at 0x510
+    {
+        auto fc = std::make_unique<FwCfg>();
+        fc->name = "fw-cfg";
+        fc->base = 0x510;
+        fc->p = &m;
+        b.fwcfg = fc.get();
+        m.io.add(std::move(fc));
+    }
     // COM1
     auto u = std::make_unique<Uart16550>();
     u->name = "com1";
@@ -218,97 +309,108 @@ void pokeX86(x86::Machine& m, uint64_t a, const void* src, size_t n) {
     }
 }
 
-// ACPI 6 tables (RSDP, XSDT, FADT for a hardware-reduced platform, a DSDT
-// with only \_S5, MADT, HPET) at `at`, below 1 MiB. Returns the RSDP's address.
+// The ACPI tables (x86acpi.hpp) for this board.
+x86::AcpiTables x86Acpi(X86Board& b) {
+    x86::AcpiConfig cf;
+    for (auto& c : b.m.cpus) cf.cpus.push_back({c->id, c->apic.id});
+    cf.levelIrqs = b.levelIrqs;
+    cf.mmio64Base = b.mmio64Base;
+    cf.mmio64End = b.mmio64End;
+    return x86::buildAcpi(cf);
+}
+
+// The tables at `at`, below 1 MiB (a kernel mvplat boots itself finds the
+// RSDP through the zero page). Returns the RSDP's address.
 uint64_t acpiTables(X86Board& b, uint64_t at) {
+    x86::AcpiTables T = x86Acpi(b);
+    std::vector<uint8_t> t, r;
+    const uint64_t tablesAt = at + 0x40;
+    T.place(tablesAt, t, r);
+    if (0x40 + t.size() > 0x20000) throw std::runtime_error("the ACPI tables do not fit below 1 MiB");
+    pokeX86(b.m, at, r.data(), r.size());
+    pokeX86(b.m, tablesAt, t.data(), t.size());
+    return at;
+}
+
+// What fw_cfg tells firmware about the machine (every run, so bare-metal
+// programs may read it too): memory, processors, the e820 map, the ACPI
+// tables with their loader script.
+void x86FwCfgSetup(X86Board& b) {
+    using namespace x86;
     x86::Machine& m = b.m;
-    std::vector<uint8_t> mem(0x4000, 0);
-    auto put = [&](size_t off, uint64_t v, unsigned n) { memcpy(&mem[off], &v, n); };
-    auto sum = [&](size_t off, size_t len, size_t at8) {
-        uint8_t s = 0;
-        for (size_t i = 0; i < len; i++) s = (uint8_t)(s + mem[off + i]);
-        mem[off + at8] = (uint8_t)(mem[off + at8] - s);
-    };
-    auto header = [&](size_t off, const char* sig, uint32_t len, uint8_t rev) {
-        memcpy(&mem[off], sig, 4);
-        put(off + 4, len, 4);
-        mem[off + 8] = rev;
-        memcpy(&mem[off + 10], "MVPLAT", 6);
-        memcpy(&mem[off + 16], "MVPLATPC", 8);
-        put(off + 24, 1, 4);
-        memcpy(&mem[off + 28], "MVPL", 4);
-        put(off + 32, 1, 4);
-    };
-    const size_t RSDP = 0, XSDT = 0x40, FADT = 0x100, DSDT = 0x300, MADT = 0x400, HPET = 0x1000;
-    // DSDT: Name (_S5, Package () { 5, 5, 0, 0 })
-    static const uint8_t aml[] = {0x08, '_', 'S', '5', '_', 0x12, 0x08, 0x04, 0x0a, 0x05, 0x0a, 0x05, 0x00, 0x00};
-    const uint32_t dsdtLen = 36 + sizeof aml;
-    header(DSDT, "DSDT", dsdtLen, 2);
-    memcpy(&mem[DSDT + 36], aml, sizeof aml);
-    sum(DSDT, dsdtLen, 9);
-    // FADT (revision 6, 276 bytes)
-    header(FADT, "FACP", 276, 6);
-    put(FADT + 40, at + DSDT, 4);
-    put(FADT + 46, 9, 2);        // SCI_INT
-    put(FADT + 56, 0x600, 4);    // PM1a_EVT_BLK
-    put(FADT + 64, 0x604, 4);    // PM1a_CNT_BLK
-    put(FADT + 76, 0x608, 4);    // PM_TMR_BLK
-    mem[FADT + 88] = 4; mem[FADT + 89] = 2; mem[FADT + 91] = 4;  // their lengths
-    put(FADT + 96, 101, 2);      // P_LVL2_LAT > 100: no C2
-    put(FADT + 98, 1001, 2);     // P_LVL3_LAT > 1000: no C3
-    mem[FADT + 108] = 0x32;      // CENTURY: CMOS register 0x32
-    put(FADT + 109, 1u << 0 | 1u << 1, 2);  // IAPC_BOOT_ARCH: legacy devices, 8042
-    put(FADT + 112, 1u << 0 | 1u << 2 | 1u << 4 | 1u << 5 | 1u << 8 | 1u << 10, 4);  // WBINVD, C1, power and sleep buttons as control methods, 32-bit timer, RESET_REG_SUP
-    // reset register: system I/O 0xcf9, value 6
-    mem[FADT + 116] = 1; mem[FADT + 117] = 8; mem[FADT + 119] = 1; put(FADT + 120, 0xcf9, 8);
-    mem[FADT + 128] = 6;
-    put(FADT + 131, 6, 1);  // minor version
-    put(FADT + 140, at + DSDT, 8);
-    // the extended (64-bit) forms of the same blocks
-    auto gas = [&](size_t o, unsigned bits, uint64_t a) { mem[o] = 1; mem[o + 1] = (uint8_t)bits; mem[o + 3] = bits == 32 ? 3 : 2; put(o + 4, a, 8); };
-    gas(FADT + 148, 32, 0x600);
-    gas(FADT + 172, 16, 0x604);
-    gas(FADT + 208, 32, 0x608);
-    sum(FADT, 276, 9);
-    // MADT
-    size_t p = MADT + 44;
-    for (auto& c : m.cpus) {
-        if (c->apic.id < 255) { mem[p] = 0; mem[p + 1] = 8; mem[p + 2] = (uint8_t)c->id; mem[p + 3] = (uint8_t)c->apic.id; put(p + 4, 1, 4); p += 8; }
-        else { mem[p] = 9; mem[p + 1] = 16; put(p + 4, c->apic.id, 4); put(p + 8, 1, 4); put(p + 12, c->id, 4); p += 16; }
+    FwCfg& f = *b.fwcfg;
+    f.item64(FwCfg::RAM_SIZE, b.ramLow + b.ramHigh);
+    f.item16(FwCfg::NB_CPUS, (uint16_t)m.cpus.size());
+    f.item16(FwCfg::MAX_CPUS, (uint16_t)m.cpus.size());
+    f.item(FwCfg::UUID, std::vector<uint8_t>(16, 0));
+    f.item16(FwCfg::BOOT_MENU, 0);
+    // etc/e820: the RAM (address, length, type 1), the reserved ECAM
+    struct E { uint64_t a, n; uint32_t t; } __attribute__((packed));
+    std::vector<E> map = {{0, b.ramLow, 1}};
+    if (b.ramHigh) map.push_back({4ull << 30, b.ramHigh, 1});
+    map.push_back({PciHost::ECAM, PciHost::ECAM_SIZE, 2});
+    std::vector<uint8_t> e(map.size() * sizeof(E));
+    memcpy(e.data(), map.data(), e.size());
+    f.file("etc/e820", e);
+    x86::AcpiTables T = x86Acpi(b);
+    f.file("etc/acpi/tables", T.tables);
+    f.file("etc/acpi/rsdp", T.rsdp);
+    f.file("etc/table-loader", T.loader());
+}
+
+// Firmware (-bios): the image at the top of 4 GiB, writable (OVMF then
+// keeps its variables in memory); the memory sizes in the CMOS; -kernel,
+// -initrd and -append for the firmware to boot.
+void x86FirmwareSetup(X86Board& b, const Options& o) {
+    using namespace x86;
+    x86::Machine& m = b.m;
+    std::vector<uint8_t> img = readFile(o.bios);
+    if (img.size() % 0x10000 || img.size() > (16u << 20)) throw std::runtime_error(o.bios + ": a firmware image is a multiple of 64 KiB, at most 16 MiB");
+    auto fl = std::make_unique<Ram>(img.size(), true);
+    fl->name = "flash";
+    fl->base = (4ull << 30) - img.size();
+    fl->p = &m;
+    memcpy(fl->memory(), img.data(), img.size());
+    m.bus.add(std::move(fl));
+    FwCfg& f = *b.fwcfg;
+    // the CMOS's memory sizes: 1 MiB up in KiB, 16 MiB up and 4 GiB up in 64 KiB
+    Cmos& c = *b.cmos;
+    const uint64_t ext = std::min<uint64_t>((b.ramLow - (1u << 20)) >> 10, 0xffff);
+    c.setByte(0x17, (uint8_t)ext); c.setByte(0x18, (uint8_t)(ext >> 8));
+    c.setByte(0x30, (uint8_t)ext); c.setByte(0x31, (uint8_t)(ext >> 8));
+    const uint64_t above16 = b.ramLow > (16u << 20) ? std::min<uint64_t>((b.ramLow - (16u << 20)) >> 16, 0xffff) : 0;
+    c.setByte(0x34, (uint8_t)above16); c.setByte(0x35, (uint8_t)(above16 >> 8));
+    const uint64_t high = b.ramHigh >> 16;
+    c.setByte(0x5b, (uint8_t)high); c.setByte(0x5c, (uint8_t)(high >> 8)); c.setByte(0x5d, (uint8_t)(high >> 16));
+    c.setByte(0x5f, (uint8_t)(m.cpus.size() - 1));
+    // a kernel for the firmware: the setup sectors and the rest apart, the
+    // command line with its NUL
+    if (!o.kernel.empty()) {
+        std::vector<uint8_t> k = readFile(o.kernel);
+        if (k.size() < 0x264 || memcmp(k.data() + 0x202, "HdrS", 4)) throw std::runtime_error(o.kernel + ": not a bzImage");
+        const unsigned sects = k[0x1f1] ? k[0x1f1] : 4;
+        const size_t setup = (size_t)(sects + 1) * 512;
+        if (setup >= k.size()) throw std::runtime_error(o.kernel + ": not a bzImage");
+        f.item32(FwCfg::SETUP_SIZE, (uint32_t)setup);
+        f.item(FwCfg::SETUP_DATA, std::vector<uint8_t>(k.begin(), k.begin() + (ptrdiff_t)setup));
+        f.item32(FwCfg::KERNEL_SIZE, (uint32_t)(k.size() - setup));
+        f.item(FwCfg::KERNEL_DATA, std::vector<uint8_t>(k.begin() + (ptrdiff_t)setup, k.end()));
+        if (!o.initrd.empty()) {
+            std::vector<uint8_t> rd = readFile(o.initrd);
+            f.item32(FwCfg::INITRD_SIZE, (uint32_t)rd.size());
+            f.item(FwCfg::INITRD_DATA, std::move(rd));
+        }
+        std::string cmd = o.haveAppend ? o.append : "console=ttyS0";
+        for (auto& v : b.virtio) {
+            char buf[64];
+            snprintf(buf, sizeof buf, " virtio_mmio.device=4K@0x%llx:%u", (unsigned long long)v.base, v.irq);
+            cmd += buf;
+        }
+        std::vector<uint8_t> cl(cmd.begin(), cmd.end());
+        cl.push_back(0);
+        f.item32(FwCfg::CMDLINE_SIZE, (uint32_t)cl.size());
+        f.item(FwCfg::CMDLINE_DATA, std::move(cl));
     }
-    mem[p] = 1; mem[p + 1] = 12; mem[p + 2] = 0; put(p + 4, 0xfec00000, 4); put(p + 8, 0, 4); p += 12;
-    // IRQ0 -> GSI 2; the virtio interrupts level, active high
-    mem[p] = 2; mem[p + 1] = 10; mem[p + 2] = 0; mem[p + 3] = 0; put(p + 4, 2, 4); put(p + 8, 0, 2); p += 10;
-    for (unsigned irq : b.levelIrqs) { mem[p] = 2; mem[p + 1] = 10; mem[p + 3] = (uint8_t)irq; put(p + 4, irq, 4); put(p + 8, 0x0d, 2); p += 10; }
-    mem[p] = 4; mem[p + 1] = 6; mem[p + 2] = 0xff; put(p + 3, 0, 2); mem[p + 5] = 1; p += 6;  // LINT1 is NMI
-    const uint32_t madtLen = (uint32_t)(p - MADT);
-    header(MADT, "APIC", madtLen, 5);
-    put(MADT + 36, 0xfee00000, 4);
-    put(MADT + 40, 1, 4);  // PCAT_COMPAT
-    sum(MADT, madtLen, 9);
-    // HPET
-    header(HPET, "HPET", 56, 1);
-    put(HPET + 36, 0x0000a201, 4);  // as the capabilities register: 3 comparators, 64-bit, legacy replacement capable
-    mem[HPET + 40] = 0; mem[HPET + 41] = 64; put(HPET + 44, 0xfed00000, 8);
-    mem[HPET + 52] = 0;
-    put(HPET + 53, 0x80, 2);
-    sum(HPET, 56, 9);
-    // XSDT
-    const uint64_t tables[] = {at + FADT, at + MADT, at + HPET};
-    header(XSDT, "XSDT", 36 + 8 * 3, 1);
-    for (unsigned i = 0; i < 3; i++) put(XSDT + 36 + 8 * i, tables[i], 8);
-    sum(XSDT, 36 + 24, 9);
-    // RSDP (revision 2)
-    memcpy(&mem[RSDP], "RSD PTR ", 8);
-    memcpy(&mem[RSDP + 9], "MVPLAT", 6);
-    mem[RSDP + 15] = 2;
-    put(RSDP + 16, 0, 4);
-    put(RSDP + 20, 36, 4);
-    put(RSDP + 24, at + XSDT, 8);
-    sum(RSDP, 20, 8);
-    sum(RSDP, 36, 32);
-    pokeX86(m, at, mem.data(), mem.size());
-    return at + RSDP;
 }
 
 // Long mode for the first processor: a GDT (0x10 code, 0x18 data), page
@@ -349,8 +451,14 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
     buildX86(b, pl, dir, o);
     m.maxCycles = o.maxCycles > 0 ? (uint64_t)o.maxCycles : UINT64_MAX;
     Cpu& c0 = *m.cpus[0];
-    const std::string prog = !o.elf.empty() ? o.elf : o.kernel;
+    const std::string prog = !o.bios.empty() ? o.bios : !o.elf.empty() ? o.elf : o.kernel;
     if (prog.empty()) throw std::runtime_error("no program");
+    x86FwCfgSetup(b);
+    if (!o.bios.empty()) {
+        // the first processor starts at the reset vector, the others wait
+        // for INIT and STARTUP
+        x86FirmwareSetup(b, o);
+    } else {
     std::vector<uint8_t> f = readFile(prog);
     const uint64_t rsdp = acpiTables(b, 0xe0000);
     if (f.size() >= 4 && !memcmp(f.data(), "\x7f" "ELF", 4)) {
@@ -418,6 +526,7 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
         struct E { uint64_t a, n; uint32_t t; } __attribute__((packed));
         std::vector<E> map = {{0, 0x9fc00, 1}, {0x9fc00, 0x400, 2}, {0xe0000, 0x20000, 2}, {0x100000, b.ramLow - 0x100000, 1}};
         if (b.ramHigh) map.push_back({4ull << 30, b.ramHigh, 1});
+        map.push_back({PciHost::ECAM, PciHost::ECAM_SIZE, 2});
         map.push_back({0xfec00000, 0x1000, 2});
         map.push_back({0xfed00000, 0x1000, 2});
         map.push_back({0xfee00000, 0x1000, 2});
@@ -430,6 +539,7 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
         c0.r[6] = 0x7000;
         c0.r[4] = 0x7000;
         (void)align;
+    }
     }
     m.program = prog;
     if (o.map) {
