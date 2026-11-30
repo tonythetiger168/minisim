@@ -1,9 +1,11 @@
 // pc.c - the PC chipset around the processors: the 8259 pair delivering
 // through LINT0 in virtual wire mode (the PIT on IRQ 0, the HPET's legacy
 // timer 1 on IRQ 8 through the slave, masks, IRR / ISR, EOI, the special
-// cases of a masked LINT0), PCI configuration space through ports 0xcf8 /
-// 0xcfc and ECAM, and the firmware configuration interface (fw_cfg: the
-// signature, items, the file directory, a DMA read). Prints "pc: all passed".
+// cases of a masked LINT0), the 8042 (self test, controller byte, keyboard
+// and mouse reset and ID, IRQ 1), PCI configuration space through ports
+// 0xcf8 / 0xcfc and ECAM, and the firmware configuration interface (fw_cfg:
+// the signature, items, the file directory, a DMA read). Prints "pc: all
+// passed".
 #include "rt.h"
 
 static struct __attribute__((packed)) { uint16_t lo, sel; uint8_t ist, attr; uint16_t mid; uint32_t hi, r; } idt[256] __attribute__((aligned(16)));
@@ -115,6 +117,39 @@ int main(void) {
     HPET(0x10) = 0;
     outb(0x21, 0xff);
     outb(0xa1, 0xff);
+    awr(0x350, 0x10700);
+
+    // ---- the 8042: controller self test, the controller byte, the keyboard
+    // and the mouse answering, a byte through IRQ 1 on the 8259
+    #define KWAIT() for (long w = 0; w < 100000 && !(inb(0x64) & 1); w++) {}
+    outb(0x64, 0xaa); KWAIT();
+    check(inb(0x60) == 0x55, "8042 self test");
+    check(inb(0x64) & 4, "8042 system flag after the self test");
+    outb(0x64, 0x60); outb(0x60, 0x44);  // translation on, interrupts off
+    outb(0x64, 0x20); KWAIT();
+    check(inb(0x60) == 0x44, "8042 controller byte");
+    outb(0x60, 0xff); KWAIT();
+    uint8_t k1 = inb(0x60); KWAIT();
+    uint8_t k2 = inb(0x60);
+    check(k1 == 0xfa && k2 == 0xaa, "keyboard reset: ACK, self test passed");
+    outb(0x60, 0xf2); KWAIT(); k1 = inb(0x60); KWAIT(); k2 = inb(0x60); KWAIT();
+    uint8_t k3 = inb(0x60);
+    check(k1 == 0xfa && k2 == 0xab && (k3 == 0x83 || k3 == 0x41), "keyboard ID");
+    outb(0x64, 0xd4); outb(0x60, 0xff); KWAIT();
+    check((inb(0x64) & 0x21) == 0x21, "a mouse byte: OBF and AUX");
+    k1 = inb(0x60); KWAIT(); k2 = inb(0x60); KWAIT(); k3 = inb(0x60);
+    check(k1 == 0xfa && k2 == 0xaa && k3 == 0x00, "mouse reset: ACK, AA, ID 0");
+    // IRQ 1 through the 8259: the controller puts a byte in as if typed
+    outb(0x21, 0xfd);
+    awr(0x350, 0x700);
+    outb(0x64, 0x60); outb(0x60, 0x45);  // keyboard interrupt on
+    outb(0x64, 0xd2); outb(0x60, 0x1e);
+    check(waitFor(0x21, 1), "IRQ 1 for a keyboard byte, through the 8259");
+    check(inb(0x60) == 0x1e, "the byte written with 0xd2");
+    outb(0x64, 0xd2); outb(0x60, 0x9e);
+    check(waitFor(0x21, 2), "a second IRQ 1 after the first byte was read");
+    inb(0x60);
+    outb(0x21, 0xff);
     awr(0x350, 0x10700);
 
     // ---- PCI configuration space

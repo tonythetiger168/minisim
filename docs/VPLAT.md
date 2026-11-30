@@ -855,6 +855,8 @@ mvplat prog.elf                         # bare metal: 64-bit mode, ring 0
 mvplat prog.elf -harts 4                # four processors; INIT and STARTUP wake 1 to 3
 mvplat -kernel bzImage -initrd root.cpio -append "console=ttyS0" -harts 2 -disk root.img
 mvplat -bios OVMF.fd                    # UEFI firmware: to the UEFI shell on COM1
+mvplat -bios OVMF.fd -keys-at "7:ver
+"                                       # ... and type on the PS/2 keyboard
 mvplat -bios OVMF.fd -kernel bzImage -initrd root.cpio -append "console=ttyS0"   # Linux through UEFI
 ```
 
@@ -890,9 +892,12 @@ vendor `MvplatX86CPU` and the brand "mvplat virtual x86-64 processor".
 - **The PC.** RAM below 2 GiB and above 4 GiB, an I/O APIC with 24 pins,
   an HPET (3 timers at 100 MHz, legacy routing), the 8254 PIT and port
   0x61, CMOS with the real-time clock (2026-01-01 at power-on), the 8042's
-  reset line, port 0xcf9, COM1 (a 16550 with FIFOs and loopback) on IRQ 4,
+  port 0xcf9, COM1 (a 16550 with FIFOs and loopback) on IRQ 4,
   the ACPI fixed hardware at 0x600 (PM1 event and control blocks, the PM
-  timer, soft-off), and the two 8259s (cascaded, edge or level by ICW1 or
+  timer, soft-off), the 8042 keyboard controller with a PS/2 keyboard
+  (scan code set 2, translated to set 1 when the controller byte says so)
+  and a PS/2 mouse (with the wheel mouse ID) on IRQ 1 and 12, port 0x92,
+  and the two 8259s (cascaded, edge or level by ICW1 or
   the registers at 0x4d0, rotation, special mask, poll), whose output
   reaches the first processor through LINT0 set to ExtINT (virtual wire
   mode) or while its APIC is off; every ISA interrupt goes to both the
@@ -979,8 +984,12 @@ same Ubuntu kernel to its shell through UEFI. `pc` checks the 8259s
 through LINT0, PCI configuration space and fw_cfg; the OVMF tests run when
 the `ovmf` package is installed (or `MVPLAT_X86_OVMF` names an image).
 
-Not yet on x86-64: AVX and later, PCI devices (AHCI, NVMe, a display), PS/2
-input, a flash device for UEFI variables, the commit log, the gdb server and
+`-keys-at S:TEXT` types TEXT on the PS/2 keyboard at S simulated seconds
+(letters, digits, punctuation with shift, space, Enter for a newline, Tab,
+Backspace, Esc). The DSDT lists the keyboard, mouse, clock and COM1 behind
+the LPC bridge, and the HPET.
+
+Not yet on x86-64: AVX and later, PCI devices (AHCI, NVMe, a display), a flash device for UEFI variables, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
 ## Limits / Not yet

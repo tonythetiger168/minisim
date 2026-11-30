@@ -112,6 +112,12 @@ struct Aml {
         le(o, 0, 4); le(o, min, 4); le(o, max, 4); le(o, 0, 4); le(o, (uint64_t)max - min + 1, 4);
         return o;
     }
+    static B irq(unsigned n) { return {0x22, (uint8_t)(1u << n), (uint8_t)((1u << n) >> 8)}; }
+    static B mem32(uint32_t base, uint32_t len) {
+        B o{0x86, 0x09, 0x00, 0x01};
+        le(o, base, 4); le(o, len, 4);
+        return o;
+    }
     static B qwordMem(uint64_t min, uint64_t max) {
         B o{0x8a, 0x2b, 0x00, 0x00, 0x0c, 0x03};
         le(o, 0, 8); le(o, min, 8); le(o, max, 8); le(o, 0, 8); le(o, max - min + 1, 8);
@@ -228,7 +234,21 @@ inline AcpiTables buildAcpi(const AcpiConfig& cf) {
                             A::nameObj("_ADR", A::num(0)), A::nameObj("_UID", A::num(0)), A::nameObj("_SEG", A::num(0)),
                             A::nameObj("_BBN", A::num(0)), A::nameObj("_CRS", A::resources(crs)),
                             A::nameObj("_PRT", A::package(prt))});
-        root = A::scope("\\_SB", A::device("PCI0", pci0));
+        // the legacy devices behind the LPC bridge
+        auto dev = [&](const char* n, const char* hid, const A::B& res, uint64_t uid = 0) {
+            A::B body = A::cat({A::nameObj("_HID", A::eisa(hid)), A::nameObj("_CRS", A::resources(res))});
+            if (uid) body = A::cat({body, A::nameObj("_UID", A::num(uid))});
+            return A::device(n, body);
+        };
+        A::B lpc = A::cat({A::nameObj("_ADR", A::num(0x001f0000)),
+                           dev("KBD", "PNP0303", A::cat({A::io(0x60, 1), A::io(0x64, 1), A::irq(1)})),
+                           dev("MOU", "PNP0F13", A::irq(12)),
+                           dev("RTC", "PNP0B00", A::cat({A::io(0x70, 2), A::irq(8)})),
+                           dev("COM1", "PNP0501", A::cat({A::io(0x3f8, 8), A::irq(4)}), 1)});
+        pci0 = A::cat({pci0, A::device("LPCB", lpc)});
+        A::B hpetDev = A::cat({A::nameObj("_HID", A::eisa("PNP0103")), A::nameObj("_UID", A::num(0)),
+                               A::nameObj("_CRS", A::resources(A::mem32(0xfed00000, 0x400)))});
+        root = A::scope("\\_SB", A::cat({A::device("PCI0", pci0), A::device("HPET", hpetDev)}));
     }
     root = A::cat({root, A::nameObj("\\_S5", A::package({A::num(5), A::num(5), A::num(0), A::num(0)}))});
     size_t dsdt = table("DSDT", (uint32_t)(36 + root.size()), 2);

@@ -150,7 +150,24 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
     cm->p = &m;
     b.cmos = cm.get();
     m.io.add(std::move(cm));
-    for (auto [port, len] : {std::pair<unsigned, unsigned>{0x60, 1}, {0x64, 1}, {0x80, 1}, {0xe9, 1}, {0xf4, 1}}) {
+    {
+        auto k = std::make_unique<I8042>();
+        k->name = "i8042";
+        k->base = 0x60;
+        k->m = &m;
+        k->p = &m;
+        k->irq = [&m](unsigned n, bool lvl) { m.setIrq(n, lvl); };
+        for (auto& [t, text] : o.keysAt) k->timed.push_back({(uint64_t)(t * 1e12), text});
+        std::stable_sort(k->timed.begin(), k->timed.end(), [](auto& a, auto& c) { return a.first < c.first; });
+        auto kc = std::make_unique<I8042Cmd>();
+        kc->name = "i8042-cmd";
+        kc->base = 0x64;
+        kc->k = k.get();
+        kc->p = &m;
+        m.io.add(std::move(k));
+        m.io.add(std::move(kc));
+    }
+    for (auto [port, len] : {std::pair<unsigned, unsigned>{0x80, 1}, {0x92, 1}, {0xe9, 1}, {0xf4, 1}}) {
         auto pm = std::make_unique<PortMisc>(port, len);
         pm->name = "port" + std::to_string(port);
         pm->m = &m;
@@ -235,10 +252,10 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
 
     // virtio-mmio devices: from the platform file, then -disk, -net, -vcon;
     // at 0xfeb00000 up, on the free ISA interrupts (level, by the MADT)
-    static const unsigned freeIrqs[] = {5, 6, 7, 10, 11, 12, 13, 14, 15, 3};  // 9 is the SCI
+    static const unsigned freeIrqs[] = {5, 6, 7, 10, 11, 13, 14, 15, 3};  // 1 and 12: the 8042; 9: the SCI
     unsigned slot = 0, irqAt = 0;
     auto place = [&](VirtioMmio& v, const char* what) {
-        if (irqAt >= sizeof freeIrqs / sizeof freeIrqs[0]) throw std::runtime_error(std::string(what) + ": no interrupt left (at most 10 virtio devices)");
+        if (irqAt >= sizeof freeIrqs / sizeof freeIrqs[0]) throw std::runtime_error(std::string(what) + ": no interrupt left (at most 9 virtio devices)");
         uint64_t a;
         do a = 0xfeb00000ull + 0x1000ull * slot++; while (m.bus.find(a));
         v.base = a;
