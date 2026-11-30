@@ -3910,14 +3910,62 @@ private:
                 // q: every write is an NBA (or blocking write) of a process that waits only on one edge.
                 std::vector<int> qEdgeSig(sigs.size(), -1);   // the signal q's writer waits on (-2: none fit)
                 std::vector<Edge> qEdge(sigs.size(), ANY);
+                // A latch open while the clock is low (OpenSPARC's clken_buf:
+                // always @(rclk or en) if (!rclk) q = en;, or q <= en): q holds while
+                // the clock is high, as an ICG's falling-edge register does.
+                std::vector<const CodegenProc*> latchOf(sigs.size(), nullptr);
+                for (auto& pr : procs) {
+                    if (!pr.prog) continue;
+                    if (pr.seq || pr.interp || !pr.prog) continue;
+                    const auto& code = pr.prog->code;
+                    int q = -1, c = -1, at = -1, skipTo = -1, armTo = -1;
+                    bool ok = !code.empty(), waitsC = false;
+                    std::vector<int> singles;
+                    for (size_t pc = 0; ok && pc < code.size(); pc++) {
+                        const Instr& in = code[pc];
+                        if (in.k == IK::WaitEdge) {
+                            if (in.events.empty() && in.edge == ANY) singles.push_back(in.sig);
+                            continue;
+                        }
+                        if (in.k == IK::Jmp) { ok = in.target <= (int)pc || in.target >= (int)code.size(); continue; }
+                        // always @* turned body first (msim.cpp rotateAtStar): its arm flag's test.
+                        if (in.k == IK::JmpIfNot && in.e && in.e->op == Op::Ref && (size_t)in.e->sig < sigName_.size() &&
+                            sigName_[in.e->sig].rfind("$atstar", 0) == 0 && pc == 0) { skipTo = -1; armTo = in.target; continue; }
+                        if (in.k == IK::JmpIfNot && skipTo < 0) {
+                            const E& e = in.e;
+                            if (!e || (e->op != Op::LogNot && e->op != Op::Not) || e->kids.size() != 1 || !e->kids[0] || e->kids[0]->op != Op::Ref || e->kids[0]->at) { ok = false; continue; }
+                            int cs = e->kids[0]->sig;
+                            if (cs < 0 || (size_t)cs >= sigs.size() || sigs[cs].w != 1) { ok = false; continue; }
+                            c = cs;
+                            skipTo = in.target;
+                            if (in.xt != Instr::NOX && in.xt != (size_t)in.target) ok = false;
+                            continue;
+                        }
+                        if ((in.k == IK::Assign || in.k == IK::Nba) && q < 0 && skipTo > (int)pc && in.sig >= 0 && (size_t)in.sig < sigs.size() && sigs[in.sig].w == 1 && in.hi < 0 &&
+                            !in.arr && !in.bidx && in.aidx.empty() && !in.delay && in.dly.empty() && !in.de && in.dyn < 0) { q = in.sig; at = (int)pc; continue; }
+                        ok = false;
+                    }
+                    if (!ok || q < 0 || c < 0 || skipTo != at + 1 || (armTo >= 0 && armTo != skipTo)) continue;
+                    for (int sg : singles) waitsC |= sg == c;
+                    for (auto& in : code)
+                        if (in.k == IK::WaitEdge)
+                            for (auto& [sg, ed] : in.events) if (sg == c && ed == ANY) waitsC = true;
+                    if (!waitsC) continue;
+                    if (latchOf[q]) { qEdgeSig[q] = -2; continue; }
+                    latchOf[q] = &pr;
+                    qEdgeSig[q] = rootOf(c);
+                    qEdge[q] = NEG;
+                }
                 for (auto& pr : procs) {
                     std::vector<const Prog*> progs;
                     reachAll(pr.prog, progs);
                     for (const Prog* q : progs)
                         for (auto& in : q->code) {
                             if (!(in.k == IK::Assign || in.k == IK::Nba || in.k == IK::Force) || in.sig < 0 || (size_t)in.sig >= sigs.size()) continue;
+                            if (latchOf[in.sig] == &pr) continue;
                             int& at = qEdgeSig[in.sig];
                             if (at == -2) continue;
+                            if (latchOf[in.sig]) { at = -2; continue; }   // written elsewhere too
                             if (!pr.seq || pr.combRank >= 0 || pr.seqEv.size() != 1 || in.k == IK::Force) { at = -2; continue; }
                             int es = rootOf(pr.seqEv[0].first);
                             if (at == -1) { at = es; qEdge[in.sig] = pr.seqEv[0].second; }
