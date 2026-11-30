@@ -3,7 +3,8 @@
 // (IA-PC HPET specification 1.0a), the 8254 timer with port 0x61, the 8259
 // interrupt controllers (in front of the first processor's LINT0, for
 // firmware and software that does not use the I/O APIC), the CMOS
-// clock (MC146818), the 8042's reset line, the ACPI reset and sleep ports,
+// clock (MC146818), the 8042 with a PS/2 keyboard and mouse, the ACPI reset
+// and sleep ports,
 // and the debug ports (0xe9 console, 0xf4 exit).
 #pragma once
 
@@ -579,8 +580,233 @@ private:
     uint8_t idx_ = 0;
 };
 
-// Small ports: the 8042 at 0x60 / 0x64 (only the reset line), port 0xcf9
-// (reset), the debug console 0xe9, the exit port 0xf4 and port 0x80.
+// The 8042 keyboard controller with a PS/2 keyboard and a PS/2 mouse
+// (IBM PC AT technical reference; the PS/2 keyboard and mouse command sets):
+// data at port 0x60, status and controller commands at 0x64. The controller
+// byte enables IRQ 1 and IRQ 12 and the translation of the keyboard's scan
+// code set 2 to set 1; 0xfe and clearing bit 0 of the output port reset the
+// machine. Keys come from -keys-at (text typed at a simulated time).
+class I8042 : public Device {
+public:
+    Machine* m = nullptr;
+    std::function<void(unsigned, bool)> irq;  // ISA IRQ 1 or 12
+    std::vector<std::pair<uint64_t, std::string>> timed;  // text to type, at ps
+    I8042() { type = "i8042"; size = 1; }
+
+    // status port and command port (0x64), through I8042Cmd
+    uint8_t status() const {
+        uint8_t s = 0x10 | (sys_ ? 4 : 0) | (lastCmd_ ? 8 : 0);
+        if (!out_.empty()) s |= 1 | (out_.front().aux ? 0x20 : 0);
+        return s;
+    }
+    void command(uint8_t c) {
+        lastCmd_ = true;
+        switch (c) {
+            case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
+            case 0x28: case 0x29: case 0x2a: case 0x2b: case 0x2c: case 0x2d: case 0x2e: case 0x2f:
+            case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
+            case 0x38: case 0x39: case 0x3a: case 0x3b: case 0x3c: case 0x3d: case 0x3e: case 0x3f:
+                push(c == 0x20 ? ccb_ : ram_[c & 0x1f], false, true); break;
+            case 0xa7: ccb_ |= 0x20; break;
+            case 0xa8: ccb_ &= (uint8_t)~0x20; break;
+            case 0xa9: push(0x00, false, true); break;
+            case 0xaa: sys_ = true; push(0x55, false, true); break;
+            case 0xab: push(0x00, false, true); break;
+            case 0xad: ccb_ |= 0x10; break;
+            case 0xae: ccb_ &= (uint8_t)~0x10; break;
+            case 0xc0: push(0xa0, false, true); break;  // input port: no keylock
+            case 0xd0: push(outPort_, false, true); break;
+            case 0xfe: if (m) m->resetRequested = true; break;
+            default:
+                if (c >= 0x60 && c <= 0x7f) { pend_ = c; break; }
+                if (c >= 0xd1 && c <= 0xd4) { pend_ = c; break; }
+                if (c >= 0xf0 && !(c & 1)) { if (m) m->resetRequested = true; }  // pulse the reset line
+                break;
+        }
+    }
+    Acc read(uint64_t, unsigned, uint64_t& v, const Who&) override {
+        if (out_.empty()) { v = last_; return Acc::Ok; }
+        last_ = out_.front().b;
+        v = last_;
+        out_.erase(out_.begin());
+        // reading empties the output buffer: the line drops, and the next
+        // byte, if any, raises it again (an edge each)
+        if (irq) {
+            if (irqUp_[0]) { irqUp_[0] = false; irq(1, false); }
+            if (irqUp_[1]) { irqUp_[1] = false; irq(12, false); }
+        }
+        kick();
+        return Acc::Ok;
+    }
+    Acc write(uint64_t, unsigned, uint64_t v, const Who&) override {
+        const uint8_t b = (uint8_t)v;
+        lastCmd_ = false;
+        if (pend_) {
+            const uint8_t c = pend_;
+            pend_ = 0;
+            if (c == 0x60) ccb_ = b;
+            else if (c > 0x60 && c <= 0x7f) ram_[c & 0x1f] = b;
+            else if (c == 0xd1) { outPort_ = b; if (!(b & 1) && m) m->resetRequested = true; }
+            else if (c == 0xd2) push(b, false, true);
+            else if (c == 0xd3) push(b, true, true);
+            else if (c == 0xd4) mouseCmd(b);
+            kick();
+            return Acc::Ok;
+        }
+        ccb_ &= (uint8_t)~0x10;  // writing to the keyboard enables its clock
+        kbdCmd(b);
+        kick();
+        return Acc::Ok;
+    }
+    bool live() const override { return !timed.empty(); }
+    uint64_t nextEventPs(uint64_t) const override { return timed.empty() ? UINT64_MAX : timed.front().first; }
+    void advance(uint64_t now) override {
+        while (!timed.empty() && timed.front().first <= now) {
+            for (char ch : timed.front().second) typeChar(ch);
+            timed.erase(timed.begin());
+        }
+        kick();
+    }
+
+private:
+    struct Byte { uint8_t b; bool aux, raw; };  // raw: from the controller, not translated
+    std::vector<Byte> out_;
+    uint8_t ccb_ = 0x45 & ~0x01 & ~0x02, outPort_ = 0x03, ram_[32] = {}, last_ = 0, pend_ = 0;
+    bool sys_ = false, lastCmd_ = false, irqUp_[2] = {};
+    // keyboard state
+    uint8_t kArg_ = 0;  // a command waiting for its argument
+    uint8_t set_ = 2;
+    bool kOn_ = true;
+    bool f0_ = false;    // translating: a set 2 break prefix seen
+    // mouse state
+    uint8_t mArg_ = 0, rate_ = 100, res_ = 2, scale_ = 1, mid_ = 0, rates_[3] = {};
+    bool mOn_ = false, mRemote_ = false;
+
+    void push(uint8_t b, bool aux, bool raw = false) { out_.push_back({b, aux, raw}); }
+    // a byte from the keyboard: through the set 2 to set 1 translation when
+    // the controller byte asks for it
+    void key(uint8_t b) {
+        if (!(ccb_ & 0x40)) { push(b, false); return; }
+        if (b == 0xf0) { f0_ = true; return; }
+        uint8_t t = b < 0x80 ? kXlat[b] : b;
+        if (f0_) { t |= 0x80; f0_ = false; }
+        push(t, false);
+    }
+    void kbdCmd(uint8_t b) {
+        if (kArg_) {
+            const uint8_t c = kArg_;
+            kArg_ = 0;
+            if (c == 0xf0) { key(0xfa); if (b == 0) key(set_ == 1 ? 0x43 : set_ == 2 ? 0x41 : 0x3f); else if (b <= 3) set_ = b; }
+            else key(0xfa);  // 0xed LEDs, 0xf3 typematic
+            return;
+        }
+        switch (b) {
+            case 0xed: case 0xf3: case 0xf0: key(0xfa); kArg_ = b; break;
+            case 0xee: key(0xee); break;
+            case 0xf2: key(0xfa); key(0xab); key(0x83); break;
+            case 0xf4: kOn_ = true; key(0xfa); break;
+            case 0xf5: kOn_ = false; key(0xfa); break;
+            case 0xf6: set_ = 2; key(0xfa); break;
+            case 0xff: set_ = 2; kOn_ = true; key(0xfa); key(0xaa); break;
+            default: key(0xfa); break;
+        }
+    }
+    void mouseCmd(uint8_t b) {
+        if (mArg_) {
+            const uint8_t c = mArg_;
+            mArg_ = 0;
+            if (c == 0xf3) {
+                rate_ = b;
+                rates_[0] = rates_[1]; rates_[1] = rates_[2]; rates_[2] = b;
+                if (rates_[0] == 200 && rates_[1] == 100 && rates_[2] == 80) mid_ = 3;  // the wheel mouse sequence
+            } else if (c == 0xe8) res_ = b & 3;
+            push(0xfa, true);
+            return;
+        }
+        switch (b) {
+            case 0xe6: scale_ = 1; push(0xfa, true); break;
+            case 0xe7: scale_ = 2; push(0xfa, true); break;
+            case 0xe8: case 0xf3: push(0xfa, true); mArg_ = b; break;
+            case 0xe9:
+                push(0xfa, true);
+                push((uint8_t)((mRemote_ ? 0x40 : 0) | (mOn_ ? 0x20 : 0) | (scale_ == 2 ? 0x10 : 0)), true);
+                push(res_, true);
+                push(rate_, true);
+                break;
+            case 0xea: mRemote_ = false; push(0xfa, true); break;
+            case 0xf0: mRemote_ = true; push(0xfa, true); break;
+            case 0xeb: push(0xfa, true); push(0x08, true); push(0, true); push(0, true); if (mid_ == 3) push(0, true); break;
+            case 0xf2: push(0xfa, true); push(mid_, true); break;
+            case 0xf4: mOn_ = true; push(0xfa, true); break;
+            case 0xf5: mOn_ = false; push(0xfa, true); break;
+            case 0xf6: rate_ = 100; res_ = 2; scale_ = 1; push(0xfa, true); break;
+            case 0xff: mOn_ = false; rate_ = 100; res_ = 2; scale_ = 1; mid_ = 0; push(0xfa, true); push(0xaa, true); push(0x00, true); break;
+            default: push(0xfe, true); break;  // resend: not a command
+        }
+    }
+    // A character typed: its key (with shift) pressed and released, in set 2.
+    void typeChar(char ch) {
+        if (!kOn_ || (ccb_ & 0x10)) return;
+        bool shift = false;
+        const uint8_t k = keyOf(ch, shift);
+        if (!k) return;
+        if (shift) key(0x12);
+        key(k);
+        key(0xf0); key(k);
+        if (shift) { key(0xf0); key(0x12); }
+    }
+    static uint8_t keyOf(char ch, bool& shift) {
+        static const char* lower = "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./";
+        static const char* upper = "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?";
+        static const uint8_t codes[] = {0x0e, 0x16, 0x1e, 0x26, 0x25, 0x2e, 0x36, 0x3d, 0x3e, 0x46, 0x45, 0x4e, 0x55,
+                                        0x15, 0x1d, 0x24, 0x2d, 0x2c, 0x35, 0x3c, 0x43, 0x44, 0x4d, 0x54, 0x5b, 0x5d,
+                                        0x1c, 0x1b, 0x23, 0x2b, 0x34, 0x33, 0x3b, 0x42, 0x4b, 0x4c, 0x52,
+                                        0x1a, 0x22, 0x21, 0x2a, 0x32, 0x31, 0x3a, 0x41, 0x49, 0x4a};
+        if (ch == ' ') return 0x29;
+        if (ch == '\n' || ch == '\r') return 0x5a;
+        if (ch == '\t') return 0x0d;
+        if (ch == '\b') return 0x66;
+        if (ch == 0x1b) return 0x76;
+        for (unsigned i = 0; lower[i]; i++) {
+            if (lower[i] == ch) return codes[i];
+            if (upper[i] == ch) { shift = true; return codes[i]; }
+        }
+        return 0;
+    }
+    // The interrupt for the byte at the front, rising when it is loaded.
+    void kick() {
+        const bool any = !out_.empty();
+        const bool aux = any && out_.front().aux;
+        const bool k = any && !aux && (ccb_ & 1);
+        const bool a = any && aux && (ccb_ & 2);
+        if (irq) {
+            if (k != irqUp_[0]) { irqUp_[0] = k; irq(1, k); }
+            if (a != irqUp_[1]) { irqUp_[1] = a; irq(12, a); }
+        }
+    }
+    // the controller's translation of set 2 codes to set 1
+    static constexpr uint8_t kXlat[128] = {
+        0xff, 0x43, 0x41, 0x3f, 0x3d, 0x3b, 0x3c, 0x58, 0x64, 0x44, 0x42, 0x40, 0x3e, 0x0f, 0x29, 0x59,
+        0x65, 0x38, 0x2a, 0x70, 0x1d, 0x10, 0x02, 0x5a, 0x66, 0x71, 0x2c, 0x1f, 0x1e, 0x11, 0x03, 0x5b,
+        0x67, 0x2e, 0x2d, 0x20, 0x12, 0x05, 0x04, 0x5c, 0x68, 0x39, 0x2f, 0x21, 0x14, 0x13, 0x06, 0x5d,
+        0x69, 0x31, 0x30, 0x23, 0x22, 0x15, 0x07, 0x5e, 0x6a, 0x72, 0x32, 0x24, 0x16, 0x08, 0x09, 0x5f,
+        0x6b, 0x33, 0x25, 0x17, 0x18, 0x0b, 0x0a, 0x60, 0x6c, 0x34, 0x35, 0x26, 0x27, 0x19, 0x0c, 0x61,
+        0x6d, 0x73, 0x28, 0x74, 0x1a, 0x0d, 0x62, 0x6e, 0x3a, 0x36, 0x1c, 0x1b, 0x75, 0x2b, 0x63, 0x76,
+        0x55, 0x56, 0x77, 0x78, 0x79, 0x7a, 0x0e, 0x7b, 0x7c, 0x4f, 0x7d, 0x4b, 0x47, 0x7e, 0x7f, 0x6f,
+        0x52, 0x53, 0x50, 0x4c, 0x4d, 0x48, 0x01, 0x45, 0x57, 0x4e, 0x51, 0x4a, 0x37, 0x49, 0x46, 0x54};
+};
+
+// Port 0x64 of the 8042: status on reads, controller commands on writes.
+class I8042Cmd : public Device {
+public:
+    I8042* k = nullptr;
+    I8042Cmd() { type = "i8042-cmd"; size = 1; }
+    Acc read(uint64_t, unsigned, uint64_t& v, const Who&) override { v = k->status(); return Acc::Ok; }
+    Acc write(uint64_t, unsigned, uint64_t v, const Who&) override { k->command((uint8_t)v); return Acc::Ok; }
+};
+
+// Small ports: port 0x92 (fast A20 and reset), the debug console 0xe9, the
+// exit port 0xf4 and port 0x80.
 class PortMisc : public Device {
 public:
     Machine* m = nullptr;
@@ -588,27 +814,29 @@ public:
     PortMisc(unsigned port, unsigned n) { type = "port"; base = port; size = n; at = port; }
     Acc read(uint64_t off, unsigned, uint64_t& v, const Who&) override {
         v = 0;
-        if (at == 0x64) v = 0x1c;  // 8042 status: nothing to read, no input waiting
+        if (at == 0x92) v = a20_;
         if (at == 0xe9) v = 0xe9;
         return Acc::Ok;
     }
     Acc write(uint64_t off, unsigned, uint64_t v, const Who&) override {
         switch (at) {
-            case 0x64: if ((v & 0xff) == 0xfe) m->resetRequested = true; break;
-            case 0xcf9: if (v & 4) m->resetRequested = true; break;
+            case 0x92: a20_ = (uint8_t)(v & 2); if (v & 1) m->resetRequested = true; break;
             case 0xe9: m->out(std::string(1, (char)v)); break;
             case 0xf4: m->requestExit((int)(v & 0xff)); break;
             default: break;
         }
         return Acc::Ok;
     }
+
+private:
+    uint8_t a20_ = 2;
 };
 
 // The ACPI sleep control register of a hardware-reduced platform: SLP_TYP 5
 // with SLP_EN is soft-off.
 // ACPI fixed hardware at I/O 0x600 (the FADT points here): PM1a event block
 // 0x600 (status, enable), PM1a control 0x604 (SCI_EN reads 1: the system is
-// in ACPI mode; SLP_TYP 5 with SLP_EN is soft-off, which ends the run) and
+// in ACPI mode; SLP_TYP 0 or 5 with SLP_EN is soft-off, which ends the run) and
 // the 32-bit PM timer at 0x608, 3.579545 MHz from the asking CPU's cycle.
 class AcpiPm : public Device {
 public:
@@ -637,7 +865,9 @@ public:
             else if (a < 4) en_ = (uint16_t)((en_ & ~(0xff << sh)) | b << sh);
             else if (a < 6) cnt_ = (uint16_t)((cnt_ & ~(0xff << sh)) | b << sh);
         }
-        if ((cnt_ & 0x2000) && ((cnt_ >> 10 & 7) == 5)) m->requestExit(0);
+        // soft-off: SLP_TYP 0 (what the DSDT's \_S5 says, and what OVMF
+        // writes) or 5
+        if ((cnt_ & 0x2000) && ((cnt_ >> 10 & 7) == 0 || (cnt_ >> 10 & 7) == 5)) m->requestExit(0);
         cnt_ &= (uint16_t)~0x2000;  // SLP_EN reads 0
         return Acc::Ok;
     }
