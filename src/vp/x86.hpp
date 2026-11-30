@@ -76,6 +76,16 @@ struct Seg {
 
 // An x87 register: an 80-bit extended real (64-bit significand with its
 // explicit integer bit, 15-bit exponent and sign).
+// One instruction of the decoded-instruction cache (x86fast.inc).
+struct FastIns {
+    uint64_t lin = ~0ull;           // its linear address
+    uint64_t b0 = 0, b1 = 0, m0 = 0, m1 = 0;  // its bytes, and which of them count
+    int64_t imm = 0;
+    int32_t disp = 0;
+    uint8_t kind = 0, len = 0, n = 0, op = 0, sub = 0, reg = 0, rm = 0, base = 0, index = 0, scale = 0, seg = 0, rex = 0, src = 0;
+    bool mem = false;
+};
+
 struct F80 {
     uint64_t m = 0;
     uint16_t se = 0;  // sign << 15 | exponent
@@ -170,6 +180,8 @@ struct Cpu {
     // between instructions; cleared with the translation cache.
     const uint8_t* codeHost = nullptr;
     uint64_t codeKey = ~0ull;
+    static constexpr unsigned FASTINS_N = 4096;
+    FastIns fastIns[FASTINS_N];
     void flushTlb() {
         codeKey = ~0ull;
         for (auto& f : fastR) f.key = ~0ull;

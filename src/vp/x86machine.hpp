@@ -60,6 +60,7 @@ public:
     std::function<void(const std::string&)> output = [](const std::string& s) { std::cout << s << std::flush; };
     std::function<void(unsigned, bool)> irqHook;  // setIrq: to the I/O APIC (x86dev.hpp)
     bool resetRequested = false;
+    bool fastOn = !getenv("MVPLAT_X86_NOCACHE");  // the decoded-instruction cache (x86fast.inc)
     uint64_t traceLeft = getenv("MVPLAT_X86_TRACE") ? strtoull(getenv("MVPLAT_X86_TRACE"), nullptr, 0) : 0;
 
     // Platform
@@ -893,12 +894,15 @@ public:
 
     // Linear reads and writes of 1, 2, 4 or 8 bytes, at the current
     // privilege, any alignment.
-    uint64_t rdLin(Cpu& c, uint64_t lin, unsigned n, bool user) {
+    inline __attribute__((always_inline)) uint64_t rdLin(Cpu& c, uint64_t lin, unsigned n, bool user) {
         if (!c.lma()) lin &= 0xffffffff;
         const uint64_t key = (lin >> 12) << 1 | (user ? 1 : 0);
-        Cpu::Fast& f = c.fastR[(lin >> 12) & (Cpu::FAST_N - 1)];
+        const Cpu::Fast& f = c.fastR[(lin >> 12) & (Cpu::FAST_N - 1)];
+        if (__builtin_expect(f.key == key && (lin & 0xfff) + n <= 0x1000, 1)) return ramLoad(f.host + (lin & 0xfff), n);
+        return rdLinSlow(c, lin, n, user);
+    }
+    __attribute__((noinline)) uint64_t rdLinSlow(Cpu& c, uint64_t lin, unsigned n, bool user) {
         if ((lin & 0xfff) + n <= 0x1000) {
-            if (f.key == key) return ramLoad(f.host + (lin & 0xfff), n);
             const uint64_t pa = xlate(c, lin, 0, user);
             fill(c, c.fastR, lin, user, pa, false);
             return physRead(c, pa, n);
@@ -907,12 +911,15 @@ public:
         for (unsigned i = 0; i < n; i++) v |= rdLin(c, lin + i, 1, user) << 8 * i;
         return v;
     }
-    void wrLin(Cpu& c, uint64_t lin, unsigned n, uint64_t v, bool user) {
+    inline __attribute__((always_inline)) void wrLin(Cpu& c, uint64_t lin, unsigned n, uint64_t v, bool user) {
         if (!c.lma()) lin &= 0xffffffff;
         const uint64_t key = (lin >> 12) << 1 | (user ? 1 : 0);
-        Cpu::Fast& f = c.fastW[(lin >> 12) & (Cpu::FAST_N - 1)];
+        const Cpu::Fast& f = c.fastW[(lin >> 12) & (Cpu::FAST_N - 1)];
+        if (__builtin_expect(f.key == key && (lin & 0xfff) + n <= 0x1000, 1)) { ramStore(f.host + (lin & 0xfff), v, n); return; }
+        wrLinSlow(c, lin, n, v, user);
+    }
+    __attribute__((noinline)) void wrLinSlow(Cpu& c, uint64_t lin, unsigned n, uint64_t v, bool user) {
         if ((lin & 0xfff) + n <= 0x1000) {
-            if (f.key == key) { ramStore(f.host + (lin & 0xfff), v, n); return; }
             const uint64_t pa = xlate(c, lin, 1, user);
             fill(c, c.fastW, lin, user, pa, true);
             physWrite(c, pa, n, v);
@@ -998,6 +1005,7 @@ public:
 #include "x86sys.inc"
 #include "x86sse.inc"
 #include "x86fpu.inc"
+#include "x86fast.inc"
 #if MVPLAT_X87_NATIVE
 #include "x86fpuhost.inc"
 #endif
