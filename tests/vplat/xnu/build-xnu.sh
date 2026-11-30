@@ -28,8 +28,13 @@ get "$DISPATCH_TAG" libdispatch
 
 echo "== dtrace's CTF tools"
 (cd dtrace && xcodebuild install -quiet -sdk macosx CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO -target ctfconvert -target ctfdump -target ctfmerge \
-   ARCHS=arm64 SRCROOT="$PWD" OBJROOT="$W/b/dtrace/obj" SYMROOT="$W/b/dtrace/sym" DSTROOT="$W/b/dtrace/dst")
-sudo ditto "$W/b/dtrace/dst/$TC" "$TC"
+   ARCHS=arm64 SRCROOT="$PWD" OBJROOT="$W/b/dtrace/obj" SYMROOT="$W/b/dtrace/sym" DSTROOT="$W/b/dtrace/dst" > "$W/dtrace.log" 2>&1) ||
+  { grep -n "error" "$W/dtrace.log" | head -20; exit 1; }
+for t in ctfconvert ctfdump ctfmerge; do
+  f=$(find "$W/b/dtrace/dst" -name $t -type f -perm -u+x | head -1)
+  [ -n "$f" ] || { echo "no $t built"; find "$W/b/dtrace/dst" | head -20; exit 1; }
+  sudo install -m 755 "$f" "$TC/usr/bin/$t"
+done
 
 echo "== AvailabilityVersions"
 (cd AvailabilityVersions && make install -j"$NCPU" OBJROOT="$W/b/av/obj" SYMROOT="$W/b/av/sym" DSTROOT="$W/b/av/dst")
