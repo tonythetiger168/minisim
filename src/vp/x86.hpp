@@ -166,12 +166,18 @@ struct Cpu {
         uint8_t* host = nullptr;
     };
     Fast fastR[FAST_N], fastW[FAST_N], fastX[FAST_N];
+    // The page the last instruction came from (linear page | user bit), kept
+    // between instructions; cleared with the translation cache.
+    const uint8_t* codeHost = nullptr;
+    uint64_t codeKey = ~0ull;
     void flushTlb() {
+        codeKey = ~0ull;
         for (auto& f : fastR) f.key = ~0ull;
         for (auto& f : fastW) f.key = ~0ull;
         for (auto& f : fastX) f.key = ~0ull;
     }
     void flushPage(uint64_t lin) {
+        codeKey = ~0ull;
         for (unsigned u = 0; u < 2; u++) {
             uint64_t k = (lin >> 12) << 1 | u;
             unsigned i = (unsigned)(lin >> 12) & (FAST_N - 1);

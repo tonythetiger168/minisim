@@ -288,7 +288,7 @@ uint64_t acpiTables(X86Board& b, uint64_t at) {
     sum(MADT, madtLen, 9);
     // HPET
     header(HPET, "HPET", 56, 1);
-    put(HPET + 36, 0x1af4a201, 4);  // 3 comparators, 64-bit, legacy replacement capable
+    put(HPET + 36, 0x0000a201, 4);  // as the capabilities register: 3 comparators, 64-bit, legacy replacement capable
     mem[HPET + 40] = 0; mem[HPET + 41] = 64; put(HPET + 44, 0xfed00000, 8);
     mem[HPET + 52] = 0;
     put(HPET + 53, 0x80, 2);

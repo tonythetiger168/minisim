@@ -23,16 +23,25 @@ static uint64_t msk(unsigned n) { return n >= 8 ? ~0ull : (1ull << (8 * n)) - 1;
 static uint64_t sbit(unsigned n) { return 1ull << (8 * n - 1); }
 static int64_t sext(uint64_t v, unsigned n) { return n >= 8 ? (int64_t)v : (int64_t)(v << (64 - 8 * n)) >> (64 - 8 * n); }
 
-uint8_t fb(Cpu& c, Dec& d) {
-    if (d.len >= 15) faultE(X_GP, 0);
+inline __attribute__((always_inline)) uint8_t fb(Cpu& c, Dec& d) {
     uint64_t lin = c.sg[CS].base + d.ip;
     if (!d.m64) lin &= 0xffffffff;
+    if (__builtin_expect((lin & ~0xfffull) == d.pageLin && d.len < 15, 1)) {
+        d.ip++;
+        d.len++;
+        return d.page[lin & 0xfff];
+    }
+    return fbSlow(c, d, lin);
+}
+__attribute__((noinline)) uint8_t fbSlow(Cpu& c, Dec& d, uint64_t lin) {
+    if (d.len >= 15) faultE(X_GP, 0);
     uint8_t b;
-    if ((lin & ~0xfffull) == d.pageLin) b = d.page[lin & 0xfff];
-    else {
-        const bool user = c.cpl == 3;
+    const bool user = c.cpl == 3;
+    const uint64_t key = (lin >> 12) << 1 | (user ? 1 : 0);
+    if (c.codeKey == key) {
+        d.page = c.codeHost;
+    } else {
         Cpu::Fast& f = c.fastX[(lin >> 12) & (Cpu::FAST_N - 1)];
-        const uint64_t key = (lin >> 12) << 1 | (user ? 1 : 0);
         if (f.key != key) {
             const uint64_t pa = xlate(c, lin, 2, user);
             fill(c, c.fastX, lin, user, pa, false);
@@ -44,14 +53,25 @@ uint8_t fb(Cpu& c, Dec& d) {
             }
         }
         d.page = f.host;
-        d.pageLin = lin & ~0xfffull;
-        b = d.page[lin & 0xfff];
+        c.codeHost = f.host;
+        c.codeKey = key;
     }
+    d.pageLin = lin & ~0xfffull;
+    b = d.page[lin & 0xfff];
     d.ip++;
     d.len++;
     return b;
 }
 uint64_t imm(Cpu& c, Dec& d, unsigned n) {
+    uint64_t lin = c.sg[CS].base + d.ip;
+    if (!d.m64) lin &= 0xffffffff;
+    if ((lin & ~0xfffull) == d.pageLin && (lin & 0xfff) + n <= 0x1000 && d.len + n <= 15) {
+        uint64_t v = 0;
+        memcpy(&v, d.page + (lin & 0xfff), n);
+        d.ip += n;
+        d.len += n;
+        return v;
+    }
     uint64_t v = 0;
     for (unsigned i = 0; i < n; i++) v |= (uint64_t)fb(c, d) << 8 * i;
     return v;
@@ -367,6 +387,7 @@ void step(Cpu& c) {
     const bool big = d.m64 || c.sg[CS].D();
     d.os = big ? 4 : 2;
     d.as = d.m64 ? 8 : big ? 4 : 2;
+    if ((c.codeKey & 1) == (c.cpl == 3 ? 1u : 0u)) { d.page = c.codeHost; d.pageLin = c.codeKey >> 1 << 12; }
     c.intShadow = false;
     try {
         exec(c, d);

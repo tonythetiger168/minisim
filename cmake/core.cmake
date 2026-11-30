@@ -150,7 +150,15 @@ set(MINISIM_CORE_VP_HEADERS
     vector.inc
     vcrypto.inc
     virtio.hpp
-    wtrack.hpp)
+    wtrack.hpp
+    x86.hpp
+    x86dev.hpp
+    x86exec.inc
+    x86fpu.inc
+    x86fpuhost.inc
+    x86machine.hpp
+    x86sse.inc
+    x86sys.inc)
 list(TRANSFORM MINISIM_CORE_VP_HEADERS PREPEND ${CMAKE_SOURCE_DIR}/src/vp/
      OUTPUT_VARIABLE MINISIM_CORE_VP_HEADER_PATHS)
 install(FILES ${MINISIM_CORE_VP_HEADER_PATHS}

@@ -170,6 +170,12 @@ void x87(Cpu& c, Dec& d, uint8_t b) {
         c.fop = (uint16_t)((b & 7) << 8 | (d.mod << 6) | (op << 3) | (d.rm & 7));
         c.fip = d.start;
     }
+#if MVPLAT_X87_NATIVE
+    if (d.mem ? x87HostMem(c, d, b, op) : x87HostReg(c, b, 0xc0 | op << 3 | i)) {
+        if (d.mem) c.fdp = eaOff(d);
+        return;
+    }
+#endif
     if (d.mem) {
         c.fdp = eaOff(d);
         switch (b) {
@@ -389,9 +395,10 @@ void fstenv(Cpu& c, Dec& d) {
         }
         tag |= (uint16_t)(t << (2 * r));
     }
-    wrM(c, d, w, c.fcw);
-    wrM(c, d, w, c.fsw, w);
-    wrM(c, d, w, tag, 2 * w);
+    const uint64_t hi = w == 4 ? 0xffff0000u : 0;  // the reserved halves read as ones, as on hardware
+    wrM(c, d, w, c.fcw | hi);
+    wrM(c, d, w, c.fsw | hi, w);
+    wrM(c, d, w, tag | hi, 2 * w);
     wrM(c, d, w, c.fip & msk(w), 3 * w);
     wrM(c, d, w, (uint64_t)c.fop << 16 & (w == 4 ? 0x07ff0000 : 0), 4 * w);
     wrM(c, d, w, c.fdp & msk(w), 5 * w);

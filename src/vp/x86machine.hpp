@@ -229,6 +229,17 @@ public:
             }
             if (c.halted) { c.cycle = std::min(end, c.apic.timerFire > c.cycle ? c.apic.timerFire : end); continue; }
             ran = true;
+            if (!traceLeft) {
+                // the common case: straight-line instructions up to the next timer event
+                while (c.cycle < end && c.cycle < c.apic.timerFire) {
+                    step(c);
+                    c.cycle++;
+                    c.insns++;
+                    if (c.pending.load(std::memory_order_relaxed) || c.nmiPending || c.halted || exit_ || resetRequested) break;
+                }
+                if (resetRequested) break;
+                continue;
+            }
             if (traceLeft) {
                 traceLeft--;
                 fprintf(stderr, "x86 %u: [%x %llx] %04x:%016llx rax=%llx rcx=%llx rdx=%llx rbx=%llx rsp=%llx rbp=%llx rsi=%llx rdi=%llx fl=%llx\n", c.id, c.sg[CS].attr, (unsigned long long)c.efer, c.sg[CS].sel,
@@ -256,8 +267,8 @@ public:
                 if (level) Lapic::setBit(t.apic.tmr, vec); else Lapic::clrBit(t.apic.tmr, vec);
                 break;
             case 4: t.nmiPending = true; break;
-            case 5: t.initPending = true; break;
-            case 6: if (t.waitSipi && t.sipiVector < 0) t.sipiVector = (int)vec; break;
+            case 5: t.initPending = true; t.sipiVector = -1; break;  // a STARTUP after it, before the processor runs, still counts
+            case 6: if ((t.waitSipi || t.initPending) && t.sipiVector < 0) t.sipiVector = (int)vec; break;
             default: return;  // SMI, ExtINT: none here
         }
         t.halted = t.halted && true;
@@ -316,7 +327,14 @@ public:
             a.timerFire = cyc <= (int64_t)c.cycle ? c.cycle : (uint64_t)cyc;
             return;
         }
-        a.timerFire = a.initCount ? a.timerStart + (uint64_t)a.initCount * apicDivisor(a) : UINT64_MAX;
+        if (!a.initCount) { a.timerFire = UINT64_MAX; return; }
+        const uint64_t per = (uint64_t)a.initCount * apicDivisor(a);
+        uint64_t f = a.timerStart + per;
+        if (f <= c.cycle) {
+            if (mode == 1) f = c.cycle + per - (c.cycle - a.timerStart) % per;  // periodic: the next boundary
+            else f = UINT64_MAX;  // one-shot: it counted down to 0 already
+        }
+        a.timerFire = f;
     }
     uint32_t apicCurrent(const Cpu& c) const {
         const Lapic& a = c.apic;
@@ -443,8 +461,9 @@ public:
                 c.apicBase = apicBase;
                 c.apic.id = keep.id;
                 c.apic.x2 = keep.x2;
+                const int sipi = c.sipiVector;  // a STARTUP that came after the INIT
                 c.waitSipi = true;
-                c.sipiVector = -1;
+                c.sipiVector = sipi;
             }
         }
         if (c.waitSipi) {
@@ -979,6 +998,9 @@ public:
 #include "x86sys.inc"
 #include "x86sse.inc"
 #include "x86fpu.inc"
+#if MVPLAT_X87_NATIVE
+#include "x86fpuhost.inc"
+#endif
 };
 
 }  // namespace x86
