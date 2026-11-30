@@ -27,7 +27,7 @@ get "$AV_TAG" AvailabilityVersions
 get "$DISPATCH_TAG" libdispatch
 
 echo "== dtrace's CTF tools"
-(cd dtrace && xcodebuild install -quiet -sdk macosx -target ctfconvert -target ctfdump -target ctfmerge \
+(cd dtrace && xcodebuild install -quiet -sdk macosx CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO -target ctfconvert -target ctfdump -target ctfmerge \
    ARCHS=arm64 SRCROOT="$PWD" OBJROOT="$W/b/dtrace/obj" SYMROOT="$W/b/dtrace/sym" DSTROOT="$W/b/dtrace/dst")
 sudo ditto "$W/b/dtrace/dst/$TC" "$TC"
 
@@ -41,7 +41,7 @@ echo "== XNU headers"
 sudo ditto "$W/b/hdrs/dst" "$SDK"
 
 echo "== libfirehose_kernel"
-(cd libdispatch && xcodebuild install -quiet -sdk macosx ARCHS=x86_64 VALID_ARCHS=x86_64 -target libfirehose_kernel \
+(cd libdispatch && xcodebuild install -quiet -sdk macosx CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ARCHS=x86_64 VALID_ARCHS=x86_64 -target libfirehose_kernel \
    PRODUCT_NAME=firehose_kernel SRCROOT="$PWD" OBJROOT="$W/b/fh/obj" SYMROOT="$W/b/fh/sym" DSTROOT="$W/b/fh/dst")
 sudo ditto "$W/b/fh/dst/usr/local" "$SDK/usr/local"
 
