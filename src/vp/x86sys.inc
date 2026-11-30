@@ -519,6 +519,17 @@ void cpuid(Cpu& c) {
             dx = c.apic.id;
             break;
         }
+        case 4: {  // the caches (a model of none in particular): 32 KiB L1 data and
+                   // code, 8-way; 1 MiB L2, 16-way; 64-byte lines; one per core
+            struct K { unsigned type, level, ways, sets; };
+            static const K k[] = {{1, 1, 8, 64}, {2, 1, 8, 64}, {3, 2, 16, 1024}};
+            if (sub < 3) {
+                a = k[sub].type | k[sub].level << 5 | 1u << 8 | (std::min(n, 64u) - 1) << 26;
+                b = (k[sub].ways - 1) << 22 | 63;
+                cx = k[sub].sets - 1;
+            }
+            break;
+        }
         case 0xd:
             if (!feat.xsave) break;
             if (sub == 0) { a = (uint32_t)xcr0Mask(); b = xsaveSize(c.xcr0); cx = xsaveSize(xcr0Mask()); }
@@ -541,6 +552,7 @@ void cpuid(Cpu& c) {
         case 0x80000002: str("mvplat virtual x", a, b, cx, dx); break;
         case 0x80000003: str("86-64 processor", a, b, cx, dx); break;
         case 0x80000004: break;
+        case 0x80000006: cx = 1024u << 16 | 8u << 12 | 64; break;  // L2: 1 MiB, 16-way, 64-byte lines
         case 0x80000007: dx = 1u << 8; break;  // invariant TSC
         case 0x80000008: a = 40 | 48u << 8; break;
         default: break;

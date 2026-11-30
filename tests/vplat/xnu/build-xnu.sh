@@ -65,6 +65,8 @@ for h in TrustCache/API.h CodeSignature/Entitlements.h; do
   sudo cp "$HERE/stub/$h" "$SDK/usr/local/include/kernel/$h"
 done
 
+python3 "$HERE/patch-xnu.py" "$W/xnu"
+
 echo "== XNU (X86_64 DEVELOPMENT)"
 rc=0
 (cd xnu && make -k -j"$NCPU" SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT BUILD_WERROR=0 \

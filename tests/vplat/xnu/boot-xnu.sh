@@ -8,7 +8,7 @@ K=${2:?kernel}
 OUT=${3:?outdir}
 mkdir -p "$OUT"
 CYCLES=${XNU_CYCLES:-20000000000}
-ARGS=${XNU_ARGS:--v serial=3 debug=0x8 keepsyms=1 cpus=1}
+ARGS=${XNU_ARGS:--v serial=3 debug=0x8 keepsyms=1 cpus=1 -nomsr35h}
 for mode in "" nojit; do
   log="$OUT/boot${mode:+-$mode}.log"
   echo "== mvplat -kernel kernel.development ${mode:+(MVPLAT_X86_NOJIT=1)} -append \"$ARGS\""
