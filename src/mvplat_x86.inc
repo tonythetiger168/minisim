@@ -398,6 +398,24 @@ void x86FwCfgSetup(X86Board& b) {
     f.file("etc/acpi/tables", T.tables);
     f.file("etc/acpi/rsdp", T.rsdp);
     f.file("etc/table-loader", T.loader());
+    // SMBIOS: the machine's name, processors, memory
+    SmbiosInfo si;
+    si.cpus = (unsigned)m.cpus.size();
+    si.mhz = (unsigned)std::min<uint64_t>(65535, 1000000 / m.cyclePs_);
+    si.ram.push_back({0, b.ramLow});
+    if (b.ramHigh) si.ram.push_back({4ull << 30, b.ramHigh});
+    {
+        Cpu& c = *m.cpus[0];
+        const uint64_t r0 = c.r[0], r1 = c.r[1], r2 = c.r[2], r3 = c.r[3];
+        c.r[0] = 1; c.r[1] = 0;
+        m.cpuid(c);
+        si.cpuid1Eax = (uint32_t)c.r[0];
+        si.cpuid1Edx = (uint32_t)c.r[2];
+        c.r[0] = r0; c.r[1] = r1; c.r[2] = r2; c.r[3] = r3;
+    }
+    SmbiosTables S = buildSmbios(si);
+    f.file("etc/smbios/smbios-tables", S.tables);
+    f.file("etc/smbios/smbios-anchor", S.anchor);
 }
 
 // Firmware (-bios): the image at the top of 4 GiB, writable (OVMF then

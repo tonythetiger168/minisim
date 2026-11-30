@@ -160,6 +160,7 @@ set(MINISIM_CORE_VP_HEADERS
     x86avx.inc
     x86flash.hpp
     x86fwcfg.hpp
+    x86smbios.hpp
     x86jit.hpp
     x86jit.inc
     x86fpu.inc

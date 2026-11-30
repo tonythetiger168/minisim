@@ -556,6 +556,16 @@ if [ -n "$OVMF" ]; then
     if [ $rc = 0 ] && grep -aq "NVME DISK" x86nvboot.out && grep -aq "^EFI-APP-OK" x86nvboot.out; then
       ok "x86-64: OVMF boots \\EFI\\BOOT\\BOOTX64.EFI from an NVMe disk"
     else bad "x86-64: NVMe boot (exit $rc)"; tail -c 1500 x86nvboot.out | sed 's/^/      /'; fi
+    # the SMBIOS tables (fw_cfg etc/smbios/*) as the UEFI shell shows them
+    printf 'smbiosview -t 1\r\nsmbiosview -t 4\r\nsmbiosview -t 17\r\nreset -s\r\n' > startup.nsh
+    python3 "$T/x86/mkfat.py" x86sm.img STARTUP.NSH=startup.nsh
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 20000000000 -harts 2 -sata x86sm.img < /dev/null > x86sm.raw 2>&1; rc=$?
+    tr -d '\r' < x86sm.raw > x86sm.out
+    if [ $rc = 0 ] && grep -aq "_SM3_" x86sm.out && grep -aq "ProductName: mvplat x86-64 PC" x86sm.out &&
+       grep -aq "Socket Designation: CPU 1" x86sm.out && grep -aq "Processor Version: MvplatX86CPU" x86sm.out &&
+       grep -aq "Device Locator: DIMM 0" x86sm.out; then
+      ok "x86-64: SMBIOS 3.0 tables (system, a processor per CPU, memory) reach the firmware"
+    else bad "x86-64: SMBIOS (exit $rc)"; tail -c 1500 x86sm.out | sed 's/^/      /'; fi
     # a reset restarts the firmware: the first boot sets a UEFI variable and
     # leaves a file on the disk, then resets; the second finds both
     G=7d3e5c1a-2b4f-4c6d-9e8f-0a1b2c3d4e5f
@@ -810,10 +820,12 @@ if [ -n "${MVPLAT_X86_KERNEL:-}" ] && [ -n "${MVPLAT_X86_BUSYBOX:-}" ] && comman
   fi
   if [ -n "$OVMF" ]; then
     "$MVPLAT" -bios "$OVMF" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q \
-      -max-cycles 30000000000 -input-at 8:"echo uefi \$((6*7)); poweroff -f
+      -max-cycles 30000000000 -input-at 8:"echo uefi \$((6*7)); echo dmi=\$(cat /sys/class/dmi/id/sys_vendor)/\$(cat /sys/class/dmi/id/product_name); poweroff -f
 " > linux-x86-uefi.out 2>&1; rc=$?
     grep -aq "^uefi 42" linux-x86-uefi.out && ok "x86-64: OVMF boots the same Linux through its EFI stub (ACPI tables from fw_cfg)" ||
       { bad "x86-64: Linux through OVMF (exit $rc)"; tail -20 linux-x86-uefi.out | sed 's/^/      /'; }
+    grep -aq "^dmi=minisim/mvplat x86-64 PC" linux-x86-uefi.out && ok "x86-64: Linux reads the machine's name from the SMBIOS tables (DMI)" ||
+      { bad "x86-64: SMBIOS in Linux"; grep -a "DMI\|SMBIOS\|dmi=" linux-x86-uefi.out | sed 's/^/      /'; }
   fi
 else
   echo "skip  Linux x86-64: set MVPLAT_X86_KERNEL and MVPLAT_X86_BUSYBOX (tests/vplat/get-linux-x86.sh fetches them)"

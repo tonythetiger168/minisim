@@ -1033,6 +1033,13 @@ a triple fault) restarts the system as a real reboot: every device back
 to its power-on state, memory and disk writes kept, the first processor at
 the reset vector; `-no-reboot` ends the run instead (as without firmware).
 
+SMBIOS 3.0 tables (`src/vp/x86smbios.hpp`, DMTF DSP0134) go to the
+firmware through fw_cfg (`etc/smbios/smbios-tables`, `smbios-anchor`): the
+system ("minisim", "mvplat x86-64 PC"), the chassis, a processor per CPU
+(CPUID leaf 1 as its ID, "MvplatX86CPU"), the memory array with a device
+and an address range for each RAM range, boot status. The UEFI shell's
+`smbiosview` lists them and Linux's DMI reads them.
+
 Not yet on x86-64: AVX-512, USB, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
