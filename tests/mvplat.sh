@@ -512,9 +512,43 @@ for f in /usr/share/ovmf/OVMF.fd /usr/share/OVMF/OVMF.fd /usr/share/qemu/OVMF.fd
   [ -z "$OVMF" ] && [ -f "$f" ] && OVMF=$f
 done
 if [ -n "$OVMF" ]; then
-  "$MVPLAT" -bios "$OVMF" -q -max-cycles 8000000000 < /dev/null > x86ovmf.out 2>&1; rc=$?
+  "$MVPLAT" -bios "$OVMF" -q -max-cycles 9000000000 -keys-at "7:ver
+" < /dev/null > x86ovmf.out 2>&1; rc=$?
   if grep -aq "UEFI Interactive Shell" x86ovmf.out; then ok "x86-64: OVMF (UEFI) starts at the reset vector and reaches the UEFI shell"
   else bad "x86-64: OVMF (exit $rc)"; tail -c 1500 x86ovmf.out | sed 's/^/      /'; fi
+  [ "$(grep -ac "UEFI Interactive Shell" x86ovmf.out)" -ge 2 ] && ok "x86-64: the UEFI shell runs 'ver' typed on the PS/2 keyboard" ||
+    bad "x86-64: PS/2 keys to the UEFI shell"
+  # a FAT disk on the SATA controller with startup.nsh, which the shell runs;
+  # a CD on the last port; the GOP picture
+  printf 'echo SATA-FAT-OK\r\ntype fs0:\\hello.txt\r\nreset -s\r\n' > startup.nsh
+  printf 'read from the SATA disk\r\n' > hello.txt
+  head -c 2097152 /dev/zero > x86cd.iso
+  if command -v python3 > /dev/null 2>&1 && python3 "$T/x86/mkfat.py" x86fat.img STARTUP.NSH=startup.nsh HELLO.TXT=hello.txt; then
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -sata x86fat.img -cdrom x86cd.iso -screen x86gop.ppm < /dev/null > x86sata.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "^read from the SATA disk" x86sata.out; then
+      ok "x86-64: OVMF reads a FAT disk on the AHCI controller, runs its startup.nsh and powers off"
+    else bad "x86-64: AHCI disk under OVMF (exit $rc)"; tail -c 1500 x86sata.out | sed 's/^/      /'; fi
+    if [ "$(head -c 16 x86gop.ppm 2>/dev/null | tr '\n' ' ')" = "P6 1280 800 255 " ] && [ "$(tail -c +17 x86gop.ppm | tr -d '\000' | wc -c)" -gt 1000 ]; then
+      ok "x86-64: the display adapter gives OVMF a GOP; its picture is written with -screen"
+    else bad "x86-64: the GOP picture"; fi
+    # the same FAT disk as an NVMe namespace
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -nvme x86fat.img < /dev/null > x86nvme.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "^read from the SATA disk" x86nvme.out; then
+      ok "x86-64: OVMF reads the FAT disk on an NVMe controller (-nvme) and runs its startup.nsh"
+    else bad "x86-64: NVMe disk under OVMF (exit $rc)"; tail -c 1500 x86nvme.out | sed 's/^/      /'; fi
+    # booting a UEFI application from a CD (El Torito) and from the NVMe
+    # disk's \EFI\BOOT\BOOTX64.EFI; it prints and shuts the machine down
+    python3 "$T/x86/mkefi.py" x86boot.efi EFI-APP-OK && python3 "$T/x86/mkfat.py" x86esp.img EFI/BOOT/BOOTX64.EFI=x86boot.efi &&
+      python3 "$T/x86/mkiso.py" x86boot.iso x86esp.img
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -cdrom x86boot.iso < /dev/null > x86cdboot.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "DVD-ROM" x86cdboot.out && grep -aq "^EFI-APP-OK" x86cdboot.out; then
+      ok "x86-64: OVMF boots a UEFI application from a CD (El Torito) on the SATA CD drive"
+    else bad "x86-64: CD boot (exit $rc)"; tail -c 1500 x86cdboot.out | sed 's/^/      /'; fi
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -nvme x86esp.img < /dev/null > x86nvboot.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "NVME DISK" x86nvboot.out && grep -aq "^EFI-APP-OK" x86nvboot.out; then
+      ok "x86-64: OVMF boots \\EFI\\BOOT\\BOOTX64.EFI from an NVMe disk"
+    else bad "x86-64: NVMe boot (exit $rc)"; tail -c 1500 x86nvboot.out | sed 's/^/      /'; fi
+  fi
 else
   echo "skip  x86-64 UEFI: install ovmf or set MVPLAT_X86_OVMF"
 fi
@@ -724,11 +758,27 @@ if [ -n "${MVPLAT_X86_KERNEL:-}" ] && [ -n "${MVPLAT_X86_BUSYBOX:-}" ] && comman
     "f:init:$T/busybox_init.sh"
   head -c 65536 /dev/zero > x86disk.img; printf MVPLATDISK | dd of=x86disk.img conv=notrunc 2> /dev/null
   "$MVPLAT" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q -disk x86disk.img \
-    -max-cycles 20000000000 -input-at 3:"echo x86 \$((6*7)); mount -t devtmpfs d /dev; head -c 10 /dev/vda; echo; poweroff -f
-" > linux-x86.out 2>&1; rc=$?
+    -max-cycles 20000000000 -input-at 3:"echo x86 \$((6*7)); mount -t devtmpfs d /dev; head -c 10 /dev/vda; echo; dd if=/dev/input/event0 bs=24 count=2 2>/dev/null | od -An -tx1; poweroff -f
+" -keys-at 3.5:a > linux-x86.out 2>&1; rc=$?
   expect "Linux x86-64 and a BusyBox shell on 2 processors" 0 linux-x86.out "shell on x86_64, 2 harts"
   grep -q "^x86 42" linux-x86.out && ok "the x86-64 shell runs what is typed" || { bad "the x86-64 shell"; sed 's/^/      /' linux-x86.out | tail -20; }
   grep -q "^MVPLATDISK" linux-x86.out && ok "x86-64: Linux reads virtio-blk (-disk)" || bad "x86-64: virtio-blk"
+  grep -q "01 00 1e 00 01 00 00 00" linux-x86.out && ok "x86-64: Linux's atkbd gets the key typed on the PS/2 keyboard (KEY_A pressed)" ||
+    { bad "x86-64: PS/2 keyboard in Linux"; grep -a "i8042\|serio\|input:" linux-x86.out | sed 's/^/      /'; }
+  # the AHCI and NVMe drivers (modules of this kernel): read, write back, read
+  # again after dropping the page cache; interrupts are MSIs
+  if [ -n "${MVPLAT_X86_MODULES:-}" ]; then
+    python3 "$T/mkcpio.py" bbx86m.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt d:lib "f:bin/busybox:$MVPLAT_X86_BUSYBOX" \
+      "f:init:$T/busybox_init.sh" $(for m in nvme-auth nvme-core nvme libahci ahci; do echo "f:lib/$m.ko:$MVPLAT_X86_MODULES/$m.ko"; done)
+    cp x86disk.img x86nv.img; printf NVMEDISK1 | dd of=x86nv.img conv=notrunc 2> /dev/null
+    "$MVPLAT" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86m.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q \
+      -nvme x86nv.img -sata x86disk.img -max-cycles 30000000000 -input-at 3:"mount -t devtmpfs d /dev; for m in nvme-auth nvme-core nvme libahci ahci; do insmod /lib/\$m.ko; done; sleep 1; echo N=\$(head -c 9 /dev/nvme0n1) S=\$(head -c 10 /dev/sda); echo hello > /mnt/x; for d in nvme0n1 sda; do dd if=/mnt/x of=/dev/\$d bs=512 seek=5 conv=sync 2>/dev/null; done; sync; echo 3 > /proc/sys/vm/drop_caches; for d in nvme0n1 sda; do echo \$d=\$(dd if=/dev/\$d bs=512 skip=5 count=1 2>/dev/null | head -c 5); done; grep -c MSI /proc/interrupts; poweroff -f
+" > linux-x86-disks.out 2>&1; rc=$?
+    grep -q "^N=NVMEDISK1 S=MVPLATDISK" linux-x86-disks.out && ok "x86-64: Linux's nvme and ahci drivers read their disks" ||
+      { bad "x86-64: Linux nvme/ahci (exit $rc)"; tail -20 linux-x86-disks.out | sed 's/^/      /'; }
+    grep -q "^nvme0n1=hello" linux-x86-disks.out && grep -q "^sda=hello" linux-x86-disks.out &&
+      ok "x86-64: Linux writes both disks and reads the data back from them" || bad "x86-64: Linux disk writes"
+  fi
   if [ -n "$OVMF" ]; then
     "$MVPLAT" -bios "$OVMF" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q \
       -max-cycles 30000000000 -input-at 8:"echo uefi \$((6*7)); poweroff -f

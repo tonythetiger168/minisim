@@ -4,7 +4,10 @@
 # BusyBox, from the Ubuntu archive. They are test inputs, run inside mvplat;
 # nothing of them is shipped.
 #   tests/vplat/get-linux-x86.sh DIR      -> DIR/bzImage-x86, DIR/busybox-x86
-# Then: MVPLAT_X86_KERNEL=DIR/bzImage-x86 MVPLAT_X86_BUSYBOX=DIR/busybox-x86 ctest -R mvplat
+#   tests/vplat/get-linux-x86.sh DIR mods -> also DIR/mods-x86/*.ko: the kernel's
+#        AHCI and NVMe drivers (modules in this kernel; needs zstd)
+# Then: MVPLAT_X86_KERNEL=DIR/bzImage-x86 MVPLAT_X86_BUSYBOX=DIR/busybox-x86
+#       [MVPLAT_X86_MODULES=DIR/mods-x86] ctest -R mvplat
 set -e
 dir=${1:?usage: get-linux-x86.sh DIR}
 mkdir -p "$dir"
@@ -20,4 +23,15 @@ bb=busybox-static_1.36.1-6ubuntu3.1_amd64.deb
 dpkg-deb -x "$bb" x
 cp x/usr/bin/busybox busybox-x86
 rm -rf x
+if [ "${2:-}" = mods ]; then
+  md=linux-modules-6.8.0-71-generic_6.8.0-71.71_amd64.deb
+  [ -f "$md" ] || curl -fsSL -o "$md" "http://archive.ubuntu.com/ubuntu/pool/main/l/linux/$md"
+  dpkg-deb -x "$md" x
+  mkdir -p mods-x86
+  for m in nvme-auth nvme-core nvme libahci ahci; do
+    f=$(find x -name "$m.ko.zst" | head -1)
+    zstd -q -d -f "$f" -o "mods-x86/$m.ko"
+  done
+  rm -rf x
+fi
 echo "$dir/bzImage-x86 $dir/busybox-x86"

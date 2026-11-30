@@ -855,6 +855,8 @@ mvplat prog.elf                         # bare metal: 64-bit mode, ring 0
 mvplat prog.elf -harts 4                # four processors; INIT and STARTUP wake 1 to 3
 mvplat -kernel bzImage -initrd root.cpio -append "console=ttyS0" -harts 2 -disk root.img
 mvplat -bios OVMF.fd                    # UEFI firmware: to the UEFI shell on COM1
+mvplat -bios OVMF.fd -keys-at "7:ver
+"                                       # ... and type on the PS/2 keyboard
 mvplat -bios OVMF.fd -kernel bzImage -initrd root.cpio -append "console=ttyS0"   # Linux through UEFI
 ```
 
@@ -889,10 +891,13 @@ vendor `MvplatX86CPU` and the brand "mvplat virtual x86-64 processor".
   priority, level-triggered EOIs to the I/O APIC, LINT1 as NMI.
 - **The PC.** RAM below 2 GiB and above 4 GiB, an I/O APIC with 24 pins,
   an HPET (3 timers at 100 MHz, legacy routing), the 8254 PIT and port
-  0x61, CMOS with the real-time clock (2026-01-01 at power-on), the 8042's
-  reset line, port 0xcf9, COM1 (a 16550 with FIFOs and loopback) on IRQ 4,
+  0x61, CMOS with the real-time clock (2026-01-01 at power-on),
+  port 0xcf9, COM1 (a 16550 with FIFOs and loopback) on IRQ 4,
   the ACPI fixed hardware at 0x600 (PM1 event and control blocks, the PM
-  timer, soft-off), and the two 8259s (cascaded, edge or level by ICW1 or
+  timer, soft-off), the 8042 keyboard controller with a PS/2 keyboard
+  (scan code set 2, translated to set 1 when the controller byte says so)
+  and a PS/2 mouse (with the wheel mouse ID) on IRQ 1 and 12, port 0x92,
+  and the two 8259s (cascaded, edge or level by ICW1 or
   the registers at 0x4d0, rotation, special mask, poll), whose output
   reaches the first processor through LINT0 set to ExtINT (virtual wire
   mode) or while its APIC is off; every ISA interrupt goes to both the
@@ -979,8 +984,41 @@ same Ubuntu kernel to its shell through UEFI. `pc` checks the 8259s
 through LINT0, PCI configuration space and fw_cfg; the OVMF tests run when
 the `ovmf` package is installed (or `MVPLAT_X86_OVMF` names an image).
 
-Not yet on x86-64: AVX and later, PCI devices (AHCI, NVMe, a display), PS/2
-input, a flash device for UEFI variables, the commit log, the gdb server and
+- **Display** (`src/vp/x86vga.hpp`, PCI 00:01.0). A display adapter with a
+  16 MiB linear framebuffer (BAR0) and the Bochs "DISPI" mode registers
+  in a register BAR (BAR2), with the IDs 1234:1111 that OVMF's video
+  driver takes: OVMF gives a UEFI GOP on it (1280 x 800, 32 bits). The
+  picture goes to a PPM file at the end of the run (`-screen FILE`) and,
+  while it changes, every simulated second (`-frames PREFIX`).
+- **SATA** (`src/vp/x86ahci.hpp`, PCI 00:1f.2). An AHCI 1.3.1 controller
+  with 6 ports: ATA disks from `-sata FILE` (up to 5; READ / WRITE DMA and
+  PIO, 28- and 48-bit, IDENTIFY, FLUSH, the power commands; no NCQ) and an
+  ATAPI CD/DVD drive from `-cdrom FILE` on the last port (INQUIRY, READ
+  CAPACITY, READ (10) / (12), READ TOC, GET CONFIGURATION, MODE SENSE, the
+  sense data), port reset and signatures, the received-FIS area, INTx or
+  MSI. Images are mapped; writes stay in the run unless `-disk-write`.
+- **NVMe** (`src/vp/x86nvme.hpp`, PCI 00:03.0 onwards). One NVM Express 1.4
+  controller per `-nvme FILE` (up to 8), one namespace each: the admin
+  queue and up to 16 I/O queue pairs, Identify (controller, namespace,
+  active list, descriptors), queue create / delete, Get / Set Features,
+  Get Log Page, Abort, asynchronous events (held); READ, WRITE, FLUSH,
+  Dataset Management and Write Zeroes with PRP lists; INTx or MSI, with the
+  interrupt mask registers. Images as for `-sata`.
+
+`-keys-at S:TEXT` types TEXT on the PS/2 keyboard at S simulated seconds
+(letters, digits, punctuation with shift, space, Enter for a newline, Tab,
+Backspace, Esc). The DSDT lists the keyboard, mouse, clock and COM1 behind
+the LPC bridge, and the HPET.
+
+OVMF finds a FAT disk on the SATA controller or on an NVMe controller,
+runs its `startup.nsh` and powers off (`tests/vplat/x86/mkfat.py` makes the
+image). It boots a UEFI application from a CD (El Torito) and from
+`\EFI\BOOT\BOOTX64.EFI` on an NVMe disk (`tests/vplat/x86/mkefi.py`,
+`mkiso.py`). Linux's ahci and nvme drivers (modules in Ubuntu's kernel:
+`tests/vplat/get-linux-x86.sh DIR mods` fetches them, `MVPLAT_X86_MODULES`
+names the directory) read and write both disks with MSIs.
+
+Not yet on x86-64: AVX and later, USB, a flash device for UEFI variables, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
 ## Limits / Not yet
