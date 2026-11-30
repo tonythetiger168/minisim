@@ -13,7 +13,7 @@ for mode in "" nojit; do
   log="$OUT/boot${mode:+-$mode}.log"
   echo "== mvplat -kernel kernel.development ${mode:+(MVPLAT_X86_NOJIT=1)} -append \"$ARGS\""
   if [ "$mode" = nojit ]; then export MVPLAT_X86_NOJIT=1; fi
-  timeout 3000 "$MV" -kernel "$K" -append "$ARGS" -max-cycles "$CYCLES" < /dev/null > "$log" 2>&1
+  perl -e 'alarm shift; exec @ARGV' 3000 "$MV" -kernel "$K" -append "$ARGS" -max-cycles "$CYCLES" < /dev/null > "$log" 2>&1
   echo "exit $?, $(wc -l < "$log") lines"
   tr -d '\r' < "$log" | tail -60
   grep -a -m5 -i "panic" "$log" || true
