@@ -688,13 +688,15 @@ else
 fi
 
 # Linux on x86-64: Ubuntu's amd64 kernel and BusyBox on the built-in PC
-# (tests/vplat/get-linux-x86.sh fetches them).
+# (tests/vplat/get-linux-x86.sh fetches them). The input waits for the shell
+# (-input-at): the 8250 driver's probe turns the receive interrupt on and
+# then empties the FIFO, which would drop text given with -input.
 if [ -n "${MVPLAT_X86_KERNEL:-}" ] && [ -n "${MVPLAT_X86_BUSYBOX:-}" ] && command -v python3 > /dev/null 2>&1; then
   python3 "$T/mkcpio.py" bbx86.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt "f:bin/busybox:$MVPLAT_X86_BUSYBOX" \
     "f:init:$T/busybox_init.sh"
   head -c 65536 /dev/zero > x86disk.img; printf MVPLATDISK | dd of=x86disk.img conv=notrunc 2> /dev/null
   "$MVPLAT" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q -disk x86disk.img \
-    -input "echo x86 \$((6*7)); mount -t devtmpfs d /dev; head -c 10 /dev/vda; echo; poweroff -f
+    -max-cycles 20000000000 -input-at 3:"echo x86 \$((6*7)); mount -t devtmpfs d /dev; head -c 10 /dev/vda; echo; poweroff -f
 " > linux-x86.out 2>&1; rc=$?
   expect "Linux x86-64 and a BusyBox shell on 2 processors" 0 linux-x86.out "shell on x86_64, 2 harts"
   grep -q "^x86 42" linux-x86.out && ok "the x86-64 shell runs what is typed" || { bad "the x86-64 shell"; sed 's/^/      /' linux-x86.out | tail -20; }
