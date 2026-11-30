@@ -57,6 +57,14 @@ __attribute__((noinline)) static uint64_t mix(uint64_t s) {
     __asm__ volatile("incb %0\n decw %1\n negl %2\n setge %3\n notw %4"
                      : "+m"(((volatile uint8_t*)gbuf)[9]), "+m"(((volatile uint16_t*)gbuf)[9]), "+m"(((volatile uint32_t*)gbuf)[7]),
                        "=m"(((volatile uint8_t*)gbuf)[33]), "+m"(((volatile uint16_t*)gbuf)[21]) : : "cc");
+    // shifts by constants: the flags each leaves (AF and OF as the interpreter has them)
+    {
+        uint64_t f1, f2, f3, f4, f5, x = m | 0x8001;
+        __asm__ volatile("shl $3, %0\n pushfq\n pop %1\n shrl $1, %k0\n pushfq\n pop %2\n sarw $5, %w0\n pushfq\n pop %3\n"
+                         " shlb $1, %b0\n pushfq\n pop %4\n shl $63, %0\n pushfq\n pop %5"
+                         : "+r"(x), "=r"(f1), "=r"(f2), "=r"(f3), "=r"(f4), "=r"(f5) : : "cc");
+        m ^= x ^ ((f1 & 0x8d5) | (f2 & 0x8d5) << 12 | (f3 & 0x8d5) << 24 | (f4 & 0x8d5) << 36 | (f5 & 0x8d5) << 48);
+    }
     // a call and a jump through a register and through memory
     static uint64_t (*volatile fp)(uint64_t, uint64_t) = helper;
     m += fp(a, d);
@@ -97,6 +105,9 @@ void pfRmw(uint64_t x, uint64_t y, volatile uint32_t* p);
 // ------------------------------------------------ code rewritten in its block
 // mov %dil, 1(%rip) (the byte after it: the immediate of the next MOV); mov $0, %eax; ret
 static uint8_t scode[64] __attribute__((aligned(64))) = {0x40, 0x88, 0x3d, 1, 0, 0, 0, 0xb8, 0, 0, 0, 0, 0xc3};
+// mov $0, %eax; ret: rewritten from outside between calls (its block is
+// reached straight from the caller's, through the indirect-jump table)
+static uint8_t scode2[4096] __attribute__((aligned(4096))) = {0xb8, 0, 0, 0, 0, 0xc3};
 
 int main(void) {
     // the interrupt table (#PF), own page tables: the first 2 MiB in 4 KiB pages
@@ -164,6 +175,13 @@ int main(void) {
     for (unsigned i = 1; i <= 60; i++)
         if (fn(i) != i) bad++;
     check(!bad, "a store into the next instruction of the block");
+    unsigned (*fn2)(void) = (unsigned (*)(void))(void*)scode2;
+    bad = 0;
+    for (unsigned i = 1; i <= 200; i++) {
+        ((volatile uint8_t*)scode2)[1] = (uint8_t)i;
+        if (fn2() != (uint8_t)i) bad++;
+    }
+    check(!bad, "code rewritten between runs of a block reached from another");
 
     puts_(fails ? "jit: failed\n" : "jit: all passed\n");
     return fails ? 1 : 0;
