@@ -49,4 +49,4 @@ jobs:
       - name: Boot it on mvplat
         run: |
           K=$(find "$RUNNER_TEMP/xnu/b/xnu/obj" -name kernel.development -type f | head -1)
-          if [ -x tests/vplat/xnu/boot-xnu.sh ]; then tests/vplat/xnu/boot-xnu.sh "$PWD/build/mvplat" "$K" "$RUNNER_TEMP/boot"; else echo "no boot script yet"; fi
+          if [ -x tests/vplat/xnu/boot-xnu.sh ]; then XNU_ONE=1 tests/vplat/xnu/boot-xnu.sh "$PWD/build/mvplat" "$K" "$RUNNER_TEMP/boot"; else echo "no boot script yet"; fi
