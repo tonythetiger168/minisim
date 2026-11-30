@@ -501,6 +501,14 @@ expect "x86-64 translator: interpreted and translated results agree, faults in a
 MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/jit.elf" -q > x86jit2.out 2>&1
 if diff -q x86jit.out x86jit2.out > /dev/null; then ok "x86-64: the translator's results are the interpreter's"
 else bad "x86-64: translated and interpreted runs differ"; diff x86jit.out x86jit2.out | head -5 | sed 's/^/      /'; fi
+# a Darwin kernel's boot: a tiny Mach-O stands in for XNU and checks the
+# boot_args, the EFI system table and the device tree the loader leaves
+if command -v python3 > /dev/null 2>&1 && python3 "$T/x86/mkmacho.py" x86k.macho; then
+  "$MVPLAT" -kernel x86k.macho -append "xnu-args-ok" -q -max-cycles 1000000 < /dev/null > x86macho.out 2>&1; rc=$?
+  if [ $rc = 0 ] && grep -q "^xnu-args-ok" x86macho.out && grep -q "^K" x86macho.out; then
+    ok "x86-64: a Mach-O kernel starts in 32-bit protected mode with boot_args, EFI tables and a device tree"
+  else bad "x86-64: Mach-O kernel loader (exit $rc)"; sed 's/^/      /' x86macho.out | head; fi
+fi
 "$MVPLAT" "$X/trap.elf" -q > x86trap.out 2>&1; rc=$?
 expect "x86-64: #DE #UD #BP #GP #PF (CR2, error codes, NX, WP), IST, ring 3, SYSCALL and INT, rewritten code" 0 x86trap.out "trap: all passed"
 "$MVPLAT" "$X/irq.elf" -q > x86irq.out 2>&1; rc=$?

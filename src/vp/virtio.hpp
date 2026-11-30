@@ -44,6 +44,22 @@
 
 namespace vp {
 
+// socket(2) with close-on-exec (and non-blocking), also where the type
+// flags SOCK_CLOEXEC / SOCK_NONBLOCK do not exist (macOS)
+inline int socketCloexec(int domain, int type, bool nonblock) {
+#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
+    return ::socket(domain, type | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0), 0);
+#else
+    const int fd = ::socket(domain, type, 0);
+    if (fd >= 0) {
+        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        if (nonblock) ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+    }
+    return fd;
+#endif
+}
+
+
 class VirtioMmio : public Device {
 public:
     unsigned irq = 0;
@@ -418,7 +434,7 @@ public:
     void useDgram(const std::string& local, const std::string& remote) {
         if (local.size() >= sizeof(sockaddr_un{}.sun_path) || remote.size() >= sizeof(sockaddr_un{}.sun_path))
             throw std::runtime_error("virtio-net: a socket path is too long");
-        fd_ = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        fd_ = socketCloexec(AF_UNIX, SOCK_DGRAM, true);
         if (fd_ < 0) throw std::runtime_error("virtio-net: cannot make a socket");
         ::unlink(local.c_str());
         sockaddr_un a{};
@@ -621,7 +637,7 @@ public:
     // the guest's services (Android's emulated HALs talk to their host over
     // console ports).
     void connectTo(const std::string& path) {
-        sockFd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockFd_ = socketCloexec(AF_UNIX, SOCK_STREAM, false);
         sockaddr_un a{};
         a.sun_family = AF_UNIX;
         if (sockFd_ < 0 || path.size() >= sizeof a.sun_path) throw std::runtime_error("'" + name + "': bad socket path '" + path + "'");
