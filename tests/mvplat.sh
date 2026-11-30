@@ -480,7 +480,7 @@ expect "x86-64: hello on COM1 and its input" 0 x86hello.out "received 'xyz'"
 "$MVPLAT" "$X/hello.elf" -map -q > x86map.out 2>&1; rc=$?
 expect "x86-64: -map shows the PC" 0 x86map.out "ioapic"
 "$MVPLAT" "$X/alu.elf" -q > x86alu.out 2>&1; rc=$?
-if [ $rc = 0 ] && diff -q x86alu.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: integer, SSE to SSE4.2 and x87 results match the host's (744 instructions, 35000 cases)"
+if [ $rc = 0 ] && diff -q x86alu.out "$T/x86/alu.expected" > /dev/null; then ok "x86-64: integer, SSE to SSE4.2 and x87 results match the host's (736 instructions, 35000 cases)"
 else bad "x86-64: alu (exit $rc)"; diff x86alu.out "$T/x86/alu.expected" | head -20 | sed 's/^/      /'; fi
 "$MVPLAT" "$X/trap.elf" -q > x86trap.out 2>&1; rc=$?
 expect "x86-64: #DE #UD #BP #GP #PF (CR2, error codes, NX, WP), IST, ring 3, SYSCALL and INT" 0 x86trap.out "trap: all passed"

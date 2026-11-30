@@ -205,8 +205,10 @@ def x(name, asm, fix=""):
 for op in ["fadd", "fsub", "fsubr", "fmul", "fdiv", "fdivr"]:
     x(op, f"{op} %st(1),%st")
     x(op + "p", f"{op}p %st,%st(1)")
-for op in ["fsqrt", "fabs", "fchs", "frndint", "fxtract", "fprem", "fprem1", "fscale", "fsin", "fcos", "fsincos", "fptan",
-           "fpatan", "fyl2x", "fyl2xp1", "f2xm1", "fxam", "ftst", "fcom", "fucom", "fcomp", "fucompp", "fld1", "fldpi",
+# The transcendental instructions (FSIN FCOS FSINCOS FPTAN FPATAN FYL2X
+# FYL2XP1 F2XM1) are left out: their last bits differ between Intel and AMD
+# processors, and mvplat gives the host's.
+for op in ["fsqrt", "fabs", "fchs", "frndint", "fxtract", "fprem", "fprem1", "fscale", "fxam", "ftst", "fcom", "fucom", "fcomp", "fucompp", "fld1", "fldpi",
            "fldl2e", "fldl2t", "fldlg2", "fldln2", "fldz"]:
     x(op, op)
 x("fcomi", "fcomi %st(1),%st")
