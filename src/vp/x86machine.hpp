@@ -61,6 +61,7 @@ public:
     std::function<void(unsigned, bool)> irqHook;  // setIrq: to the I/O APIC (x86dev.hpp)
     bool resetRequested = false;
     bool fastOn = !getenv("MVPLAT_X86_NOCACHE");  // the decoded-instruction cache (x86fast.inc)
+    bool jitOn = fastOn && !getenv("MVPLAT_X86_NOJIT");  // the translator (x86jit.inc)
     uint64_t traceLeft = getenv("MVPLAT_X86_TRACE") ? strtoull(getenv("MVPLAT_X86_TRACE"), nullptr, 0) : 0;
 
     // Platform
@@ -233,6 +234,15 @@ public:
             if (!traceLeft) {
                 // the common case: straight-line instructions up to the next timer event
                 while (c.cycle < end && c.cycle < c.apic.timerFire) {
+                    if (jitOn && c.long64() && !(c.fl & F_TF)) {
+                        if (const unsigned k = jitRun(c, std::min(end, c.apic.timerFire) - c.cycle)) {
+                            c.cycle += k;
+                            c.insns += k;
+                            c.jitInsns += k;
+                            if (c.pending.load(std::memory_order_relaxed) || c.nmiPending || c.halted || exit_ || resetRequested) break;
+                            continue;
+                        }
+                    }
                     step(c);
                     c.cycle++;
                     c.insns++;
@@ -1006,6 +1016,7 @@ public:
 #include "x86sse.inc"
 #include "x86fpu.inc"
 #include "x86fast.inc"
+#include "x86jit.inc"
 #if MVPLAT_X87_NATIVE
 #include "x86fpuhost.inc"
 #endif

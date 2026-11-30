@@ -17,6 +17,7 @@
 #include <mutex>
 
 #include "bus.hpp"
+#include "x86jit.hpp"
 
 namespace vp {
 namespace x86 {
@@ -182,6 +183,15 @@ struct Cpu {
     uint64_t codeKey = ~0ull;
     static constexpr unsigned FASTINS_N = 4096;
     FastIns fastIns[FASTINS_N];
+    // The translator (x86jit.inc): its buffer and blocks, and what a block
+    // leaves for the run loop: a fault to deliver (at the instruction's
+    // address), or a request to stop after the instruction (a store that
+    // went the slow way or into the code page). jitFl: the flags of the
+    // last ALU instruction, not yet merged into fl.
+    std::unique_ptr<XJit> jit;
+    uint64_t jitFl = 0, jitFaultLin = 0, jitInsns = 0;
+    Fault jitFault{};
+    uint8_t jitFaulted = 0, jitStop = 0;
     void flushTlb() {
         codeKey = ~0ull;
         for (auto& f : fastR) f.key = ~0ull;

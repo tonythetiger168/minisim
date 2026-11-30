@@ -466,6 +466,13 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
                  (unsigned long long)n, (unsigned long long)cyc, (double)(cyc * m.cyclePs_) / 1e9, s,
                  s > 0 ? (double)n / s / 1e6 : 0.0, code);
         std::cerr << buf;
+        uint64_t blocks = 0, jn = 0;
+        for (auto& c : m.cpus) { if (c->jit) blocks += c->jit->compiled; jn += c->jitInsns; }
+        if (blocks) {
+            snprintf(buf, sizeof buf, "mvplat: %llu blocks translated, %.1f%% of the instructions run in them\n",
+                     (unsigned long long)blocks, n ? 100.0 * (double)jn / (double)n : 0.0);
+            std::cerr << buf;
+        }
     }
     return code;
 }

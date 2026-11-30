@@ -415,12 +415,14 @@ __attribute__((noinline)) void stepFull(Cpu& c, int cached) {
     d.as = d.m64 ? 8 : big ? 4 : 2;
     if ((c.codeKey & 1) == (c.cpl == 3 ? 1u : 0u)) { d.page = c.codeHost; d.pageLin = c.codeKey >> 1 << 12; }
     c.intShadow = false;
+    const uint64_t fl0 = c.fl;  // a fault leaves the flags as they were
     try {
         exec(c, d);
         if (!d.ripSet) c.rip = d.m64 ? d.ip : big ? (uint32_t)d.ip : (d.ip & 0xffff);
         if (cached == 0 && fastOn && d.m64) fastLearn(c, d.start);
     } catch (const Fault& f) {
         c.rip = d.start;
+        c.fl = fl0;
         raise(c, f.vec, f.hasErr, f.err, d.start, false);
     }
 }

@@ -222,6 +222,7 @@ inline __attribute__((always_inline)) int fastStep(Cpu& c) {
     if (e.kind == FK_NONE) return -1;
     const uint64_t next = lin + e.len;
     c.intShadow = false;
+    const uint64_t fl0 = c.fl;
     try {
         switch (e.kind) {
             case FK_ALU_RM_R: {
@@ -307,6 +308,7 @@ inline __attribute__((always_inline)) int fastStep(Cpu& c) {
         }
     } catch (const Fault& f) {
         c.rip = lin;
+        c.fl = fl0;
         raise(c, f.vec, f.hasErr, f.err, lin, false);
         return 1;
     }
