@@ -68,8 +68,9 @@ done
 echo "== XNU (X86_64 DEVELOPMENT)"
 (cd xnu && make -k -j"$NCPU" SDKROOT=macosx ARCH_CONFIGS=X86_64 KERNEL_CONFIGS=DEVELOPMENT BUILD_WERROR=0 \
    OBJROOT="$W/b/xnu/obj" SYMROOT="$W/b/xnu/sym" DSTROOT="$W/b/xnu/dst" > "$W/xnu.log" 2>&1) ||
-  { grep -h "error:" "$W/xnu.log" | sed "s|^.*/xnu/||" | sort | uniq -c | sort -rn | head -60
-    grep -h -A3 "Undefined symbols\|^ld: \|^  \"_" "$W/xnu.log" | sort -u | head -60; tail -25 "$W/xnu.log"; exit 1; }
+  { set +e +o pipefail; tail -30 "$W/xnu.log"; echo "-- distinct errors:"
+    grep -h "error:" "$W/xnu.log" | sed "s|^.*/xnu/||" | sort | uniq -c | sort -rn | head -60
+    grep -h -A3 "Undefined symbols\|^ld: " "$W/xnu.log" | sort -u | head -60; exit 1; }
 K=$(find "$W/b/xnu/obj" -name kernel.development -type f | head -1)
 [ -n "$K" ] || { echo "no kernel.development"; exit 1; }
 echo "kernel: $K"
