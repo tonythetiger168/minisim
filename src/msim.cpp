@@ -2127,17 +2127,24 @@ static void substituteWires(LowerResult& lowered) {
     why = 11;
     for (size_t a = 0; a < ns; a++)
         if (cand[a] >= 0 && !bad[a] && !same(S.sigs[a].val, S.sigs[(size_t)srcOf[(size_t)cand[a]]].val, S.sigs[a].w)) bad[a] = (char)why;
-    // A source an initial block writes (a testbench's reset, set at time 0
-    // before the design's processes start): through the copy, a reader that
-    // starts later still sees the change a delta later, as the interpreter
-    // has it (OpenPiton's always @* on sys_rst_n); read directly it would
-    // not. Such copies stay.
+    // A source an initial block writes at time 0, before its first wait (a
+    // testbench's reset set as the simulation starts): through the copy, a
+    // reader that starts later (an always @* armed after the initial) still
+    // sees the change a delta later, as the interpreter has it (OpenPiton's
+    // sys_rst_n); read directly it would not. Such copies stay. A write
+    // after a delay is left alone: keeping that copy would put the reset a
+    // delta behind the clock copies around it.
     {
         std::vector<char> initW(ns, 0);
-        for (auto& lp : lowered.procs)
-            if (lp.kind == "Initial")
-                for (auto& in : lp.prog.code)
-                    if ((in.k == IK::Assign || in.k == IK::Nba) && in.sig >= 0 && (size_t)in.sig < ns) initW[(size_t)in.sig] = 1;
+        for (auto& lp : lowered.procs) {
+            if (lp.kind != "Initial") continue;
+            const auto& code = lp.prog.code;
+            for (size_t pc = 0; pc < code.size(); pc++) {
+                const Instr& in = code[pc];
+                if (in.k == IK::Assign || in.k == IK::Nba) { if (in.sig >= 0 && (size_t)in.sig < ns) initW[(size_t)in.sig] = 1; }
+                else if (!((in.k == IK::Jmp || in.k == IK::JmpIfNot) && in.target > (int)pc) && in.k != IK::Display) break;
+            }
+        }
         why = 12;
         for (size_t a = 0; a < ns; a++)
             if (cand[a] >= 0 && !bad[a] && initW[(size_t)srcOf[(size_t)cand[a]]]) bad[a] = (char)why;
@@ -2161,7 +2168,7 @@ static void substituteWires(LowerResult& lowered) {
     if (dbg) {
         static const char* whyName[] = {"", "virtual interface", "net kind", "switch or net delay", "read other than whole", "array element", "named by a statement",
                                         "written elsewhere", "container", "$dumpvars", "two copies into it",
-                                        "starts other than its source", "source written by an initial block"};
+                                        "starts other than its source", "source written by an initial block at time 0"};
         size_t by[13] = {};
         for (size_t a = 0; a < ns; a++) if (cand[a] >= 0 && bad[a] > 0 && bad[a] < 13) by[(size_t)bad[a]]++;
         for (int k = 1; k < 13; k++) if (by[k]) std::cerr << "wire substitution: " << by[k] << " kept: " << whyName[k] << "\n";
