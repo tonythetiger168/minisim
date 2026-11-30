@@ -122,6 +122,7 @@ private:
     static constexpr uint32_t CAP = 0x80000000u /* S64A */ | 1u << 24 /* SCLO */ | 3u << 20 /* ISS: 6 Gb/s */ |
                                     1u << 18 /* SAM */ | 31u << 8 /* 32 slots */ | (PORTS - 1);
 
+    void resetFn() override { hbaReset(); }
     void hbaReset() {
         ghc_ = 0x80000000u;
         is_ = 0;

@@ -134,6 +134,9 @@ private:
     uint16_t sel_ = 0;
     size_t pos_ = 0;
     uint32_t dmaHi_ = 0;
+
+public:
+    void reset() override { sel_ = 0; pos_ = 0; dmaHi_ = 0; }
 };
 
 }  // namespace x86

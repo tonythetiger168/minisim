@@ -556,6 +556,27 @@ if [ -n "$OVMF" ]; then
     if [ $rc = 0 ] && grep -aq "NVME DISK" x86nvboot.out && grep -aq "^EFI-APP-OK" x86nvboot.out; then
       ok "x86-64: OVMF boots \\EFI\\BOOT\\BOOTX64.EFI from an NVMe disk"
     else bad "x86-64: NVMe boot (exit $rc)"; tail -c 1500 x86nvboot.out | sed 's/^/      /'; fi
+    # a reset restarts the firmware: the first boot sets a UEFI variable and
+    # leaves a file on the disk, then resets; the second finds both
+    G=7d3e5c1a-2b4f-4c6d-9e8f-0a1b2c3d4e5f
+    printf 'if exist fs0:\\mark.txt then\r\n  echo SECOND-BOOT\r\n  setvar MvTest -guid %s\r\n  reset -s\r\nendif\r\nsetvar MvTest -guid %s -nv -bs =4D56504C4154\r\necho x > fs0:\\mark.txt\r\nreset\r\n' $G $G > startup.nsh
+    python3 "$T/x86/mkfat.py" x86rb.img STARTUP.NSH=startup.nsh
+    "$MVPLAT" -bios "$OVMF" -max-cycles 30000000000 -sata x86rb.img < /dev/null > x86rb.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "the system resets" x86rb.out && grep -aq "^SECOND-BOOT" x86rb.out; then
+      ok "x86-64: a reset restarts the firmware (the disk's writes kept)"
+    else bad "x86-64: reboot (exit $rc)"; tail -c 1500 x86rb.out | sed 's/^/      /'; fi
+    grep -aq "^4D 56 50 4C 41 54" x86rb.out && ok "x86-64: a UEFI variable in the flash lasts across the reset" || bad "x86-64: UEFI variable across a reset"
+    # OVMF_CODE with a variable store file (-bios-vars): kept from one run to the next
+    CODE=$(dirname "$OVMF")/../OVMF/OVMF_CODE_4M.fd; VARS=$(dirname "$OVMF")/../OVMF/OVMF_VARS_4M.fd
+    if [ -f "$CODE" ] && [ -f "$VARS" ]; then
+      cp "$VARS" x86vars.fd
+      printf 'setvar MvTest -guid %s -nv -bs =4D56504C4154\r\nreset -s\r\n' $G > startup.nsh; python3 "$T/x86/mkfat.py" x86v1.img STARTUP.NSH=startup.nsh
+      printf 'setvar MvTest -guid %s\r\nreset -s\r\n' $G > startup.nsh; python3 "$T/x86/mkfat.py" x86v2.img STARTUP.NSH=startup.nsh
+      "$MVPLAT" -bios "$CODE" -bios-vars x86vars.fd -q -max-cycles 30000000000 -sata x86v1.img < /dev/null > x86v1.out 2>&1
+      "$MVPLAT" -bios "$CODE" -bios-vars x86vars.fd -q -max-cycles 30000000000 -sata x86v2.img < /dev/null > x86v2.out 2>&1; rc=$?
+      grep -aq "^4D 56 50 4C 41 54" x86v2.out && ok "x86-64: OVMF_CODE with -bios-vars keeps a UEFI variable from one run to the next" ||
+        { bad "x86-64: -bios-vars (exit $rc)"; tail -c 1500 x86v2.out | sed 's/^/      /'; }
+    fi
   fi
 else
   echo "skip  x86-64 UEFI: install ovmf or set MVPLAT_X86_OVMF"

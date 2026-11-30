@@ -246,6 +246,15 @@ private:
     }
     uint8_t ier_ = 0, lcr_ = 0, mcr_ = 0, scr_ = 0, dll_ = 0, dlm_ = 0;
     bool thri_ = false, restored_ = false;
+
+public:
+    void reset() override {
+        ier_ = lcr_ = mcr_ = scr_ = dll_ = dlm_ = 0;
+        thri_ = false;
+        update();
+    }
+
+private:
     uint64_t tx_ = 0;
 };
 

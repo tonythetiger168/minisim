@@ -1024,7 +1024,16 @@ image). It boots a UEFI application from a CD (El Torito) and from
 `tests/vplat/get-linux-x86.sh DIR mods` fetches them, `MVPLAT_X86_MODULES`
 names the directory) read and write both disks with MSIs.
 
-Not yet on x86-64: AVX-512, USB, a flash device for UEFI variables, the commit log, the gdb server and
+The firmware sits in a flash part (`src/vp/x86flash.hpp`, CFI with the
+Intel command set) that OVMF finds and keeps its UEFI variables in: they
+last across resets in a run, and from one run to the next with OVMF's
+split image (`-bios OVMF_CODE.fd -bios-vars VARS.fd`, the store written
+back at the end). With `-bios` a reset (port 0xcf9, the 8042, port 0x92,
+a triple fault) restarts the system as a real reboot: every device back
+to its power-on state, memory and disk writes kept, the first processor at
+the reset vector; `-no-reboot` ends the run instead (as without firmware).
+
+Not yet on x86-64: AVX-512, USB, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
 ## Limits / Not yet

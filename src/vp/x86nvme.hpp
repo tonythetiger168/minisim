@@ -72,6 +72,7 @@ private:
 
     static constexpr uint64_t CAP = 1023ull /* MQES */ | 1ull << 16 /* CQR */ | 20ull << 24 /* TO: 10 s */ | 1ull << 37 /* NVM */;
 
+    void resetFn() override { reset(); cc_ = aqa_ = 0; asq_ = acq_ = 0; }
     void reset() {
         for (auto& s : sq_) s = Sq{};
         for (auto& c : cq_) c = Cq{};

@@ -21,7 +21,7 @@ public:
     static constexpr unsigned PINS = 24;
     Machine* m = nullptr;
     IoApic() { type = "ioapic"; size = 0x1000; }
-    void reset() {
+    void reset() override {
         for (auto& e : red_) e = 0x10000;  // masked
         sel_ = 0;
         id_ = 0;
@@ -103,6 +103,10 @@ public:
     static constexpr unsigned N = 3;
     std::function<void(unsigned, bool)> irq;  // (I/O APIC pin, level)
     Hpet() { type = "hpet"; size = 0x400; }
+    void reset() override {
+        conf_ = status_ = base_ = 0;
+        for (unsigned t = 0; t < N; t++) { tm_[t] = Timer{}; if (irq) irq(pin(t), false); }
+    }
 
     Acc read(uint64_t off, unsigned n, uint64_t& v, const Who& w) override {
         catchUp(w);
@@ -242,6 +246,12 @@ public:
     static constexpr uint64_t HZ = 1193182;
     std::function<void(bool)> irq0;
     Pit() { type = "pit"; size = 4; }  // 0x40..0x43; port 0x61 through Port61
+    void reset() override {
+        for (auto& c : ch_) c = Ch{};
+        p61_ = 0;
+        armed_ = false;
+        if (irq0) irq0(false);
+    }
 
     Acc read(uint64_t off, unsigned, uint64_t& v, const Who& w) override {
         catchUp(w);
@@ -395,6 +405,14 @@ public:
     Pic* master = nullptr;  // on the slave
     uint8_t elcr = 0;       // level-triggered inputs (0x4d0 / 0x4d1)
     Pic() { type = "pic"; size = 2; }
+    void reset() override {
+        irr_ = isr_ = base_ = prio_ = 0;
+        imr_ = 0xff;
+        icw_ = 0;
+        ic4_ = sngl_ = ltim_ = autoEoi_ = rotateAeoi_ = readIsr_ = poll_ = specialMask_ = false;
+        elcr = 0;
+        update();
+    }
 
     // An input line: level true = high.
     void input(unsigned irq, bool level) {
@@ -538,6 +556,7 @@ public:
     int64_t epoch = 1767225600;  // 2026-01-01 00:00 UTC
     Cmos() { type = "cmos"; size = 2; ram_[0x0a] = 0x26; ram_[0x0b] = 0x02; ram_[0x0d] = 0x80; }
     void setByte(unsigned i, uint8_t v) { if (i < 128) ram_[i] = v; }
+    void reset() override { idx_ = 0; }  // the battery-backed memory stays
     Acc read(uint64_t off, unsigned, uint64_t& v, const Who& w) override {
         if (off == 0) { v = idx_; return Acc::Ok; }
         const unsigned i = idx_ & 0x7f;
@@ -592,6 +611,15 @@ public:
     std::function<void(unsigned, bool)> irq;  // ISA IRQ 1 or 12
     std::vector<std::pair<uint64_t, std::string>> timed;  // text to type, at ps
     I8042() { type = "i8042"; size = 1; }
+    void reset() override {
+        out_.clear();
+        ccb_ = 0x45 & ~0x01 & ~0x02; outPort_ = 0x03; last_ = pend_ = 0;
+        sys_ = lastCmd_ = false;
+        for (unsigned i = 0; i < 2; i++) if (irqUp_[i]) { irqUp_[i] = false; if (irq) irq(i ? 12 : 1, false); }
+        kArg_ = 0; set_ = 2; kOn_ = true; f0_ = false;
+        mArg_ = 0; rate_ = 100; res_ = 2; scale_ = 1; mid_ = 0;
+        mOn_ = mRemote_ = false;
+    }
 
     // status port and command port (0x64), through I8042Cmd
     uint8_t status() const {
@@ -830,6 +858,9 @@ public:
 
 private:
     uint8_t a20_ = 2;
+
+public:
+    void reset() override { a20_ = 2; }
 };
 
 // The ACPI sleep control register of a hardware-reduced platform: SLP_TYP 5
@@ -842,6 +873,7 @@ class AcpiPm : public Device {
 public:
     Machine* m = nullptr;
     AcpiPm() { type = "acpi-pm"; size = 12; }
+    void reset() override { sts_ = en_ = 0; cnt_ = 1; }
     Acc read(uint64_t off, unsigned n, uint64_t& v, const Who& w) override {
         uint8_t r[12] = {};
         r[0] = (uint8_t)sts_; r[1] = (uint8_t)(sts_ >> 8);
