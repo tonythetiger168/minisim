@@ -536,6 +536,18 @@ if [ -n "$OVMF" ]; then
     if [ $rc = 0 ] && grep -aq "^read from the SATA disk" x86nvme.out; then
       ok "x86-64: OVMF reads the FAT disk on an NVMe controller (-nvme) and runs its startup.nsh"
     else bad "x86-64: NVMe disk under OVMF (exit $rc)"; tail -c 1500 x86nvme.out | sed 's/^/      /'; fi
+    # booting a UEFI application from a CD (El Torito) and from the NVMe
+    # disk's \EFI\BOOT\BOOTX64.EFI; it prints and shuts the machine down
+    python3 "$T/x86/mkefi.py" x86boot.efi EFI-APP-OK && python3 "$T/x86/mkfat.py" x86esp.img EFI/BOOT/BOOTX64.EFI=x86boot.efi &&
+      python3 "$T/x86/mkiso.py" x86boot.iso x86esp.img
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -cdrom x86boot.iso < /dev/null > x86cdboot.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "DVD-ROM" x86cdboot.out && grep -aq "^EFI-APP-OK" x86cdboot.out; then
+      ok "x86-64: OVMF boots a UEFI application from a CD (El Torito) on the SATA CD drive"
+    else bad "x86-64: CD boot (exit $rc)"; tail -c 1500 x86cdboot.out | sed 's/^/      /'; fi
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 15000000000 -nvme x86esp.img < /dev/null > x86nvboot.out 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -aq "NVME DISK" x86nvboot.out && grep -aq "^EFI-APP-OK" x86nvboot.out; then
+      ok "x86-64: OVMF boots \\EFI\\BOOT\\BOOTX64.EFI from an NVMe disk"
+    else bad "x86-64: NVMe boot (exit $rc)"; tail -c 1500 x86nvboot.out | sed 's/^/      /'; fi
   fi
 else
   echo "skip  x86-64 UEFI: install ovmf or set MVPLAT_X86_OVMF"

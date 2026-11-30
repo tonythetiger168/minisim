@@ -1012,12 +1012,13 @@ the LPC bridge, and the HPET.
 
 OVMF finds a FAT disk on the SATA controller or on an NVMe controller,
 runs its `startup.nsh` and powers off (`tests/vplat/x86/mkfat.py` makes the
-image). Linux's ahci and nvme drivers (modules in Ubuntu's kernel:
+image). It boots a UEFI application from a CD (El Torito) and from
+`\EFI\BOOT\BOOTX64.EFI` on an NVMe disk (`tests/vplat/x86/mkefi.py`,
+`mkiso.py`). Linux's ahci and nvme drivers (modules in Ubuntu's kernel:
 `tests/vplat/get-linux-x86.sh DIR mods` fetches them, `MVPLAT_X86_MODULES`
 names the directory) read and write both disks with MSIs.
 
-Not yet on x86-64: AVX and later, USB, booting from the CD (El
-Torito), a flash device for UEFI variables, the commit log, the gdb server and
+Not yet on x86-64: AVX and later, USB, a flash device for UEFI variables, the commit log, the gdb server and
 checkpoints. Windows needs these and is the next step.
 
 ## Limits / Not yet
