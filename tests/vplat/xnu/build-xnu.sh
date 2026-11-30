@@ -7,13 +7,16 @@
 # .github/workflows/xnu-probe.yml) and keep the results there.
 #
 # The tags match a macOS 15 SDK; set XNU_TAG, DTRACE_TAG, AV_TAG,
-# DISPATCH_TAG to build another release.
+# DISPATCH_TAG (and RC_DARWIN_KERNEL_VERSION) to build another release.
 set -euo pipefail
 W=${1:?usage: build-xnu.sh WORKDIR}
 XNU_TAG=${XNU_TAG:-xnu-11417.140.69}
 DTRACE_TAG=${DTRACE_TAG:-dtrace-411}
 AV_TAG=${AV_TAG:-AvailabilityVersions-151}
 DISPATCH_TAG=${DISPATCH_TAG:-libdispatch-1521.140.2}
+# the Darwin version of that XNU (macOS 15.6 = Darwin 24.6.0); the build
+# reads it from a Kernel Debug Kit otherwise
+export RC_DARWIN_KERNEL_VERSION=${RC_DARWIN_KERNEL_VERSION:-24.6.0}
 mkdir -p "$W"
 cd "$W"
 SDK=$(xcrun --sdk macosx --show-sdk-path)
