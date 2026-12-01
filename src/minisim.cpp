@@ -865,13 +865,40 @@ struct Sim {
             if (!waiters[x].empty()) return false;
         return true;
     }
+    // One NBA of the batch (consumed). A part select merges into the value
+    // as it is now. Most leave the bits as they were (a register keeping its
+    // value): for a wide signal that is found on its limbs, without copying
+    // the whole vector (OpenC910: copying them was half of applyNba).
+    void nbaOne(NbaItem& n) {
+        if (n.hi < 0) { set(n.s, std::move(n.v)); return; }
+        const Sig& g = sigs[(size_t)n.s];
+        if (g.w <= 64) { setPart(n.s, n.v, n.hi, n.lo); return; }
+        const Val& cur = g.val;
+        if (n.lo >= 0 && n.hi >= n.lo && n.hi < g.w && n.hi - n.lo < 64 && n.v.hi.empty() && !n.v.real && !n.v.str &&
+            !(g.fl & (SF_HELD | SF_PART | SF_PATHV)) && !tlPart && cur.w == g.w && (int)cur.hi.size() == (g.w - 1) / 64 &&
+            !cur.real && !cur.str) {
+            const int w = n.hi - n.lo + 1, l = n.lo >> 6, sh = n.lo & 63;
+            const uint64_t m = w >= 64 ? ~0ULL : (1ULL << w) - 1;
+            auto field = [&](auto get1) {
+                uint64_t r = get1(l) >> sh;
+                if (sh && sh + w > 64) r |= get1(l + 1) << (64 - sh);
+                return r & m;
+            };
+            const uint64_t cx = field([&](int i) { return i ? cur.hi[i - 1].x : cur.x; });
+            const uint64_t cz = field([&](int i) { return i ? cur.hi[i - 1].z : cur.z; });
+            const uint64_t cv = field([&](int i) { return i ? cur.hi[i - 1].v : cur.v; }) & ~cx;
+            const uint64_t x = n.v.x & m, z = n.v.z & m, v = n.v.v & m & ~x;
+            if (v == cv && x == cx && z == cz) return;
+        }
+        set(n.s, v_insert(get(n.s), n.v, n.hi, n.lo));
+    }
     void applyNba() {
         if (fastCommit) {
             // A compiled cycle domain: its NBAs are one marker item (s < 0).
             // Partitions are never built alongside it.
             for (auto& n : nbaRun) {
                 if (n.s < 0) { fastCommit(); continue; }
-                set(n.s, n.hi >= 0 ? v_insert(get(n.s), n.v, n.hi, n.lo) : n.v);
+                nbaOne(n);
             }
             return;
         }
@@ -880,7 +907,7 @@ struct Sim {
         if (parts.empty() || mon.on || !fmons.empty()) {
             // Partial writes merge into the value as it is *now*, so two NBAs to
             // different bits of one reg in the same slot both take effect.
-            for (auto& n : nbaRun) set(n.s, n.hi >= 0 ? v_insert(get(n.s), n.v, n.hi, n.lo) : n.v);
+            for (auto& n : nbaRun) nbaOne(n);
             return;
         }
         nbaSerial.clear();
@@ -901,7 +928,7 @@ struct Sim {
             parts[p].items.clear();
         }
         partsBusy.resize(keep);
-        for (auto& n : nbaSerial) set(n.s, n.hi >= 0 ? v_insert(get(n.s), n.v, n.hi, n.lo) : n.v);
+        for (auto& n : nbaSerial) nbaOne(n);
         if (!std::is_sorted(partsBusy.begin(), partsBusy.end())) std::sort(partsBusy.begin(), partsBusy.end());
         bool wave = waving();
         if (g_cov && togRise.size() < sigs.size()) { togRise.resize(sigs.size()); togFall.resize(sigs.size()); }
