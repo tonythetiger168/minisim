@@ -628,14 +628,14 @@ public:
                         o << (c++ ? ", " : "") << "{" << x << ", 0, 0, 0}";
                         continue;
                     }
+                    if (auto ci = constInit_.find((int)x); ci != constInit_.end()) {   // a constant continuous assign (privateSigs)
+                        o << (c++ ? ", " : "") << "{" << x << ", " << ci->second << "ULL, 0, 0}";
+                        continue;
+                    }
                     if (sigNet_[x] && x < sigs.size() && g_xInit0) {   // -x-initial 0: a net (or the bits of one) nothing drives starts at 0 (msim.cpp xInitialZero)
                         const Val* iv = nullptr;
                         for (auto& [who, v] : sigs[x].netInit) if (who < 0 && v.hi.empty()) iv = &v;
                         if (iv) { o << (c++ ? ", " : "") << "{" << x << ", " << iv->v << "ULL, " << iv->x << "ULL, " << iv->z << "ULL}"; continue; }
-                    }
-                    if (auto ci = constInit_.find((int)x); ci != constInit_.end()) {   // a constant continuous assign (privateSigs)
-                        o << (c++ ? ", " : "") << "{" << x << ", " << ci->second << "ULL, 0, 0}";
-                        continue;
                     }
                     o << (c++ ? ", " : "") << "{" << x << ", " << (k ? std::to_string(sigs[x].v) + "ULL" : "0") << ", "
                       << (k ? std::to_string(sigs[x].x) + "ULL" : M(sigW_[x])) << ", "
