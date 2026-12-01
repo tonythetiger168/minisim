@@ -547,6 +547,34 @@ static void x86DumpMore(x86::Machine& m, x86::Cpu& c) {
         }
         break;
     }
+    // MVPLAT_X86_PEEK="ADDR[:N],..." prints N quadwords (default 8) at each
+    // virtual ADDR; "img+OFF" is an offset in the image found above.
+    if (const char* pk = getenv("MVPLAT_X86_PEEK")) {
+        std::string spec = pk;
+        size_t at = 0;
+        while (at < spec.size()) {
+            size_t end = spec.find(',', at);
+            if (end == std::string::npos) end = spec.size();
+            std::string item = spec.substr(at, end - at);
+            at = end + 1;
+            uint64_t n = 8;
+            if (size_t colon = item.find(':'); colon != std::string::npos) {
+                n = strtoull(item.c_str() + colon + 1, nullptr, 0);
+                item.resize(colon);
+            }
+            uint64_t va = 0;
+            if (item.rfind("img+", 0) == 0) { if (!base) continue; va = base + strtoull(item.c_str() + 4, nullptr, 0); }
+            else va = strtoull(item.c_str(), nullptr, 0);
+            std::string out = "mvplat:   peek " + item;
+            for (uint64_t i = 0; i < n && i < 512; i++) {
+                uint64_t v;
+                if (!rd(va + 8 * i, 8, v)) { out += " .."; break; }
+                snprintf(buf, sizeof buf, " 0x%llx", (unsigned long long)v);
+                out += buf;
+            }
+            std::cerr << out << "\n";
+        }
+    }
     line = "mvplat:   stack";
     for (int i = 0; i < 64; i++) {
         uint64_t v;
