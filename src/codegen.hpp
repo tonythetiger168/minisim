@@ -139,6 +139,18 @@ struct CodegenMix {
 
 class Codegen {
 public:
+    // The cycle domain rewrites expressions of the design's processes in
+    // place (copies read at their source, single-use wires inlined). A pass
+    // whose code is thrown away (codegen() runs again with more signals in
+    // S.sigs, or mixed mode without the domain) puts them back, or the next
+    // pass would analyse the rewritten design: OpenPiton's second pass found
+    // none of its 153 clock gates and 178 clock groups instead of 24.
+    bool undoOnExit = false;
+    std::vector<std::pair<Expr*, Expr>> undo_;
+    ~Codegen() {
+        if (undoOnExit)
+            for (size_t k = undo_.size(); k-- > 0;) *undo_[k].first = std::move(undo_[k].second);
+    }
     std::string run(const std::vector<CodegenSig>& sigs, const std::vector<CodegenProc>& procs,
                     const CodegenParts& parts = {}) {
         // Writers of each signal other than force / assign: a held signal
@@ -619,6 +631,11 @@ public:
                     if (auto ci = constInit_.find((int)x); ci != constInit_.end()) {   // a constant continuous assign (privateSigs)
                         o << (c++ ? ", " : "") << "{" << x << ", " << ci->second << "ULL, 0, 0}";
                         continue;
+                    }
+                    if (sigNet_[x] && x < sigs.size() && g_xInit0) {   // -x-initial 0: a net (or the bits of one) nothing drives starts at 0 (msim.cpp xInitialZero)
+                        const Val* iv = nullptr;
+                        for (auto& [who, v] : sigs[x].netInit) if (who < 0 && v.hi.empty()) iv = &v;
+                        if (iv) { o << (c++ ? ", " : "") << "{" << x << ", " << iv->v << "ULL, " << iv->x << "ULL, " << iv->z << "ULL}"; continue; }
                     }
                     o << (c++ ? ", " : "") << "{" << x << ", " << (k ? std::to_string(sigs[x].v) + "ULL" : "0") << ", "
                       << (k ? std::to_string(sigs[x].x) + "ULL" : M(sigW_[x])) << ", "
@@ -5645,7 +5662,7 @@ private:
             for (size_t a = 0; a < ns; a++) if (alias[a] >= 0 && root((int)a) < 0) alias[a] = -1;
             size_t nAlias = 0;
             for (size_t a = 0; a < ns; a++) nAlias += alias[a] >= 0;
-            auto rw = [&](Expr& x) { if (ok(x.sig) && alias[x.sig] >= 0) x.sig = root(x.sig); };
+            auto rw = [&](Expr& x) { if (ok(x.sig) && alias[x.sig] >= 0) { undo_.push_back({&x, x}); x.sig = root(x.sig); } };
             for (size_t i = 0; i < procs.size(); i++)
                 if (mine[i]) for (auto& in : procs[i].prog->code) exprs(in, rw);
             // A private wire one straight comb assign writes (a = E) and one
@@ -5716,6 +5733,7 @@ private:
                         r.lo = 0;
                         r.sgn = sg;
                         r.kids = {in.e};
+                        undo_.push_back({x, *x});
                         *x = std::move(r);
                         nInline++;
                     }
@@ -6653,7 +6671,7 @@ private:
         o << "    static const int E[] = {-1";
         if (two)
             for (int e : ext) if (!scratch(e)) o << ", " << e;
-        o << "};\n    for (int e : E) if (e >= 0 && S.sigs[e].val.x) std::fprintf(stderr, \"4-state: %s\\n\", S.sigs[e].name.c_str());\n";
+        o << "};\n    for (int e : E) if (e >= 0) { const Val& v = S.sigs[e].val; uint64_t x = v.x; for (auto& h : v.hi) x |= h.x; if (x) std::fprintf(stderr, \"4-state: %s\\n\", S.sigs[e].name.c_str()); }\n";
         o << "    static const int Q[][2] = {{-1, 0}";
         for (int s : privs) if (!scratch(s) && !deadSig[s]) o << ", {" << s << ", " << origOf(s) << "}";
         o << "};\n    for (auto& q : Q) if (q[0] >= 0 && PA[q[0]].x) std::fprintf(stderr, \"4-state (private): %s\\n\", S.sigs[q[1]].name.c_str());\n";
@@ -8355,7 +8373,9 @@ inline std::string codegen(const std::vector<CodegenSig>& sigs, const std::vecto
                 g.cycle = cyc;
                 g.privates = false;
                 g.mix = true;
+                g.undoOnExit = true;
                 std::string src = g.run(sigs, procs, cyc ? parts : CodegenParts{});
+                g.undoOnExit = cyc && !g.interp.empty();   // thrown away: pass(false) follows
                 interp->procs = std::move(g.interp);
                 interp->ins = std::move(g.msimIns_);
                 return src;
@@ -8386,6 +8406,7 @@ inline std::string codegen(const std::vector<CodegenSig>& sigs, const std::vecto
         g.cov = covSlots != nullptr;
         g.upf = upf;
         g.kernelObj = kernelObj;
+        g.undoOnExit = true;
         std::string src = g.run(sigs, procs, parts);
         if (g.needMsim_) throw CodegenUnsupported("classes");   // mixed mode, with msim's class tables
         if (!g.privHits_.empty()) {
@@ -8394,6 +8415,7 @@ inline std::string codegen(const std::vector<CodegenSig>& sigs, const std::vecto
             continue;
         }
         if (covSlots) *covSlots = std::move(g.covSlots);
+        g.undoOnExit = false;
         return src;
     }
 }

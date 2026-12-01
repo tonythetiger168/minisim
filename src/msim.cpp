@@ -773,8 +773,110 @@ static void xAssignZero(LowerResult& lowered) {
 
 // -x-initial 0: every variable starts at 0 instead of X (6.8); nets keep
 // their Z until a driver runs. Declaration initializers still run at time 0.
-static void xInitialZero() {
-    for (auto& g : S.sigs) {
+// A net that nothing drives (an input port left unconnected: OpenPiton's
+// system leaves chip.oram_on open), or the bits of one that no driver
+// reaches (sparc's lsu_stb_empty[3:2] with two threads), reads 0, as in
+// Verilator, instead of a Z that keeps the whole design 4-state.
+// The nets xInitialZero set to 0: -compile starts them so too (netXInit).
+static std::set<int>& openZero() { static std::set<int> s; return s; }
+static void xInitialZero(const LowerResult& lowered) {
+    // Per signal: the bits some instruction writes (all of them unless a
+    // constant part select [hi:lo] says otherwise).
+    std::vector<uint64_t> covered(S.sigs.size(), 0);         // limb 0
+    std::unordered_map<size_t, std::vector<uint64_t>> coveredHi;   // the other limbs of a wide one
+    auto mark = [&](long x, int lo = 0, int hi = -1) {   // bits [hi:lo]; hi < 0: all
+        if (x < 0 || (size_t)x >= covered.size()) return;
+        const int w = S.sigs[(size_t)x].w;
+        if (hi < 0 || hi >= w) hi = w - 1;
+        if (lo < 0) lo = 0;
+        for (int b = lo; b <= hi;) {
+            const int limb = b / 64, e = std::min(hi, limb * 64 + 63);
+            const int n = e - b + 1;
+            const uint64_t m = (n >= 64 ? ~0ULL : ((1ULL << n) - 1)) << (b % 64);
+            if (limb == 0) covered[(size_t)x] |= m;
+            else {
+                auto& v = coveredHi[(size_t)x];
+                if (v.size() < (size_t)limb) v.resize((size_t)limb, 0);
+                v[(size_t)limb - 1] |= m;
+            }
+            b = e + 1;
+        }
+    };
+    std::unordered_set<const Prog*> seen;
+    std::function<void(const Prog*)> prog = [&](const Prog* p) {
+        if (!p || !seen.insert(p).second) return;
+        for (const Instr& i : p->code) {
+            switch (i.k) {
+            case IK::WaitEdge: case IK::Jmp: case IK::JmpIfNot: case IK::WaitDelay: case IK::Finish:
+            case IK::Display: case IK::Strobe: case IK::Monitor: break;
+            case IK::Assign: case IK::Nba: case IK::Force:
+                if (i.hi >= 0 && i.lo >= 0 && i.lo <= i.hi && !i.bidx && !i.arr && i.aidx.empty()) mark(i.sig, i.lo, i.hi);
+                else mark(i.sig);
+                for (auto& a : i.args) if (a && a->op == Op::Ref) mark(a->sig);
+                break;
+            default:
+                mark(i.sig);
+                for (auto& a : i.args) if (a && a->op == Op::Ref) mark(a->sig);   // output arguments, switch terminals
+            }
+            if (i.arr) for (int k = 0; k < i.arr->count; k++) mark((long)(i.arr->base + k));
+            prog(i.callee);
+            for (const Prog* b : i.branches) prog(b);
+        }
+    };
+    for (auto& lp : lowered.procs) prog(&lp.prog);
+    for (auto& lp : lowered.finals) prog(&lp.prog);
+    for (auto& sp : lowered.subs) prog(sp.get());
+    const bool open0 = !vpi::st().active && !std::getenv("MSIM_NOOPEN0");
+    for (size_t k = 0; k < S.sigs.size(); k++) {
+        auto& g = S.sigs[k];
+        if (g.net && open0 && g.drv.empty() && !g.val.real && !g.val.str) {
+            const uint64_t all = g.w >= 64 ? ~0ULL : (1ULL << g.w) - 1;
+            auto hiIt = coveredHi.find(k);
+            if (!covered[k] && hiIt == coveredHi.end()) {   // nothing drives it
+                g.val.v = g.val.x = g.val.z = 0;
+                for (auto& h : g.val.hi) h.v = h.x = h.z = 0;
+                openZero().insert((int)k);
+            } else {   // only some bits: the rest read 0
+                bool any = false;
+                const uint64_t m = ~covered[k] & all;
+                if (m) { g.val.v &= ~m; g.val.x &= ~m; g.val.z &= ~m; any = true; }
+                for (size_t l = 0; l < g.val.hi.size(); l++) {
+                    const int top = g.w - 64 * (int)(l + 1);
+                    const uint64_t al = top >= 64 ? ~0ULL : (1ULL << top) - 1;
+                    const uint64_t c = hiIt != coveredHi.end() && l < hiIt->second.size() ? hiIt->second[l] : 0;
+                    const uint64_t ml = ~c & al;
+                    if (ml) { auto& h = g.val.hi[l]; h.v &= ~ml; h.x &= ~ml; h.z &= ~ml; any = true; }
+                }
+                if (any) openZero().insert((int)k);
+            }
+            continue;
+        }
+        if (g.net && open0 && !g.drv.empty() && !g.val.real && !g.val.str && g.kind == NR_WIRE) {
+            // A resolved net: a pull-down on the bits no driver reaches (as
+            // `unconnected_drive pull0 would put on an open port, 22.9).
+            const uint64_t all = g.w >= 64 ? ~0ULL : (1ULL << g.w) - 1;
+            uint64_t m = ~covered[k] & all;
+            Drv d;
+            d.v = Val{0, all & ~m, g.w, all & ~m, false};   // z (an x that is z) except where it pulls 0
+            auto hiIt = coveredHi.find(k);
+            d.v.hi = g.val.hi;
+            for (size_t l = 0; l < d.v.hi.size(); l++) {
+                const int top = g.w - 64 * (int)(l + 1);
+                const uint64_t al = top >= 64 ? ~0ULL : (1ULL << top) - 1;
+                const uint64_t c = hiIt != coveredHi.end() && l < hiIt->second.size() ? hiIt->second[l] : 0;
+                const uint64_t ml = ~c & al;
+                m |= ml;
+                auto& h = d.v.hi[l];
+                h.v = 0; h.x = h.z = al & ~ml;
+            }
+            if (m) {
+                d.s0 = d.s1 = STR_PULL;
+                g.drv.push_back(d);
+                g.val = resolveDrives(g.drv.data(), g.drv.size(), g.w);
+                openZero().insert((int)k);
+            }
+            continue;
+        }
         if (g.net || g.val.real || g.val.str) continue;
         g.val.v &= ~g.val.x;
         g.val.x = g.val.z = 0;
@@ -1083,6 +1185,51 @@ static void fixArrayNbas(LowerResult& lowered) {
     }
 }
 
+// -x-initial 0: a block with a level-sensitive list (`always @(a or b)`,
+// `always @*`) also runs once at time 0, as Verilator settles its
+// combinational logic before the first edge. With every variable at 0
+// from the start, no input changes at time 0, and a block whose inputs
+// are reset to 0 would never run: OpenPiton's io_xbar output control
+// (always @(current_route_f or planned_f) sets the route masks) then
+// kept its masks at 0 and dropped every packet. In 4-state the X to 0
+// change at reset runs it. Blocks rotateAtStar took start armed instead.
+//     WaitEdge ; body ; Jmp 0
+// becomes
+//     JmpIfNot first -> W ; first = 0 ; Jmp B ; W: WaitEdge ; B: body ; Jmp 0
+static void levelBlocksAtZero(LowerResult& lowered) {
+    size_t done = 0;
+    for (auto& pr : lowered.procs) {
+        Prog& q = pr.prog;
+        const size_t n = q.code.size();
+        if (pr.kind != "Always" || !pr.loops || pr.program >= 0 || pr.reactive || n < 2) continue;
+        if (!q.roots.empty() || !q.spans.empty()) continue;
+        const Instr& w = q.code[0];
+        if (w.k != IK::WaitEdge || w.dynWait || q.code[n - 1].k != IK::Jmp || q.code[n - 1].target != 0) continue;
+        bool ok = true;
+        if (w.events.empty()) ok = w.edge == ANY && w.sig >= 0;
+        else for (auto& [sg, ed] : w.events.vec()) ok &= ed == ANY && sg >= 0;
+        for (size_t pc = 1; ok && pc < n; pc++) {
+            const Instr& x = q.code[pc];
+            if (x.k != IK::Jmp && x.k != IK::JmpIfNot) ok &= x.target == 0;
+        }
+        if (!ok) continue;
+        int first = S.sig("$level0_" + std::to_string(done++), 1, false);
+        S.sigs[(size_t)first].val = Val{1, 0, 1, 0, false};
+        S.sigs[(size_t)first].hide = true;
+        for (size_t pc = 1; pc < n; pc++) {
+            Instr& x = q.code[pc];
+            if (x.k != IK::Jmp && x.k != IK::JmpIfNot) continue;
+            if (x.target > 0) x.target += 3;
+            if (x.xt != Instr::NOX && x.xt > 0) x.xt += 3;
+        }
+        Instr g; g.k = IK::JmpIfNot; g.e = ref(first); g.target = 3; g.line = w.line; g.file = w.file;
+        Instr c; c.k = IK::Assign; c.sig = first; c.e = konst(Val{0, 0, 1, 0, false}); c.line = w.line; c.file = w.file;
+        Instr j; j.k = IK::Jmp; j.target = 4; j.line = w.line; j.file = w.file;
+        const Instr pre[3] = {g, c, j};
+        q.code.insert(q.code.begin(), pre, pre + 3);
+    }
+}
+
 // `always @*` (9.4.2.2) lowers to WaitEdge(reads) ; body ; Jmp 0: it waits
 // first, so it is not a combinational shape (body ; WaitEdge ; Jmp 0) and
 // stays a coroutine. A body of plain assignments and forward jumps becomes
@@ -1164,7 +1311,7 @@ static void rotateAtStar(LowerResult& lowered, bool compiled) {
         if (!ok) { if (dbg) std::cerr << "@* kept: reads its own NBA target, line " << q.code[1].line << "\n"; continue; }
         for (size_t pc = 1; pc + 1 < n; pc++) if (q.code[pc].k == IK::Nba) q.code[pc].k = IK::Assign;
         int armed = S.sig("$atstar" + std::to_string(done), 1, false);
-        S.sigs[(size_t)armed].val = Val{0, 0, 1, 0, false};
+        S.sigs[(size_t)armed].val = Val{g_xInit0 ? 1u : 0u, 0, 1, 0, false};   // -x-initial 0: runs at time 0 (levelBlocksAtZero)
         S.sigs[(size_t)armed].hide = true;
         Instr gate;
         gate.k = IK::JmpIfNot;
@@ -3996,7 +4143,8 @@ static void usage() {
                  "  -cpuinfo       print the detected cores / SMT / P+E topology\n"
               << protfront::Options::help() <<
                  "  -x-assign 0     every X bit of a literal is 0 (not in ===, case patterns, ==?), as Verilator\n"
-                 "  -x-initial 0    variables start at 0, not X, as Verilator; with -x-assign 0 a design\n"
+                 "  -x-initial 0    variables start at 0, not X, and level-sensitive always blocks run\n"
+                 "                  once at time 0, as Verilator; with -x-assign 0 a design\n"
                  "                  runs as a 2-state model and -compile stays on its 2-state path\n"
                  "  -xprop[=merge|pessimistic|off]  X-propagation: an unknown if / case condition or clock edge\n"
                  "                 merges the branches instead of picking one (docs/XPROP.md)\n"
@@ -4983,13 +5131,14 @@ static int msimMain(int argc, char** argv) {
     }
     phaseMark("elaborated");
     if (xAssign0) { xAssignZero(lowered); g_oobZero = true; }
-    if (xInitial0) { xInitialZero(); g_xInit0 = true; }
+    if (xInitial0) { xInitialZero(lowered); g_xInit0 = true; }
     if (staticComb && !vpi::st().active && !g_upf && pathRecs().empty() && sdfRequests().empty() && !sdfAtRunTime() &&
         gateRecs().empty() && !dumpPorts && !annexDUsed())   // $countdrivers counts the drivers themselves (D.2)
         mergePartialDrivers(lowered);
     phaseMark(" partial drivers merged");
     if (!vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOEMPTYCALL")) dropEmptyCalls(lowered);
     if (staticComb && !vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOATSTAR")) rotateAtStar(lowered, compiled);
+    if (xInitial0) levelBlocksAtZero(lowered);
     phaseMark(" empty calls, @*");
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOUNROLL") &&
         !std::getenv("MSIM_NOSUBUNROLL"))
@@ -5074,6 +5223,7 @@ static int msimMain(int argc, char** argv) {
         for (int s : touched) { auto& g = S.sigs[s]; g.val = resolveDrives(g.drv.data(), g.drv.size(), g.w); }
         netXInit() = std::move(changed);
     }
+    netXInit().insert(openZero().begin(), openZero().end());
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !vcdPath && !std::getenv("MSIM_NOWIRESUB"))
         substituteWires(lowered);
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOCYCMERGE"))
