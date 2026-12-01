@@ -187,6 +187,7 @@
 #include "slang/syntax/AllSyntax.h"
 #include "slang/syntax/SyntaxTree.h"
 #include "slang/syntax/SyntaxVisitor.h"
+#include "slang/syntax/SyntaxRewriter.h"
 
 #define MINISIM_NO_MAIN
 #include "minisim.cpp"
@@ -3955,6 +3956,60 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
 // not cover the design: every config that no other config binds with
 // `use ... :config` (33.5.4); failing that, when slang found no top, every
 // module or program in a library (33.3) that nothing instantiates.
+// 33.3.1.1: when a package is declared twice (a generated copy of a
+// register package after the vendored original, as PULP's bender flows
+// produce), the last declaration is the one used, as for cells, and as when
+// each file is compiled into the work library in order (vlog, vlogan).
+// slang keeps the first package, so the earlier declarations are dropped
+// from their syntax trees before elaboration. -Werror=duplicate-definition
+// keeps the error instead.
+namespace {
+struct DropDecls : slang::syntax::SyntaxRewriter<DropDecls> {
+    std::unordered_set<const slang::syntax::SyntaxNode*> drop;
+    void handle(const slang::syntax::ModuleDeclarationSyntax& n) {
+        if (drop.count(&n)) remove(n);
+    }
+};
+}
+static void dropEarlierPackages(slang::driver::Driver& driver) {
+    using namespace slang::syntax;
+    std::map<std::string, std::vector<std::pair<size_t, const ModuleDeclarationSyntax*>>> pk;
+    auto& trees = driver.syntaxTrees;
+    for (size_t k = 0; k < trees.size(); k++) {
+        auto& root = trees[k]->root();
+        if (root.kind != SyntaxKind::CompilationUnit) continue;
+        for (auto* m : root.as<CompilationUnitSyntax>().members)
+            if (m->kind == SyntaxKind::PackageDeclaration) {
+                auto& d = m->as<ModuleDeclarationSyntax>();
+                std::string nm(d.header->name.valueText());
+                if (!nm.empty()) pk[nm].push_back({k, &d});
+            }
+    }
+    std::map<size_t, DropDecls> perTree;
+    for (auto& [nm, v] : pk) {
+        if (v.size() < 2) continue;
+        auto& last = *v.back().second;
+        auto& sm = driver.sourceManager;
+        for (size_t i = 0; i + 1 < v.size(); i++) {
+            perTree[v[i].first].drop.insert(v[i].second);
+            auto at = sm.getFullyOriginalLoc(v[i].second->header->name.location());
+            auto lt = sm.getFullyOriginalLoc(last.header->name.location());
+            std::cerr << "msim: warning: package '" << nm << "' in " << sm.getFileName(at) << ":" << sm.getLineNumber(at)
+                      << " is declared again in " << sm.getFileName(lt) << ":" << sm.getLineNumber(lt)
+                      << "; the last declaration is used\n";
+        }
+    }
+    for (auto& [k, rw] : perTree) {
+        auto old = trees[k];
+        auto t = rw.transform(old, old->getSourceLibrary());
+        t->isLibraryUnit = old->isLibraryUnit;
+        trees[k] = t;
+        // The new tree shares tokens (text) with the old one: keep it alive.
+        static std::vector<std::shared_ptr<SyntaxTree>> keep;
+        keep.push_back(old);
+    }
+}
+
 static std::vector<std::string> implicitTops(slang::driver::Driver& driver, slang::ast::Compilation& comp) {
     using namespace slang::syntax;
     std::vector<std::pair<std::string, std::string>> cfgs;   // (bare name, name for --top)
@@ -4768,6 +4823,11 @@ static int msimMain(int argc, char** argv) {
         if (!vhdl::addVhdl(driver, vhdlFiles, vhdlSv, "msim", vtr)) return 1;
     }
     if (parseOnly) return driver.reportParseDiags() ? 0 : 1;
+    {
+        bool dupErr = false;
+        for (auto& a : fwd) dupErr |= a.find("Werror=duplicate-definition") != std::string::npos;
+        if (!dupErr) dropEarlierPackages(driver);
+    }
     // A design element with no `timescale or timeunit, in a design where
     // others have one, gets 1ns/1ps instead of an error (--timescale sets
     // another default). A design with no timescale at all keeps 1ns/1ns.
