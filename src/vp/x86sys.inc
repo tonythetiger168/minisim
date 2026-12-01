@@ -517,6 +517,7 @@ void cpuid(Cpu& c) {
             if (n > 1) dx |= 1u << 28;
             if (!(c.apicBase & 0x800)) dx &= ~(1u << 9);
             break;
+        case 6: a = 1u << 2; break;  // ARAT: the local APIC timer runs in every state
         case 7:
             if (sub == 0) {
                 if (feat.fsgsbase) b |= 1;

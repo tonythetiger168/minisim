@@ -558,6 +558,30 @@ static void x86DumpMore(x86::Machine& m, x86::Cpu& c) {
             std::string item = spec.substr(at, end - at);
             at = end + 1;
             uint64_t n = 8;
+            // "list:HEAD:Q": follow a doubly linked list (next pointer first)
+            // from HEAD and print Q quadwords of each entry, up to 32 entries
+            if (item.rfind("list:", 0) == 0) {
+                const size_t c2 = item.find(':', 5);
+                std::string h = item.substr(5, c2 == std::string::npos ? std::string::npos : c2 - 5);
+                const uint64_t q = c2 == std::string::npos ? 8 : strtoull(item.c_str() + c2 + 1, nullptr, 0);
+                uint64_t head = h.rfind("img+", 0) == 0 ? (base ? base + strtoull(h.c_str() + 4, nullptr, 0) : 0) : strtoull(h.c_str(), nullptr, 0);
+                uint64_t e = 0;
+                if (!head || !rd(head, 8, e)) continue;
+                for (int k = 0; k < 32 && e && e != head; k++) {
+                    snprintf(buf, sizeof buf, "mvplat:   entry 0x%llx", (unsigned long long)e);
+                    std::string out = buf;
+                    for (uint64_t i = 0; i < q && i < 512; i++) {
+                        uint64_t v;
+                        if (!rd(e + 8 * i, 8, v)) { out += " .."; break; }
+                        if (base && v >= base && v < base + size) snprintf(buf, sizeof buf, " img+0x%llx", (unsigned long long)(v - base));
+                        else snprintf(buf, sizeof buf, " 0x%llx", (unsigned long long)v);
+                        out += buf;
+                    }
+                    std::cerr << out << "\n";
+                    if (!rd(e, 8, e)) break;
+                }
+                continue;
+            }
             if (size_t colon = item.find(':'); colon != std::string::npos) {
                 n = strtoull(item.c_str() + colon + 1, nullptr, 0);
                 item.resize(colon);
