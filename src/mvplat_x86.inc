@@ -575,6 +575,33 @@ static void x86DumpMore(x86::Machine& m, x86::Cpu& c) {
             std::cerr << out << "\n";
         }
     }
+    // MVPLAT_X86_DUMP="ADDR:LEN:FILE" writes LEN bytes of virtual memory at
+    // ADDR ("img" or "img+OFF" as above) to FILE; pages that are not mapped
+    // are written as zeros
+    if (const char* dp = getenv("MVPLAT_X86_DUMP")) {
+        std::string spec = dp;
+        const size_t c1 = spec.find(':'), c2 = c1 == std::string::npos ? c1 : spec.find(':', c1 + 1);
+        if (c2 != std::string::npos) {
+            std::string a = spec.substr(0, c1);
+            uint64_t va = 0;
+            if (a.rfind("img", 0) == 0) va = base ? base + (a.size() > 4 ? strtoull(a.c_str() + 4, nullptr, 0) : 0) : 0;
+            else va = strtoull(a.c_str(), nullptr, 0);
+            const uint64_t len = std::min<uint64_t>(strtoull(spec.c_str() + c1 + 1, nullptr, 0), 1ull << 30);
+            const std::string file = spec.substr(c2 + 1);
+            if (FILE* f = va ? fopen(file.c_str(), "wb") : nullptr) {
+                uint64_t missing = 0;
+                for (uint64_t o = 0; o < len; o += 8) {
+                    uint64_t v = 0;
+                    if (!rd(va + o, 8, v)) { v = 0; missing++; }
+                    fwrite(&v, 1, std::min<uint64_t>(8, len - o), f);
+                }
+                fclose(f);
+                snprintf(buf, sizeof buf, "mvplat:   dumped 0x%llx bytes at 0x%llx to %s (%llu quadwords not mapped)\n",
+                         (unsigned long long)len, (unsigned long long)va, file.c_str(), (unsigned long long)missing);
+                std::cerr << buf;
+            }
+        }
+    }
     line = "mvplat:   stack";
     for (int i = 0; i < 64; i++) {
         uint64_t v;
