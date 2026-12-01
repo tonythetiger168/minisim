@@ -12,7 +12,10 @@ const char* kBuiltinX86 = R"({
   "devices": []
 })";
 
-// An x86-64 program: an ELF for machine 62, or a Linux bzImage ("HdrS" at 0x202).
+bool xnuKernelFile(const uint8_t* h, size_t n);
+
+// An x86-64 program: an ELF for machine 62, a Linux bzImage ("HdrS" at
+// 0x202), or a Darwin kernel (a 64-bit x86-64 Mach-O, mvplat_xnu.inc).
 bool x86File(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     uint8_t h[0x210] = {};
@@ -20,6 +23,7 @@ bool x86File(const std::string& path) {
     const auto got = in.gcount();
     if (got < 20) return false;
     if (!memcmp(h, "\x7f" "ELF", 4)) return (h[18] | h[19] << 8) == 62;
+    if (xnuKernelFile(h, (size_t)got)) return true;
     return got >= 0x206 && !memcmp(h + 0x202, "HdrS", 4);
 }
 
@@ -484,6 +488,103 @@ void x86FirmwareSetup(X86Board& b, const Options& o) {
     }
 }
 
+#include "mvplat_xnu.inc"
+
+// MVPLAT_X86_STATE=1: each processor's state at the end of the run and the
+// return addresses found by following RBP (for symbolising a hang)
+// More of the processor's state for MVPLAT_X86_STATE: every general
+// register, the code around rip, the PE image rip is in (its base, size and
+// CodeView record, to look its symbols up) and the stack, with values that
+// point into that image shown as offsets.
+static void x86DumpMore(x86::Machine& m, x86::Cpu& c) {
+    using namespace x86;
+    char buf[400];
+    auto rd = [&](uint64_t va, unsigned n, uint64_t& v) {
+        try { v = m.physRead(c, m.xlate(c, va, 0, false), n); return true; } catch (...) { return false; }
+    };
+    static const char* nm[16] = {"rax","rcx","rdx","rbx","rsp","rbp","rsi","rdi","r8","r9","r10","r11","r12","r13","r14","r15"};
+    std::string line = "mvplat:   regs";
+    for (int i = 0; i < 16; i++) {
+        snprintf(buf, sizeof buf, " %s=0x%llx", nm[i], (unsigned long long)c.r[i]);
+        line += buf;
+    }
+    snprintf(buf, sizeof buf, " idt=0x%llx gdt=0x%llx\n", (unsigned long long)c.idtBase, (unsigned long long)c.gdtBase);
+    std::cerr << line << buf;
+    line = "mvplat:   code";
+    for (int64_t i = -32; i < 16; i++) {
+        uint64_t v;
+        if (!rd(c.rip + i, 1, v)) { line += " .."; continue; }
+        snprintf(buf, sizeof buf, i == 0 ? " [%02x]" : " %02x", (unsigned)v);
+        line += buf;
+    }
+    std::cerr << line << "\n";
+    // the PE image around rip: an "MZ" page whose e_lfanew points at "PE\0\0"
+    uint64_t base = 0, size = 0;
+    for (uint64_t pg = c.rip & ~0xfffull, k = 0; k < 8192 && pg; k++, pg -= 0x1000) {
+        uint64_t mz, lf, pe, sz;
+        if (!rd(pg, 2, mz) || mz != 0x5a4d) continue;
+        if (!rd(pg + 0x3c, 4, lf) || lf > 0x1000 || !rd(pg + lf, 4, pe) || pe != 0x4550) continue;
+        if (!rd(pg + lf + 24 + 56, 4, sz) || pg + sz <= c.rip) continue;
+        base = pg; size = sz;
+        uint64_t magic = 0, dbgRva = 0, dbgSz = 0;
+        rd(pg + lf + 24, 2, magic);
+        const uint64_t dd = pg + lf + 24 + (magic == 0x20b ? 112 : 96) + 6 * 8;
+        rd(dd, 4, dbgRva); rd(dd + 4, 4, dbgSz);
+        snprintf(buf, sizeof buf, "mvplat:   image 0x%llx size 0x%llx, rip = image+0x%llx\n", (unsigned long long)pg,
+                 (unsigned long long)sz, (unsigned long long)(c.rip - pg));
+        std::cerr << buf;
+        for (uint64_t e = 0; dbgRva && e + 28 <= dbgSz && e < 28 * 16; e += 28) {
+            uint64_t type = 0, rva = 0;
+            rd(pg + dbgRva + e + 12, 4, type); rd(pg + dbgRva + e + 20, 4, rva);
+            uint64_t sig = 0;
+            if (type != 2 || !rva || !rd(pg + rva, 4, sig) || sig != 0x53445352) continue;  // "RSDS"
+            std::string guid, name;
+            for (int b = 0; b < 16; b++) { uint64_t v = 0; rd(pg + rva + 4 + b, 1, v); snprintf(buf, sizeof buf, "%02x", (unsigned)v); guid += buf; }
+            uint64_t age = 0; rd(pg + rva + 20, 4, age);
+            for (int b = 0; b < 260; b++) { uint64_t v = 0; if (!rd(pg + rva + 24 + b, 1, v) || !v) break; name += (char)v; }
+            snprintf(buf, sizeof buf, "mvplat:   codeview %s guid(bytes) %s age %llu\n", name.c_str(), guid.c_str(), (unsigned long long)age);
+            std::cerr << buf;
+        }
+        break;
+    }
+    line = "mvplat:   stack";
+    for (int i = 0; i < 64; i++) {
+        uint64_t v;
+        if (!rd(c.r[4] + 8 * i, 8, v)) break;
+        if (base && v >= base && v < base + size) snprintf(buf, sizeof buf, " [%d]img+0x%llx", i, (unsigned long long)(v - base));
+        else if (i < 16) snprintf(buf, sizeof buf, " [%d]0x%llx", i, (unsigned long long)v);
+        else continue;
+        line += buf;
+    }
+    std::cerr << line << "\n";
+}
+
+void x86DumpState(x86::Machine& m) {
+    using namespace x86;
+    for (auto& cp : m.cpus) {
+        Cpu& c = *cp;
+        char buf[400];
+        snprintf(buf, sizeof buf, "mvplat: cpu%u rip=0x%llx rsp=0x%llx rbp=0x%llx rax=0x%llx rdi=0x%llx rsi=0x%llx fl=0x%llx cpl=%u cr0=0x%llx cr2=0x%llx cr3=0x%llx cr4=0x%llx efer=0x%llx%s\n",
+                 c.id, (unsigned long long)c.rip, (unsigned long long)c.r[4], (unsigned long long)c.r[5], (unsigned long long)c.r[0],
+                 (unsigned long long)c.r[7], (unsigned long long)c.r[6], (unsigned long long)c.fl, c.cpl, (unsigned long long)c.cr0,
+                 (unsigned long long)c.cr2, (unsigned long long)c.cr3, (unsigned long long)c.cr4, (unsigned long long)c.efer,
+                 c.waitSipi ? " (waits for STARTUP)" : "");
+        std::cerr << buf;
+        x86DumpMore(m, c);
+        uint64_t bp = c.r[5];
+        for (int i = 0; i < 24 && bp; i++) {
+            try {
+                const uint64_t ret = m.physRead(c, m.xlate(c, bp + 8, 0, false), 8);
+                const uint64_t next = m.physRead(c, m.xlate(c, bp, 0, false), 8);
+                snprintf(buf, sizeof buf, "mvplat:   frame 0x%llx\n", (unsigned long long)ret);
+                std::cerr << buf;
+                if (next <= bp) break;
+                bp = next;
+            } catch (...) { break; }
+        }
+    }
+}
+
 // Long mode for the first processor: a GDT (0x10 code, 0x18 data), page
 // tables mapping the first 4 GiB one to one with 1 GiB pages, interrupts off.
 void x86LongMode(x86::Machine& m, x86::Cpu& c) {
@@ -543,6 +644,8 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
         c0.r[4] = b.ramLow & ~0xfffull;  // the stack: the top of the low RAM
         c0.r[7] = rsdp;
         (void)top;
+    } else if (xnuKernelFile(f.data(), f.size())) {
+        xnuBoot(b, o, f, rsdp, prog);
     } else {
         // bzImage: the protected-mode kernel at its preferred address, the
         // zero page at 0x7000, the command line at 0x20000
@@ -635,6 +738,7 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
     int code = m.run();
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     fflush(stdout);
+    if (getenv("MVPLAT_X86_STATE")) x86DumpState(m);
     uint64_t cyc = 0;
     for (auto& c : m.cpus) cyc = std::max(cyc, c->cycle);
     if (!m.exit_ && !m.resetRequested && cyc >= m.maxCycles) {

@@ -374,6 +374,7 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         case 0x179: return 0;  // MCG_CAP: no banks
         case 0x17a: return 0;
         case 0x1a0: return c.miscEnable;
+        case 0x1d9: return 0;  // IA32_DEBUGCTL: no last-branch records, no branch trap
         case 0x277: return c.pat;
         case 0x6e0: return feat.tscDeadline ? c.apic.tscDeadline : (faultE(X_GP, 0), 0);
         case 0xc0000080: return c.efer;
@@ -400,6 +401,7 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         if (it != c.msrs.end()) return it->second;
         return m == 0x2ff ? 0xc06 : 0;  // MTRRs on, write-back by default
     }
+    if (msrLog) fprintf(stderr, "mvplat: rdmsr 0x%x at 0x%llx: #GP\n", m, (unsigned long long)c.rip);
     faultE(X_GP, 0);
 }
 void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
@@ -424,6 +426,7 @@ void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
         case 0x176: canon(v); c.sysenterEip = v; return;
         case 0x17a: return;
         case 0x1a0: c.miscEnable = v; return;
+        case 0x1d9: if (v & ~0xffffull) faultE(X_GP, 0); return;  // IA32_DEBUGCTL: accepted, nothing recorded
         case 0x277: c.pat = v; return;
         case 0x6e0:
             if (!feat.tscDeadline) faultE(X_GP, 0);
@@ -453,6 +456,7 @@ void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
         c.msrs[m] = v;
         return;
     }
+    if (msrLog) fprintf(stderr, "mvplat: wrmsr 0x%x = 0x%llx at 0x%llx: #GP\n", m, (unsigned long long)v, (unsigned long long)c.rip);
     faultE(X_GP, 0);
 }
 
@@ -519,12 +523,26 @@ void cpuid(Cpu& c) {
             dx = c.apic.id;
             break;
         }
+        case 4: {  // the caches (a model of none in particular): 32 KiB L1 data and
+                   // code, 8-way; 1 MiB L2, 16-way; 64-byte lines; one per core
+            struct K { unsigned type, level, ways, sets; };
+            static const K k[] = {{1, 1, 8, 64}, {2, 1, 8, 64}, {3, 2, 16, 1024}};
+            if (sub < 3) {
+                a = k[sub].type | k[sub].level << 5 | 1u << 8 | (std::min(n, 64u) - 1) << 26;
+                b = (k[sub].ways - 1) << 22 | 63;
+                cx = k[sub].sets - 1;
+            }
+            break;
+        }
         case 0xd:
             if (!feat.xsave) break;
             if (sub == 0) { a = (uint32_t)xcr0Mask(); b = xsaveSize(c.xcr0); cx = xsaveSize(xcr0Mask()); }
             else if (sub == 2 && feat.avx) { a = 256; b = 576; }
             break;
-        case 0x40000000: a = 0x40000000; str("MvplatMvplat", b, cx, dx, dx); { char v[13] = "MvplatMvplat"; memcpy(&b, v, 4); memcpy(&cx, v + 4, 4); memcpy(&dx, v + 8, 4); } break;
+        case 0x40000000: a = 0x40000010; { char v[13] = "MvplatMvplat"; memcpy(&b, v, 4); memcpy(&cx, v + 4, 4); memcpy(&dx, v + 8, 4); } break;
+        // the generic timing leaf of virtual machines (as VMware's): the TSC
+        // and the local APIC timer's frequencies in kHz, both the core clock
+        case 0x40000010: a = b = (uint32_t)(1000000000ull / cyclePs_); break;
         case 0x80000000: a = 0x80000008; break;
         case 0x80000001:
             cx = 1;  // LAHF / SAHF in 64-bit mode
@@ -538,6 +556,7 @@ void cpuid(Cpu& c) {
         case 0x80000002: str("mvplat virtual x", a, b, cx, dx); break;
         case 0x80000003: str("86-64 processor", a, b, cx, dx); break;
         case 0x80000004: break;
+        case 0x80000006: cx = 1024u << 16 | 8u << 12 | 64; break;  // L2: 1 MiB, 16-way, 64-byte lines
         case 0x80000007: dx = 1u << 8; break;  // invariant TSC
         case 0x80000008: a = 40 | 48u << 8; break;
         default: break;
