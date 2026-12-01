@@ -371,7 +371,7 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         case 0x174: return c.sysenterCs;
         case 0x175: return c.sysenterEsp;
         case 0x176: return c.sysenterEip;
-        case 0x179: return 0;  // MCG_CAP: no banks
+        case 0x179: return 0;  // MCG_CAP: machine checks (CPUID MCE, MCA) with no banks
         case 0x17a: return 0;
         case 0x1a0: return c.miscEnable;
         case 0x1d9: return 0;  // IA32_DEBUGCTL: no last-branch records, no branch trap
@@ -386,6 +386,14 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         case 0xc0000101: return c.sg[GS].base;
         case 0xc0000102: return c.kgsBase;
         case 0xc0000103: if (!feat.rdtscp) faultE(X_GP, 0); return c.tscAux;
+        // the AMD model-specific registers system software reads on that
+        // vendor's path (AMD APM vol. 2 appendix A): no SVM (VM_CR.SVMDIS),
+        // LFENCE serializing (DE_CFG bit 1), the rest at their reset values
+        case 0xc0010000: case 0xc0010001: case 0xc0010002: case 0xc0010003:
+        case 0xc0010004: case 0xc0010005: case 0xc0010006: case 0xc0010007: return c.amdPerf[m - 0xc0010000];
+        case 0xc0010114: return 0x10;
+        case 0xc0011029: return 0x2;
+        case 0xc0010010: case 0xc0010015: case 0xc001001f: case 0xc0010117: case 0xc0010140: case 0xc0010141: return 0;
         default: break;
     }
     if (m >= 0x800 && m <= 0x8ff) {
@@ -442,6 +450,10 @@ void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
         case 0xc0000101: canon(v); c.sg[GS].base = v; return;
         case 0xc0000102: canon(v); c.kgsBase = v; return;
         case 0xc0000103: if (!feat.rdtscp) faultE(X_GP, 0); c.tscAux = v & 0xffffffff; return;
+        case 0xc0010000: case 0xc0010001: case 0xc0010002: case 0xc0010003:
+        case 0xc0010004: case 0xc0010005: case 0xc0010006: case 0xc0010007: c.amdPerf[m - 0xc0010000] = m < 0xc0010004 ? v : v & 0xffffffffffffull; return;
+        case 0xc0010010: case 0xc0010015: case 0xc001001f: case 0xc0010114: case 0xc0010117: case 0xc0011029:
+        case 0xc0010140: case 0xc0010141: return;  // taken, nothing to change here
         default: break;
     }
     if (m >= 0x800 && m <= 0x8ff) {
@@ -483,7 +495,7 @@ void cpuid(Cpu& c) {
             break;
         }
         case 1:
-            a = 0x000606a0;  // family 6; model and stepping do not name a product
+            a = feat.signature;  // family 6 unless the platform file says otherwise
             b = 8u << 8 | std::min(n, 255u) << 16 | (c.apic.id & 0xff) << 24;
             cx = 1u << 31;  // a virtual machine
             if (feat.sse3) cx |= 1;
@@ -500,11 +512,12 @@ void cpuid(Cpu& c) {
             if (feat.avx) cx |= 1u << 28;
             if (feat.f16c && feat.avx) cx |= 1u << 29;
             if (feat.rdrand) cx |= 1u << 30;
-            dx = 1u << 0 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 8 | 1u << 9 | 1u << 11 | 1u << 12 |
-                 1u << 13 | 1u << 15 | 1u << 16 | 1u << 17 | 1u << 19 | 1u << 23 | 1u << 24 | 1u << 25 | 1u << 26;
+            dx = 1u << 0 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 7 | 1u << 8 | 1u << 9 | 1u << 11 | 1u << 12 |
+                 1u << 13 | 1u << 14 | 1u << 15 | 1u << 16 | 1u << 17 | 1u << 19 | 1u << 23 | 1u << 24 | 1u << 25 | 1u << 26;
             if (n > 1) dx |= 1u << 28;
             if (!(c.apicBase & 0x800)) dx &= ~(1u << 9);
             break;
+        case 6: a = 1u << 2; break;  // ARAT: the local APIC timer runs in every state
         case 7:
             if (sub == 0) {
                 if (feat.fsgsbase) b |= 1;

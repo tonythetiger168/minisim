@@ -865,6 +865,32 @@ Intel SDM and the AMD64 Architecture Programmer's Manual), not from another
 simulator, and it is not a model of any vendor's core: CPUID reports the
 vendor `MvplatX86CPU` and the brand "mvplat virtual x86-64 processor".
 
+For software that only runs on processors it knows, a platform file may set
+the CPUID vendor string and the leaf 1 signature (family, model, stepping)
+for compatibility only; this claims nothing about the core behind them:
+
+```json
+{"arch": "x86_64", "harts": 1, "ram": "4G", "devices": [],
+ "cpuid_vendor": "AuthenticAMD", "cpuid_signature": "0x00a00f00"}
+```
+
+Windows is such software: it stops with UNSUPPORTED_PROCESSOR (0x5D) for an
+unknown vendor, and takes the local APIC timer as its clock only when it
+counts as invariant (ARAT, and on the AMD path family 0x15 or later). With
+the file above, OVMF boots the Windows Server 2025 evaluation DVD to Setup's
+first page (about 63 simulated seconds). The AMD system and performance
+counter MSRs it reads are there: VM_CR (SVM disabled), DE_CFG, HWCR,
+SYSCFG, NB_CFG, OSVW, PERF_CTL0-3 and PERF_CTR0-3 (kept, not counting).
+
+For finding why a guest stops, `MVPLAT_X86_STATE=1` prints, at the end of
+the run, each processor's registers, the code around rip, the PE image rip
+is in (base, size, CodeView PDB name, GUID and age, for public symbols), the
+stack with values in that image shown as offsets, and the frame chain.
+`MVPLAT_X86_PEEK="ADDR[:N],..."` adds N quadwords at each address (`img+OFF`
+for an offset in that image; `list:HEAD:Q` follows a linked list), and
+`MVPLAT_X86_DUMP="ADDR:LEN:FILE"` writes memory to a file.
+`MVPLAT_X86_MSRLOG=1` reports each MSR access that raises #GP.
+
 - **Modes.** Real mode, 16- and 32-bit protected mode, virtual-8086 mode,
   long mode (64-bit and compatibility). Segmentation with its checks, the
   GDT, LDT, IDT and TSS (no call gates or task switches yet); every exception
@@ -1013,7 +1039,10 @@ the `ovmf` package is installed (or `MVPLAT_X86_OVMF` names an image).
 
 `-keys-at S:TEXT` types TEXT on the PS/2 keyboard at S simulated seconds
 (letters, digits, punctuation with shift, space, Enter for a newline, Tab,
-Backspace, Esc). The DSDT lists the keyboard, mouse, clock and COM1 behind
+Backspace, Esc) and named keys in braces: `{up}` `{down}` `{left}` `{right}`
+`{home}` `{end}` `{pgup}` `{pgdn}` `{ins}` `{del}` `{f1}`..`{f12}` `{enter}`
+`{tab}` `{esc}` `{space}` `{bs}`, with modifiers as `{alt+n}`, `{shift+tab}`,
+`{ctrl+alt+del}`. The DSDT lists the keyboard, mouse, clock and COM1 behind
 the LPC bridge, and the HPET.
 
 OVMF finds a FAT disk on the SATA controller or on an NVMe controller,
@@ -1065,7 +1094,7 @@ is not open source. Going further means writing our own platform, interrupt
 and storage kexts; macOS itself is not a goal.
 
 Not yet on x86-64: AVX-512, USB, the commit log, the gdb server and
-checkpoints. Windows needs these and is the next step.
+checkpoints.
 
 ## Limits / Not yet
 
