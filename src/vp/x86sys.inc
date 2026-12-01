@@ -371,7 +371,7 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         case 0x174: return c.sysenterCs;
         case 0x175: return c.sysenterEsp;
         case 0x176: return c.sysenterEip;
-        case 0x179: return 0;  // MCG_CAP: no banks
+        case 0x179: return 0;  // MCG_CAP: machine checks (CPUID MCE, MCA) with no banks
         case 0x17a: return 0;
         case 0x1a0: return c.miscEnable;
         case 0x1d9: return 0;  // IA32_DEBUGCTL: no last-branch records, no branch trap
@@ -500,8 +500,8 @@ void cpuid(Cpu& c) {
             if (feat.avx) cx |= 1u << 28;
             if (feat.f16c && feat.avx) cx |= 1u << 29;
             if (feat.rdrand) cx |= 1u << 30;
-            dx = 1u << 0 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 8 | 1u << 9 | 1u << 11 | 1u << 12 |
-                 1u << 13 | 1u << 15 | 1u << 16 | 1u << 17 | 1u << 19 | 1u << 23 | 1u << 24 | 1u << 25 | 1u << 26;
+            dx = 1u << 0 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 7 | 1u << 8 | 1u << 9 | 1u << 11 | 1u << 12 |
+                 1u << 13 | 1u << 14 | 1u << 15 | 1u << 16 | 1u << 17 | 1u << 19 | 1u << 23 | 1u << 24 | 1u << 25 | 1u << 26;
             if (n > 1) dx |= 1u << 28;
             if (!(c.apicBase & 0x800)) dx &= ~(1u << 9);
             break;
