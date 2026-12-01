@@ -2088,6 +2088,23 @@ private:
     // makeWide, heap limbs) on every 2-state pass.
     static std::string wvT(int w) { return "WV<" + std::to_string((w + 63) / 64) + ">"; }
     std::unordered_map<const Expr*, E> fxFail_, fxWFail_;   // within one top-level expression: known not to fit
+    int fxWDepth_ = 0;
+    size_t fxWCalls_ = 0;   // fxW calls in this top-level expression
+    // The nodes of e's tree, each use of a shared subexpression counted, up to cap.
+    static size_t treeSize(const E& e, size_t cap) {
+        std::unordered_map<const Expr*, size_t> memo;
+        std::function<size_t(const E&)> go = [&](const E& x) -> size_t {
+            if (!x) return 0;
+            if (auto it = memo.find(x.get()); it != memo.end()) return it->second;
+            size_t n = 1;
+            for (auto& k : x->kids) { n += go(k); if (n >= cap) break; }
+            if (x->at && n < cap) n += go(x->at);
+            n = std::min(n, cap);
+            memo[x.get()] = n;
+            return n;
+        };
+        return go(e);
+    }
     int fxTmp_ = 0;
     // kid as WV of width w (zero- or sign-extended, or cut).
     bool fxWTo(const E& k, int w, bool sx, std::string& out, std::vector<int>& refs) {
@@ -2155,7 +2172,25 @@ private:
     }
     bool fxW(const E& e, std::string& out, int& w, bool& sg, std::vector<int>& refs) {
         if (!e || fxWFail_.count(e.get())) return false;
-        if (fxW0(e, out, w, sg, refs) && w > 64 && w <= 16384) return true;
+        // Calls per top-level expression: a narrow expression over a chain of
+        // wide muxes sharing one inlined wire visits the shared part once per
+        // path (OpenC910: 70 million calls and 13 GB of X-word checks for one
+        // statement). Past the budget it goes the slow way.
+        if (++fxWCalls_ > 20000) return false;
+        const size_t r0 = refs.size(), o0 = fxOor_.size(), g0 = fxXg_.size();
+        // An expression whose tree (each use of a shared subexpression
+        // counted) is too large goes the slow way: its text would be written
+        // out once per use, doubling per level of a chain of wide muxes over
+        // one inlined wire (OpenC910: 13.6 GB and killed).
+        if (fxWDepth_ == 0 && treeSize(e, 4096) >= 4096) { fxWFail_[e.get()] = e; return false; }
+        fxWDepth_++;
+        const bool ok = fxW0(e, out, w, sg, refs) && w > 64 && w <= 16384;
+        fxWDepth_--;
+        if (ok) return true;
+        out.clear();
+        refs.resize(r0);       // what the failed attempt read (one entry per use: as large as its text)
+        fxOor_.resize(o0);     // and its index checks
+        fxXg_.resize(g0);
         fxWFail_[e.get()] = e;
         return false;
     }
@@ -2913,6 +2948,7 @@ private:
         fxXg_.clear();
         fxFail_.clear();
         fxWFail_.clear();
+        fxWCalls_ = 0;
         if (!fx(e, u64, fi, refs)) return false;
         // A run-time select that may fall outside its vector (the result is
         // then X): only where the caller tests the guard (dynOk_).
@@ -2921,10 +2957,20 @@ private:
         refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
         std::string g;
         for (int r : refs) g += (g.empty() ? "" : " | ") + xRef(r);
+        uniqStr(fxXg_);
+        uniqStr(fxOor_);
         for (auto& x : fxXg_) g += (g.empty() ? "" : " | ") + x;
         guard = g.empty() ? "" : "(" + g + ") == 0";
         for (auto& c : fxOor_) guard += (guard.empty() ? "" : " && ") + ("!(" + c + ")");
         return true;
+    }
+    // Drops repeats, keeping first-use order (a shared wide subexpression adds its X words once per use).
+    static void uniqStr(std::vector<std::string>& v) {
+        std::unordered_set<std::string> seen;
+        size_t o = 0;
+        for (size_t i = 0; i < v.size(); i++)
+            if (seen.insert(v[i]).second) { if (o != i) v[o] = std::move(v[i]); o++; }
+        v.resize(o);
     }
     std::vector<std::string> fxOor_;   // fx: conditions under which the 2-state value does not hold
     std::vector<std::string> fxXg_;    // fx: X words to test besides those of the refs (limbs of wide signals)
@@ -2939,6 +2985,7 @@ private:
         fxXg_.clear();
         fxFail_.clear();
         fxWFail_.clear();
+        fxWCalls_ = 0;
         if (!fx(e, f, fi, refs)) {
             int w = 0;
             bool sg = false;
@@ -2958,6 +3005,8 @@ private:
         refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
         std::string g;
         for (int r : refs) g += (g.empty() ? "" : " | ") + xRef(r);
+        uniqStr(fxXg_);
+        uniqStr(fxOor_);
         for (auto& x : fxXg_) g += (g.empty() ? "" : " | ") + x;
         if (!g.empty()) g = "(" + g + ") == 0";
         for (auto& c : fxOor_) g += (g.empty() ? "" : " && ") + ("!(" + c + ")");
