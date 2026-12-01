@@ -495,7 +495,7 @@ void cpuid(Cpu& c) {
             break;
         }
         case 1:
-            a = 0x000606a0;  // family 6; model and stepping do not name a product
+            a = feat.signature;  // family 6 unless the platform file says otherwise
             b = 8u << 8 | std::min(n, 255u) << 16 | (c.apic.id & 0xff) << 24;
             cx = 1u << 31;  // a virtual machine
             if (feat.sse3) cx |= 1;

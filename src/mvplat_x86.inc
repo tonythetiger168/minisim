@@ -71,6 +71,7 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
         if (v->str().size() != 12) throw std::runtime_error("\"cpuid_vendor\" is 12 characters");
         m.feat.vendor = v->str();
     }
+    if (const json::Value* v = pl.get("cpuid_signature")) m.feat.signature = (uint32_t)v->u64();
     m.addCpus(n);
     // RAM: from 0 up to 2 GiB, the rest above 4 GiB (PCI's windows and
     // ECAM are in between)
