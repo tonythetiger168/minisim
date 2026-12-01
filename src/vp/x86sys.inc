@@ -386,6 +386,12 @@ uint64_t rdmsr(Cpu& c, uint32_t m) {
         case 0xc0000101: return c.sg[GS].base;
         case 0xc0000102: return c.kgsBase;
         case 0xc0000103: if (!feat.rdtscp) faultE(X_GP, 0); return c.tscAux;
+        // the AMD model-specific registers system software reads on that
+        // vendor's path (AMD APM vol. 2 appendix A): no SVM (VM_CR.SVMDIS),
+        // LFENCE serializing (DE_CFG bit 1), the rest at their reset values
+        case 0xc0010114: return 0x10;
+        case 0xc0011029: return 0x2;
+        case 0xc0010010: case 0xc0010015: case 0xc001001f: case 0xc0010117: case 0xc0010140: case 0xc0010141: return 0;
         default: break;
     }
     if (m >= 0x800 && m <= 0x8ff) {
@@ -442,6 +448,8 @@ void wrmsr(Cpu& c, uint32_t m, uint64_t v) {
         case 0xc0000101: canon(v); c.sg[GS].base = v; return;
         case 0xc0000102: canon(v); c.kgsBase = v; return;
         case 0xc0000103: if (!feat.rdtscp) faultE(X_GP, 0); c.tscAux = v & 0xffffffff; return;
+        case 0xc0010010: case 0xc0010015: case 0xc001001f: case 0xc0010114: case 0xc0010117: case 0xc0011029:
+        case 0xc0010140: case 0xc0010141: return;  // taken, nothing to change here
         default: break;
     }
     if (m >= 0x800 && m <= 0x8ff) {
