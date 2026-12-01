@@ -145,6 +145,7 @@ struct Cpu {
 
     // MSRs
     uint64_t star = 0, lstar = 0, cstar = 0, fmask = 0, kgsBase = 0, tscAux = 0;
+    uint64_t amdPerf[8] = {};  // AMD legacy PERF_CTL0-3 and PERF_CTR0-3: kept, never counting
     uint64_t pat = 0x0007040600070406ull, apicBase = 0xfee00900;
     uint64_t sysenterCs = 0, sysenterEsp = 0, sysenterEip = 0, miscEnable = 1;
     int64_t tscOffset = 0;
