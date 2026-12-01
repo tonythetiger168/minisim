@@ -56,6 +56,9 @@ set(CASES
   "-x-assign 0 -x-initial 0 examples/seqsys.sv"
   "-x-assign 0 -x-initial 0 examples/xassign.sv"
   "-x-assign 0 -x-initial 0 examples/xinit2state.sv"
+  "-x-initial 0 examples/xinitlevel.sv"
+  "-x-assign 0 -x-initial 0 examples/xinitlevel.sv"
+  "-x-assign 0 -x-initial 0 examples/xinitopen.sv"
   "examples/widesel.sv"
   "examples/wideops.sv"
   "-cfiles 3 examples/atstarpriv.sv"
@@ -235,6 +238,20 @@ foreach(c IN LISTS CASES)
     unset(ENV{MSIM_WHY4})
     if(w4 MATCHES "4-state")
       message(FATAL_ERROR "${c}: the cycle domain stays 4-state\n${w4}")
+    endif()
+  endif()
+  # -x-initial 0: level-sensitive blocks whose inputs never change ran
+  # once at time 0 (msim.cpp levelBlocksAtZero), as in Verilator and in
+  # 4-state, where the X-to-0 change at reset runs them.
+  if(c MATCHES "xinitlevel")
+    if(NOT got MATCHES "m0=1 m1=1 b0=1 s=11 acc=90")
+      message(FATAL_ERROR "${c}: a level-sensitive block did not run at time 0\n${got}")
+    endif()
+  endif()
+  # -x-initial 0: an input port left open reads 0 (msim.cpp xInitialZero).
+  if(c MATCHES "xinitopen")
+    if(NOT got MATCHES "a=0 b=0000 n=5 part=0011 wide=00000003fffffffffffffffff")
+      message(FATAL_ERROR "${c}: an open input is not 0\n${got}")
     endif()
   endif()
   # Shifted wide vectors sliced to 64 bits: from 64-bit words (wshf, all

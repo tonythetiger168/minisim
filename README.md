@@ -118,7 +118,7 @@ command in the style of `irun` / `xrun` or `vcs -R`:
 | `-threads <n>` | Worker threads (default: hardware threads, at most 8; capped at the hardware threads) |
 | `-no-static-seq`, `-no-partition` | Turn off clocked-process functions / partition tasks |
 | `-no-2state` | `-compile` without the 2-state fast path |
-| `-x-assign 0`, `-x-initial 0` | As Verilator: X bits of literals become 0 (not in `===`, case items or `==?`), variables start at 0. A design that writes `'bx` as a don't-care then runs as a 2-state model, and `-compile` stays on its 2-state path |
+| `-x-assign 0`, `-x-initial 0` | As Verilator: X bits of literals become 0 (not in `===`, case items or `==?`), variables start at 0, and a level-sensitive `always` block runs once at time 0 (its inputs may never change). A design that writes `'bx` as a don't-care then runs as a 2-state model, and `-compile` stays on its 2-state path |
 | `-noassert`, `-nosva` | Leave concurrent assertions, assumptions and covers out of the build (as `xrun -noassert`, `vsim -nosva`, or Verilator without `--assert`); immediate assertions stay |
 | `-no-cycle` | `-compile` without the cycle domain (Verilator-style eval of clocked + comb logic) |
 | `-cc <cxx>`, `-O<n>` | C++ compiler (default `$CXX`, else `c++`) and its optimization level (default `-O2`) |
