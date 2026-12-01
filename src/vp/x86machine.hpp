@@ -37,6 +37,7 @@ struct Features {
     bool tscDeadline = true, rdtscp = true, nx = true, pdpe1gb = true, fsgsbase = false, xsave = true;
     bool rdrand = false;
     std::string vendor = "MvplatX86CPU";
+    uint32_t signature = 0x000606a0;  // CPUID 1 EAX: family 6; model and stepping name no product
 };
 
 class Machine : public Platform {
