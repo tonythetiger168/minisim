@@ -534,6 +534,10 @@ if [ -n "$OVMF" ]; then
   else bad "x86-64: OVMF (exit $rc)"; tail -c 1500 x86ovmf.out | sed 's/^/      /'; fi
   [ "$(grep -ac "UEFI Interactive Shell" x86ovmf.out)" -ge 2 ] && ok "x86-64: the UEFI shell runs 'ver' typed on the PS/2 keyboard" ||
     bad "x86-64: PS/2 keys to the UEFI shell"
+  # named keys: "echo AC", the left arrow, a shifted "b" between them
+  "$MVPLAT" -bios "$OVMF" -q -max-cycles 9000000000 -keys-at "8:echo AC{left}{shift+b}{enter}" < /dev/null > x86keys.out 2>&1
+  grep -aq "ABC" x86keys.out && ok "x86-64: -keys-at named keys (an arrow, Shift) edit a UEFI shell line" ||
+    { bad "x86-64: named keys"; tail -c 600 x86keys.out | sed 's/^/      /'; }
   # a FAT disk on the SATA controller with startup.nsh, which the shell runs;
   # a CD on the last port; the GOP picture
   printf 'echo SATA-FAT-OK\r\ntype fs0:\\hello.txt\r\nreset -s\r\n' > startup.nsh

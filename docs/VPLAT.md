@@ -1039,7 +1039,10 @@ the `ovmf` package is installed (or `MVPLAT_X86_OVMF` names an image).
 
 `-keys-at S:TEXT` types TEXT on the PS/2 keyboard at S simulated seconds
 (letters, digits, punctuation with shift, space, Enter for a newline, Tab,
-Backspace, Esc). The DSDT lists the keyboard, mouse, clock and COM1 behind
+Backspace, Esc) and named keys in braces: `{up}` `{down}` `{left}` `{right}`
+`{home}` `{end}` `{pgup}` `{pgdn}` `{ins}` `{del}` `{f1}`..`{f12}` `{enter}`
+`{tab}` `{esc}` `{space}` `{bs}`, with modifiers as `{alt+n}`, `{shift+tab}`,
+`{ctrl+alt+del}`. The DSDT lists the keyboard, mouse, clock and COM1 behind
 the LPC bridge, and the HPET.
 
 OVMF finds a FAT disk on the SATA controller or on an NVMe controller,
