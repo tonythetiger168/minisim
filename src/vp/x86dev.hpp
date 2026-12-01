@@ -690,7 +690,7 @@ public:
     uint64_t nextEventPs(uint64_t) const override { return timed.empty() ? UINT64_MAX : timed.front().first; }
     void advance(uint64_t now) override {
         while (!timed.empty() && timed.front().first <= now) {
-            for (char ch : timed.front().second) typeChar(ch);
+            typeText(timed.front().second);
             timed.erase(timed.begin());
         }
         kick();
@@ -716,7 +716,7 @@ private:
     void key(uint8_t b) {
         if (!(ccb_ & 0x40)) { push(b, false); return; }
         if (b == 0xf0) { f0_ = true; return; }
-        uint8_t t = b < 0x80 ? kXlat[b] : b;
+        uint8_t t = b < 0x80 ? kXlat[b] : b == 0x83 ? 0x41 : b;  // F7 is the one set 2 code above 0x7f
         if (f0_) { t |= 0x80; f0_ = false; }
         push(t, false);
     }
@@ -773,6 +773,54 @@ private:
         }
     }
     // A character typed: its key (with shift) pressed and released, in set 2.
+    // TEXT with named keys in braces: {up} {down} {left} {right} {home}
+    // {end} {pgup} {pgdn} {ins} {del} {f1}..{f12} {enter} {tab} {esc}
+    // {space} {bs}, with modifiers as {alt+n}, {shift+tab}, {ctrl+alt+del};
+    // a brace that starts no known key is typed as it is
+    void typeText(const std::string& t) {
+        for (size_t i = 0; i < t.size(); i++) {
+            if (t[i] == '{') {
+                const size_t e = t.find('}', i + 1);
+                if (e != std::string::npos && e > i + 1 && namedKey(t.substr(i + 1, e - i - 1))) { i = e; continue; }
+            }
+            typeChar(t[i]);
+        }
+    }
+    bool namedKey(std::string n) {
+        for (auto& c : n) c = (char)tolower((unsigned char)c);
+        std::vector<uint8_t> mods;
+        for (;;) {
+            const size_t plus = n.find('+');
+            if (plus == std::string::npos || plus + 1 == n.size()) break;
+            const std::string m = n.substr(0, plus);
+            if (m == "shift") mods.push_back(0x12);
+            else if (m == "ctrl") mods.push_back(0x14);
+            else if (m == "alt") mods.push_back(0x11);
+            else return false;
+            n = n.substr(plus + 1);
+        }
+        static const struct { const char* name; uint8_t code; bool ext; } keys[] = {
+            {"up", 0x75, true}, {"down", 0x72, true}, {"left", 0x6b, true}, {"right", 0x74, true},
+            {"home", 0x6c, true}, {"end", 0x69, true}, {"pgup", 0x7d, true}, {"pgdn", 0x7a, true},
+            {"ins", 0x70, true}, {"del", 0x71, true}, {"enter", 0x5a, false}, {"tab", 0x0d, false},
+            {"esc", 0x76, false}, {"space", 0x29, false}, {"bs", 0x66, false},
+            {"f1", 0x05, false}, {"f2", 0x06, false}, {"f3", 0x04, false}, {"f4", 0x0c, false},
+            {"f5", 0x03, false}, {"f6", 0x0b, false}, {"f7", 0x83, false}, {"f8", 0x0a, false},
+            {"f9", 0x01, false}, {"f10", 0x09, false}, {"f11", 0x78, false}, {"f12", 0x07, false}};
+        uint8_t code = 0;
+        bool ext = false, shift = false;
+        for (auto& k : keys) if (n == k.name) { code = k.code; ext = k.ext; }
+        if (!code && n.size() == 1) { code = keyOf(n[0], shift); if (shift) mods.push_back(0x12); }
+        if (!code) return false;
+        if (!kOn_ || (ccb_ & 0x10)) return true;
+        for (uint8_t m : mods) key(m);
+        if (ext) key(0xe0);
+        key(code);
+        if (ext) key(0xe0);
+        key(0xf0); key(code);
+        for (size_t i = mods.size(); i-- > 0;) { key(0xf0); key(mods[i]); }
+        return true;
+    }
     void typeChar(char ch) {
         if (!kOn_ || (ccb_ & 0x10)) return;
         bool shift = false;
