@@ -50,6 +50,7 @@ struct StdVga : PciFn {
     bool enabled() const { return dispi_[4] & 1; }
     unsigned width() const { return dispi_[1]; }
     unsigned height() const { return dispi_[2]; }
+    uint64_t changes() const { return dirty_; }  // counts writes that may change the picture
 
     Acc barRead(unsigned i, uint64_t off, unsigned n, uint64_t& v) override {
         v = 0;

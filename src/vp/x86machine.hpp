@@ -11,6 +11,8 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cfenv>
 #include <cmath>
 #include <cstdio>
@@ -48,6 +50,9 @@ public:
     IoApic* ioapic = nullptr;
     Features feat;
     uint64_t cyclePs_ = 1000;  // 1 GHz
+    bool paceInit_ = false;
+    std::chrono::steady_clock::time_point paceWall_;
+    uint64_t paceSim_ = 0;
     uint64_t quantum = 10000;
     uint64_t maxCycles = UINT64_MAX;
     std::atomic<bool> exit_{false};
@@ -62,6 +67,13 @@ public:
     std::function<void(const std::string&)> output = [](const std::string& s) { std::cout << s << std::flush; };
     std::function<void(unsigned, bool)> irqHook;  // setIrq: to the I/O APIC (x86dev.hpp)
     bool resetRequested = false;
+    // Called on the simulator's thread once each pass of the run loop (a
+    // host display or input, such as the VNC server, hooks in here).
+    std::function<void()> poll;
+    // Keep simulated time from running ahead of the wall clock while every
+    // processor idles (an interactive session), and never end the run for
+    // want of an interrupt: the host may still send one.
+    bool pace = false;
     bool reboot = false;     // a reset restarts the system (firmware runs) instead of ending the run
     unsigned resets = 0;
     bool fastOn = !getenv("MVPLAT_X86_NOCACHE");  // the decoded-instruction cache (x86fast.inc)
@@ -217,6 +229,7 @@ public:
                 if (!quiet && exitCode == 0) std::cerr << "mvplat: the system asked for a reset\n";
                 break;
             }
+            if (poll) poll();
             const uint64_t t1 = now();
             for (auto& d : bus.devices()) d->advance(t1 * cyclePs_);
             for (auto& d : io.devices()) d->advance(t1 * cyclePs_);
@@ -237,19 +250,38 @@ public:
                 bool any = false;
                 for (auto& c : cpus) any |= c->pending.load();
                 if (any) continue;
-                if (next == UINT64_MAX && !live) {
+                if (next == UINT64_MAX && !live && !pace) {
                     if (!quiet) std::cerr << "mvplat: every processor waits for an interrupt that cannot come\n";
                     exitCode = 3;
                     break;
                 }
                 if (next == UINT64_MAX) next = t1 + quantum;
                 next = std::min(next, maxCycles);
+                if (pace) next = paceTo(t1, next);
                 for (auto& c : cpus) if (c->cycle < next) c->cycle = next;
             }
         }
         for (auto& d : bus.devices()) d->finish();
         for (auto& d : io.devices()) d->finish();
         return exitCode;
+    }
+
+    // An idle skip from t1 to next, paced: simulated time may be behind the
+    // wall clock (then it catches up at once) but not ahead of it; the skip
+    // is cut to 10 ms of wall time so the host is polled often.
+    uint64_t paceTo(uint64_t t1, uint64_t next) {
+        using clk = std::chrono::steady_clock;
+        if (!paceInit_) { paceInit_ = true; paceWall_ = clk::now(); paceSim_ = t1; }
+        const uint64_t step = 10000000000ull / cyclePs_;  // 10 ms in cycles
+        if (next > t1 + step) next = t1 + step;
+        const auto simNs = std::chrono::nanoseconds((next - paceSim_) * cyclePs_ / 1000);
+        const auto wall = clk::now() - paceWall_;
+        if (simNs > wall) {
+            const auto ahead = simNs - wall;
+            if (ahead > std::chrono::seconds(1)) { paceWall_ = clk::now(); paceSim_ = next; }  // simulated time jumped: start again
+            else std::this_thread::sleep_for(ahead);
+        }
+        return next;
     }
 
     // Runs one processor up to cycle `end`. False when it only waited.

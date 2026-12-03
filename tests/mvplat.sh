@@ -538,6 +538,17 @@ if [ -n "$OVMF" ]; then
   "$MVPLAT" -bios "$OVMF" -q -max-cycles 9000000000 -keys-at "8:echo AC{left}{shift+b}{enter}" < /dev/null > x86keys.out 2>&1
   grep -aq "ABC" x86keys.out && ok "x86-64: -keys-at named keys (an arrow, Shift) edit a UEFI shell line" ||
     { bad "x86-64: named keys"; tail -c 600 x86keys.out | sed 's/^/      /'; }
+  # -vnc: a VNC client sees the firmware's picture and types into its shell
+  if command -v python3 > /dev/null; then
+    VPORT=$((20000 + RANDOM % 20000))
+    "$MVPLAT" -bios "$OVMF" -q -max-cycles 200000000000 -vnc "$VPORT" < /dev/null > x86vnc.out 2>&1 &
+    VPID=$!
+    timeout 300 python3 "$T/vnc-client.py" "$VPORT" "echo VncTyped" 240 x86vnc.out > x86vnc.client 2>&1; vrc=$?
+    kill "$VPID" 2> /dev/null; wait "$VPID" 2> /dev/null
+    if [ $vrc = 0 ] && grep -q "lit pixels" x86vnc.client && sed 's/\x1b\[[0-9;]*[A-Za-z]//g' x86vnc.out | grep -aq "^VncTyped"; then
+      ok "x86-64: -vnc serves the display to a VNC client (RFB 3.8, Raw, DesktopSize, 16-bit) and takes its keys"
+    else bad "x86-64: -vnc (client exit $vrc)"; cat x86vnc.client | sed 's/^/      /'; tail -c 600 x86vnc.out | sed 's/^/      /'; fi
+  fi
   # a FAT disk on the SATA controller with startup.nsh, which the shell runs;
   # a CD on the last port; the GOP picture
   printf 'echo SATA-FAT-OK\r\ntype fs0:\\hello.txt\r\nreset -s\r\n' > startup.nsh

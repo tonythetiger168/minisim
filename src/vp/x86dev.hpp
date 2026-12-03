@@ -686,6 +686,66 @@ public:
         kick();
         return Acc::Ok;
     }
+    // A key from a host keyboard (a VNC client): an X11 keysym, pressed or
+    // released. False for a keysym with no PC key.
+    bool hostKeysym(uint32_t ks, bool down) {
+        uint8_t code = 0;
+        bool ext = false;
+        if (!keysymCode(ks, code, ext)) return false;
+        if (!kOn_ || (ccb_ & 0x10)) return true;
+        if (ext) key(0xe0);
+        if (!down) key(0xf0);
+        key(code);
+        kick();
+        return true;
+    }
+    // Pointer motion from the host: dx right, dy down (screen), dz wheel
+    // (positive down), buttons 1 left, 2 right, 4 middle. Becomes PS/2
+    // packets while the guest has the mouse streaming.
+    void hostMouse(int dx, int dy, int dz, unsigned buttons) {
+        if (!mOn_ || mRemote_ || (ccb_ & 0x20)) return;
+        dy = -dy;  // PS/2 counts up
+        do {
+            const int x = std::clamp(dx, -255, 255), y = std::clamp(dy, -255, 255), z = std::clamp(dz, -8, 7);
+            dx -= x; dy -= y; dz -= z;
+            push((uint8_t)(0x08 | (buttons & 7) | (x < 0 ? 0x10 : 0) | (y < 0 ? 0x20 : 0)), true);
+            push((uint8_t)x, true);
+            push((uint8_t)y, true);
+            if (mid_ == 3) push((uint8_t)(z & 0x0f), true);
+        } while (dx || dy || (mid_ == 3 && dz));
+        kick();
+    }
+    // The set 2 make code of an X11 keysym, and whether it has the E0 prefix.
+    static bool keysymCode(uint32_t ks, uint8_t& code, bool& ext) {
+        ext = false;
+        if (ks >= 0x20 && ks < 0x7f) {
+            bool shift;
+            code = keyOf((char)(ks >= 'A' && ks <= 'Z' ? ks + 32 : ks), shift);
+            return code != 0;
+        }
+        if (ks >= 0xffbe && ks <= 0xffc9) {  // F1..F12
+            static const uint8_t f[12] = {0x05, 0x06, 0x04, 0x0c, 0x03, 0x0b, 0x83, 0x0a, 0x01, 0x09, 0x78, 0x07};
+            code = f[ks - 0xffbe];
+            return true;
+        }
+        static const struct { uint32_t ks; uint8_t code; bool ext; } map[] = {
+            {0xff08, 0x66, false}, {0xff09, 0x0d, false}, {0xfe20, 0x0d, false}, {0xff0d, 0x5a, false},
+            {0xff1b, 0x76, false}, {0xff63, 0x70, true}, {0xffff, 0x71, true}, {0xff50, 0x6c, true},
+            {0xff57, 0x69, true}, {0xff55, 0x7d, true}, {0xff56, 0x7a, true}, {0xff51, 0x6b, true},
+            {0xff52, 0x75, true}, {0xff53, 0x74, true}, {0xff54, 0x72, true},
+            {0xffe1, 0x12, false}, {0xffe2, 0x59, false}, {0xffe3, 0x14, false}, {0xffe4, 0x14, true},
+            {0xffe9, 0x11, false}, {0xffea, 0x11, true}, {0xffe7, 0x1f, true}, {0xffe8, 0x27, true},
+            {0xffeb, 0x1f, true}, {0xffec, 0x27, true}, {0xff67, 0x2f, true}, {0xfe03, 0x11, true},
+            {0xffe5, 0x58, false}, {0xff7f, 0x77, false}, {0xff14, 0x7e, false},
+            {0xff8d, 0x5a, true}, {0xffaf, 0x4a, true}, {0xffaa, 0x7c, false}, {0xffad, 0x7b, false},
+            {0xffab, 0x79, false}, {0xffae, 0x71, false},
+            {0xffb0, 0x70, false}, {0xffb1, 0x69, false}, {0xffb2, 0x72, false}, {0xffb3, 0x7a, false},
+            {0xffb4, 0x6b, false}, {0xffb5, 0x73, false}, {0xffb6, 0x74, false}, {0xffb7, 0x6c, false},
+            {0xffb8, 0x75, false}, {0xffb9, 0x7d, false}};
+        for (auto& k : map) if (k.ks == ks) { code = k.code; ext = k.ext; return true; }
+        return false;
+    }
+
     bool live() const override { return !timed.empty(); }
     uint64_t nextEventPs(uint64_t) const override { return timed.empty() ? UINT64_MAX : timed.front().first; }
     void advance(uint64_t now) override {

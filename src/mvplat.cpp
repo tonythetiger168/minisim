@@ -42,6 +42,7 @@
 #include "vp/x86smbios.hpp"
 #include "vp/pl011.hpp"
 #include "vp/virtio.hpp"
+#include "vp/vnc.hpp"
 #include "vp/pci.hpp"
 
 namespace fs = std::filesystem;
@@ -101,6 +102,10 @@ void usage() {
         "  -screen FILE       x86-64: the display's picture at the end of the run, as PPM\n"
         "  -frames PREFIX     x86-64: the picture every simulated second while it changes,\n"
         "                     as PREFIX-<milliseconds>.ppm\n"
+        "  -vnc [HOST:]PORT   x86-64: a VNC server for the display, keyboard and mouse (no\n"
+        "                     password; HOST 127.0.0.1 unless given; PORT below 100 is\n"
+        "                     display 5900+PORT); simulated time keeps to the wall clock\n"
+        "                     while the processors idle\n"
         "  -stdin             what is typed on standard input goes to the first UART, between quanta\n"
         "  -trace FILE        commit log, one line per instruction (spike's format)\n"
         "  -nojit             interpret only (no translation to host code)\n"
@@ -167,6 +172,7 @@ struct Options {
     std::string cdrom;              // x86-64: a CD/DVD image on the SATA controller
     std::vector<std::string> nvme;  // x86-64: NVMe controllers, one namespace each
     std::string screen, frames;  // x86-64: the display's picture as PPM, at the end / while it changes
+    std::string vnc;             // x86-64: [HOST:]PORT of a VNC server
 };
 
 // A PCIe host's 64-bit prefetchable window ("mmio64", "mmio64_size"), where
@@ -693,6 +699,7 @@ int main(int argc, char** argv) {
         else if (s == "-cdrom") o.cdrom = next("an ISO image");
         else if (s == "-nvme") o.nvme.push_back(next("a disk image"));
         else if (s == "-frames") o.frames = next("a file prefix");
+        else if (s == "-vnc") o.vnc = next("[HOST:]PORT");
         else if (s == "-keys-at") {
             std::string a = next("SECONDS:TEXT");
             size_t c = a.find(':');

@@ -47,6 +47,8 @@ struct X86Board {
     x86::FwCfg* fwcfg = nullptr;
     x86::Cmos* cmos = nullptr;
     x86::Pic* pic[2] = {};
+    x86::I8042* kbd = nullptr;
+    x86::StdVga* vga = nullptr;
     uint64_t ramLow = 0, ramHigh = 0;  // below 4 GiB (from 0), above (from 4 GiB)
     uint64_t mmio64Base = 0, mmio64End = 0;  // the PCI 64-bit window
     struct Mmio { uint64_t base; unsigned irq; };
@@ -168,6 +170,7 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
         kc->name = "i8042-cmd";
         kc->base = 0x64;
         kc->k = k.get();
+        b.kbd = k.get();
         kc->p = &m;
         m.io.add(std::move(k));
         m.io.add(std::move(kc));
@@ -202,6 +205,7 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
         auto vga = std::make_unique<StdVga>();
         vga->screen = o.screen;
         vga->frames = o.frames;
+        b.vga = vga.get();
         h.add(std::move(vga), 1);
         auto sata = std::make_unique<Ahci>();
         if (o.sata.size() > Ahci::PORTS - 1) throw std::runtime_error("-sata: at most " + std::to_string(Ahci::PORTS - 1) + " disks");
@@ -814,8 +818,47 @@ int runX86(const Options& o, const std::string& text, const fs::path& dir) {
         }
         std::cout.flush();
     }
+    // -vnc: the display and the keyboard and mouse, for a VNC viewer
+    VncServer vnc;
+    if (!o.vnc.empty()) {
+        std::string err;
+        if (!vnc.start(o.vnc, err)) throw std::runtime_error(err);
+        std::cerr << "mvplat: VNC server on " << vnc.where() << " (no password)\n";
+        m.pace = true;
+        struct Host { std::chrono::steady_clock::time_point next; uint64_t seen = ~0ull; int x = -1, y = -1; unsigned buttons = 0; };
+        auto h = std::make_shared<Host>();
+        x86::StdVga* vga = b.vga;
+        x86::I8042* kbd = b.kbd;
+        m.poll = [&vnc, h, vga, kbd] {
+            if (vnc.pending()) {
+                vnc.taken();
+                for (const VncServer::Event& e : vnc.takeEvents()) {
+                    if (e.key) { kbd->hostKeysym(e.keysym, e.down); continue; }
+                    const int dx = h->x < 0 ? 0 : e.x - h->x, dy = h->y < 0 ? 0 : e.y - h->y;
+                    h->x = e.x; h->y = e.y;
+                    int dz = 0;
+                    if ((e.buttons & 8) && !(h->buttons & 8)) dz--;
+                    if ((e.buttons & 16) && !(h->buttons & 16)) dz++;
+                    h->buttons = e.buttons;
+                    // VNC: 1 left, 2 middle, 4 right; PS/2: 1 left, 2 right, 4 middle
+                    const unsigned ps2 = (e.buttons & 1) | (e.buttons & 2 ? 4 : 0) | (e.buttons & 4 ? 2 : 0);
+                    kbd->hostMouse(dx, dy, dz, ps2);
+                }
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now < h->next) return;
+            h->next = now + std::chrono::milliseconds(50);
+            if (!vnc.connected()) { h->seen = ~0ull; return; }
+            if (vga->changes() == h->seen) return;
+            h->seen = vga->changes();
+            unsigned w, ht;
+            std::vector<uint8_t> rgb = vga->rgb(w, ht);
+            vnc.setFrame(w, ht, std::move(rgb));
+        };
+    }
     const auto t0 = std::chrono::steady_clock::now();
     int code = m.run();
+    vnc.stop();
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     fflush(stdout);
     if (getenv("MVPLAT_X86_STATE")) x86DumpState(m);
