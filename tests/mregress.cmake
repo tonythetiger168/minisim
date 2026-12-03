@@ -109,3 +109,10 @@ execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${
 if(NOT rc EQUAL 2 OR NOT err MATCHES "-farm is lsf, slurm, sge")
   message(FATAL_ERROR "-farm pbs: rc=${rc}\n${out}${err}")
 endif()
+
+# Synthetic child-process verdicts, independent of any libuvm setup.
+execute_process(COMMAND ${PY} ${SRC}/tests/regress/check_verdicts.py
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR "mregress verdict controls: rc=${rc}\n${out}${err}")
+endif()
