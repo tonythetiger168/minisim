@@ -39,14 +39,15 @@ jobs:
       - name: Build XNU (x86-64)
         run: tests/vplat/xnu/build-xnu.sh "$RUNNER_TEMP/xnu"
 
-      - name: Look at the kernel
+      - name: Inspect kernel image metadata (not guest evidence)
         run: |
           K=$(find "$RUNNER_TEMP/xnu/b/xnu/obj" -name kernel.development -type f | head -1)
           otool -h "$K"
           otool -l "$K" | grep -E "cmd LC_|segname|vmaddr|vmsize|fileoff|filesize|entryoff|flavor" | head -80
           strings -a "$K" | grep -m3 "Darwin Kernel Version" || true
 
-      - name: Boot it on mvplat
+      - name: Probe Darwin kernel progress (not OS boot)
         run: |
           K=$(find "$RUNNER_TEMP/xnu/b/xnu/obj" -name kernel.development -type f | head -1)
-          if [ -x tests/vplat/xnu/boot-xnu.sh ]; then XNU_ONE=1 tests/vplat/xnu/boot-xnu.sh "$PWD/build/mvplat" "$K" "$RUNNER_TEMP/boot"; else echo "no boot script yet"; fi
+          test -n "$K"
+          XNU_ONE=1 tests/vplat/xnu/boot-xnu.sh "$PWD/build/mvplat" "$K" "$RUNNER_TEMP/boot"
