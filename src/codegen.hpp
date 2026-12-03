@@ -2089,6 +2089,8 @@ private:
     static std::string wvT(int w) { return "WV<" + std::to_string((w + 63) / 64) + ">"; }
     std::unordered_map<const Expr*, E> fxFail_, fxWFail_;   // within one top-level expression: known not to fit
     int fxWDepth_ = 0;
+    bool actOn_ = false;   // the cycle domain's 2-state pass runs by activity (actQ)
+    std::vector<int> actTid_;   // actOn_: signal -> its tracked index, or -1
     size_t fxWCalls_ = 0;   // fxW calls in this top-level expression
     // The nodes of e's tree, each use of a shared subexpression counted, up to cap.
     static size_t treeSize(const E& e, size_t cap) {
@@ -4658,23 +4660,50 @@ private:
         for (int c = 0; c < kRefCls; c++) r += " (void)D" + std::to_string(c) + ";";
         return r;
     }
+static std::string actStatDef(bool hasCN) {
+        if (!std::getenv("MSIM_ACTSTAT")) return "";
+        return std::string("static uint64_t AS_fc, AS_c0, AS_c0chg, AS_c1, AS_cn;\n"
+            "static void AS_print() { std::fprintf(stderr, \"actstat: fcommit %llu, c0 %llu (changed %llu), c1 %llu, cn %llu\\n\", (unsigned long long)AS_fc, (unsigned long long)AS_c0, (unsigned long long)AS_c0chg, (unsigned long long)AS_c1, (unsigned long long)AS_cn); }\n"
+            "static void ACTSTAT() { static bool reg = (std::atexit(AS_print), true); (void)reg; AS_fc++; AS_c0 += C0N; AS_c1 += C1N;")
+            + (hasCN ? " AS_cn += CN;" : "")
+            + " for (uint32_t j = 0; j < C0N; j++) { const PSig& p = *C0L[j].p; const uint64_t m = C0L[j].m; if (((p.v & m) ^ C0L[j].v) | (p.x & m)) AS_c0chg++; } }\n";
+    }
+    // A clock cone ran the 4-state text of these units: what they wrote that
+    // the activity pass tracks is compared now, marking its readers.
+    std::string actOutsChk(const std::vector<size_t>& units, const std::vector<std::vector<const Instr*>>& unitIns) const {
+        if (!actOn_) return "";
+        std::set<int> ts;
+        for (size_t j : units)
+            for (auto* in : unitIns[j])
+                if (in->sig >= 0 && (size_t)in->sig < actTid_.size() && actTid_[in->sig] >= 0) ts.insert(actTid_[in->sig]);
+        if (ts.empty()) return "";
+        std::string r = "    { static const uint32_t L[] = {";
+        bool first = true;
+        for (int t : ts) { r += (first ? "" : ",") + std::to_string(t); first = false; }
+        return r + "}; for (uint32_t t : L) if (achk(t)) amark(t); }\n";
+    }
     std::vector<std::string> shareChunks(std::ostream& o, const std::string& name, const std::vector<size_t>& js,
                                          const std::vector<std::string>& text, const std::vector<int>& unitProc,
                                          const std::vector<std::vector<const Instr*>>& unitIns,
-                                         const std::vector<CodegenProc>& procs, int kChunk) {
+                                         const std::vector<CodegenProc>& procs, int kChunk,
+                                         std::vector<std::vector<size_t>>* callUnits = nullptr) {
         std::vector<std::string> calls;
         std::string buf;
+        std::vector<size_t> bufU;   // the units of buf (callUnits)
         int nb = 0, nplain = 0;
         auto flush = [&] {
             if (!nb) return;
             std::string f = name + std::to_string(nplain++);
             o << "static void " << f << "() {\n    const bool obs = S.observed; (void)obs;\n" << buf << "}\n";
             calls.push_back(f + "()");
+            if (callUnits) callUnits->push_back(bufU);
             buf.clear();
+            bufU.clear();
             nb = 0;
         };
         auto plain = [&](size_t j) {
             buf += text[j];
+            bufU.push_back(j);
             if (++nb >= kChunk) flush();
         };
         static const bool off = [] { const char* e = std::getenv("MSIM_NOSHARE"); return e && std::strcmp(e, "ds") != 0; }();   // "ds": the clocked code only
@@ -4858,7 +4887,12 @@ private:
                     if (!isT) D = dOf[k];
                     std::string args;
                     for (int c = 0; c < kRefCls; c++) args += (c ? ", " : "") + std::to_string(D[c]);
-                    for (auto& f : fnsOf[tk]) calls.push_back(f + "(" + args + ")");
+                    for (size_t c = 0; c < fnsOf[tk].size(); c++) {
+                        calls.push_back(fnsOf[tk][c] + "(" + args + ")");
+                        if (callUnits)   // this instance's units in the template's order (same shape)
+                            callUnits->emplace_back(g.begin() + (ptrdiff_t)std::min(g.size(), c * (size_t)kChunk),
+                                                    g.begin() + (ptrdiff_t)std::min(g.size(), (c + 1) * (size_t)kChunk));
+                    }
                     if (!isT) for (size_t j : g) shareSaved_ += text[j].size();
                 }
                 for (size_t x = 0; x < L.size(); x++) {
@@ -7140,12 +7174,180 @@ private:
         std::vector<std::string> callsP = shareChunks(o, "combP", allUnits, combStmts, unitProc, unitIns, procs, kChunk);
         {
             int nd = chunks("combD", deadStmts);
-            o << "static void combDead() {\n";
+            o << "static void combDead() {\n" << (actOn_ ? "    ACTOK = false;\n" : "");
             for (int j = 0; j < nd; j++) o << "    combD" << j << "();\n";
             o << "}\n";
         }
         std::vector<std::string> callsQ;
-        if (two) callsQ = shareChunks(o, "combQ", allUnits, combStmtsQ, unitProc, unitIns, procs, kChunk);
+        std::vector<std::vector<size_t>> qUnits;   // the units of each callsQ entry
+        // MSIM_QCHUNK: units per 2-state call (tests: one per call exercises the activity marks).
+        const int kQ = std::getenv("MSIM_QCHUNK") ? std::max(1, std::atoi(std::getenv("MSIM_QCHUNK"))) : kChunk;
+        if (two) callsQ = shareChunks(o, "combQ", allUnits, combStmtsQ, unitProc, unitIns, procs, kQ, &qUnits);
+        // Activity: the 2-state pass runs only the calls whose inputs changed
+        // since the last pass (OpenPiton: 0.5% of the registers committed on
+        // an edge change value, yet every edge ran all comb code). Each signal
+        // a call reads has a shadow copy; a pass compares the signals nobody
+        // in the pass writes (registers, the outside), runs the calls marked,
+        // and compares what each call wrote, marking the calls that read it.
+        // Anything else (the 4-state pass, a clock cone) makes the next pass a
+        // full one. MSIM_NOCOMBACT=1: off.
+        // Only where there are many calls: on a small design (Ibex: 7 calls)
+        // the checks cost more than the comb code they skip.
+        const size_t actMin = std::getenv("MSIM_COMBACTMIN") ? std::strtoul(std::getenv("MSIM_COMBACTMIN"), nullptr, 10) : 128;
+        actOn_ = two && !par && callsQ.size() >= std::max<size_t>(actMin, 1) && qUnits.size() == callsQ.size() && !std::getenv("MSIM_NOCOMBACT");
+        if (actOn_) {
+            const size_t NC = callsQ.size();
+            std::vector<int> tid(sigW_.size(), -1);
+            std::vector<int> tsig;
+            auto track = [&](int sg) {
+                if (sg < 0 || (size_t)sg >= tid.size()) return -1;
+                if ((size_t)sg < deadSig.size() && deadSig[sg]) return -1;   // written only by combDead (syncP), which resets ACTOK
+                if (tid[sg] < 0) { tid[sg] = (int)tsig.size(); tsig.push_back(sg); }
+                return tid[sg];
+            };
+            std::vector<std::vector<int>> readers;   // per tracked signal: calls
+            std::vector<std::vector<int>> callOuts(NC);
+            std::vector<char> written;
+            std::vector<int> always;   // calls that read an array through its shape: run on every pass
+            for (size_t c = 0; c < NC; c++) {
+                std::set<int> ins, outs;
+                bool arr = false;
+                for (size_t j : qUnits[c]) {
+                    for (int x : procs[unitProc[j]].combIns) ins.insert(x);
+                    // What the text reads (wire substitution and inlining
+                    // leave combIns short of it).
+                    refScan(combStmtsQ[j], [&](size_t, size_t, size_t, long long n, int kind) {
+                        if (kind <= 1) { if (n >= 0 && n < (long long)sigW_.size()) ins.insert((int)n); }
+                        else if (kind == 2) arr = true;
+                    });
+                    for (auto* in : unitIns[j]) if (in->sig >= 0) outs.insert(in->sig);
+                }
+                if (arr) always.push_back((int)c);
+                for (int x : ins) {
+                    int t = track(x);
+                    if (t < 0) continue;
+                    if (readers.size() <= (size_t)t) readers.resize(t + 1);
+                    if (readers[t].empty() || readers[t].back() != (int)c) readers[t].push_back((int)c);
+                }
+                for (int x : outs) callOuts[c].push_back(x);
+            }
+            readers.resize(tsig.size());
+            actTid_ = tid;
+            written.assign(tsig.size(), 0);
+            for (size_t c = 0; c < NC; c++) {
+                std::vector<int> keep;
+                for (int x : callOuts[c]) if (x < (int)tid.size() && tid[x] >= 0) { keep.push_back(tid[x]); written[tid[x]] = 1; }
+                callOuts[c] = std::move(keep);
+            }
+            for (size_t c = 0; c < NC; c++) o << "static void QW" << c << "() { " << callsQ[c] << "; }\n";
+            o << "static void (*const QF[])() = {";
+            for (size_t c = 0; c < NC; c++) o << (c ? ", " : "") << "QW" << c;
+            o << "};\nstatic uint8_t CD[" << NC << "];\nstatic const uint32_t ACN = " << NC << ";\n";
+            o << "struct ATr { PSig* p; int32_t s; int32_t w; uint32_t r0, r1; };\nstatic const ATr AT[] = {";
+            std::string rd;
+            size_t nr = 0;
+            for (size_t t = 0; t < tsig.size(); t++) {
+                const int sg = tsig[t];
+                const size_t r0 = nr;
+                for (int c : readers[t]) { rd += (nr ? "," : "") + std::to_string(c); nr++; }
+                o << (t ? ",\n" : "\n") << "{" << (isPriv(sg) ? "&P" + std::to_string(sg) : std::string("nullptr")) << ", " << sg << ", " << sigW_[sg]
+                  << ", " << r0 << ", " << nr << "}";
+            }
+            o << "};\nstatic const uint32_t ARD[] = {" << (nr ? rd : "0") << "};\n";
+            o << "static uint64_t ASV[" << tsig.size() << "];\nstatic uint64_t ASX[" << tsig.size() << "];\nstatic uint64_t ASZ[" << tsig.size()
+              << "];\nstatic Val ASW[" << tsig.size() << "];\n";
+            std::string src;
+            size_t nsrc = 0;
+            // Checked at the start of a pass: what no call writes, and what
+            // something else may write too (a register's other bits, a net).
+            std::vector<char> slotSig(sigW_.size(), 0);
+            for (auto& sl : slots) if (sl.sig >= 0 && (size_t)sl.sig < slotSig.size()) slotSig[sl.sig] = 1;
+            static const bool scanAll = std::getenv("MSIM_ACTSCANALL") != nullptr;
+            // A private register is written only by the domain's commit,
+            // which lists what it wrote (apend): not scanned.
+            for (size_t t = 0; t < tsig.size(); t++) {
+                const int sg = tsig[t];
+                const bool privSlot = slotSig[sg] && isPriv(sg) && !sigNet_[sg];
+                // A private net a call drives has no other driver (private: the domain alone writes it).
+                const bool other = !written[t] || slotSig[sg] || (sigNet_[sg] && !isPriv(sg));
+                if (scanAll || (other && !privSlot)) { src += (nsrc ? "," : "") + std::to_string(t); nsrc++; }
+            }
+            if (std::getenv("MSIM_ACTSTAT")) {
+                size_t c[2][2][2] = {};   // [priv][slot][written]
+                for (size_t t = 0; t < tsig.size(); t++) c[isPriv(tsig[t])][slotSig[tsig[t]]][written[t] != 0]++;
+                std::fprintf(stderr, "act: %zu calls, %zu tracked, %zu scanned; priv/slot/written:", NC, tsig.size(), nsrc);
+                for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int d = 0; d < 2; d++) std::fprintf(stderr, " %d%d%d=%zu", a, b, d, c[a][b][d]);
+                std::fprintf(stderr, "\n");
+                int shown = 0;
+                for (size_t t = 0; t < tsig.size() && shown < 12; t++)
+                    if (isPriv(tsig[t]) && !slotSig[tsig[t]] && !written[t] && (t % 997 == 0)) { std::fprintf(stderr, "  100: %s net=%d\n", sigName_[tsig[t]].c_str(), (int)sigNet_[tsig[t]]); shown++; }
+            }
+            o << "static const int32_t ATS[] = {";
+            for (size_t x = 0; x < tid.size(); x++) o << (x ? (x % 32 ? "," : ",\n") : "") << tid[x];
+            if (tid.empty()) o << "-1";
+            o << "};\nstatic uint32_t APL[" << std::max<size_t>(tsig.size(), 1) << "];\nstatic uint8_t APF[" << std::max<size_t>(tsig.size(), 1)
+              << "];\nstatic uint32_t APN;\n"
+                 "static inline void apend(long s) { if (s < 0 || s >= (long)(sizeof(ATS) / sizeof(ATS[0]))) return; const int32_t t = ATS[s]; if (t >= 0 && !APF[t]) { APF[t] = 1; APL[APN++] = (uint32_t)t; } }\n";
+            o << "static const uint32_t ASRC[] = {" << (nsrc ? src : "0") << "};\nstatic const uint32_t ASRCN = " << nsrc << ";\n";
+            std::string co, cr;
+            size_t nco = 0;
+            for (size_t c = 0; c < NC; c++) {
+                cr += (c ? "," : "") + std::to_string(nco);
+                for (int t : callOuts[c]) { co += (nco ? "," : "") + std::to_string(t); nco++; }
+            }
+            cr += "," + std::to_string(nco);
+            o << "static const uint32_t ACO[] = {" << (nco ? co : "0") << "};\nstatic const uint32_t ACR[] = {" << cr << "};\n";
+            {
+                std::string al;
+                for (int c : always) al += (al.empty() ? "" : ",") + std::to_string(c);
+                o << "static const uint32_t AALW[] = {" << (al.empty() ? "0" : al) << "};\nstatic const uint32_t AALWN = " << always.size() << ";\n";
+            }
+            o << "static bool ACTOK = false;\n"
+                 // A tracked signal against its shadow: true (and the shadow updated) when it changed.
+                 "static inline bool achk(uint32_t t) {\n"
+                 "    const ATr& a = AT[t];\n"
+                 "    if (a.p) { const PSig& q = *a.p; if (q.v == ASV[t] && q.x == ASX[t] && q.z == ASZ[t]) return false; ASV[t] = q.v; ASX[t] = q.x; ASZ[t] = q.z; return true; }\n"
+                 "    const Val& q = S.sigs[a.s].val;\n"
+                 "    if (a.w <= 64 && q.hi.empty()) { if (q.v == ASV[t] && q.x == ASX[t] && q.z == ASZ[t]) return false; ASV[t] = q.v; ASX[t] = q.x; ASZ[t] = q.z; return true; }\n"
+                 "    if (q == ASW[t] && q.w == ASW[t].w && q.real == ASW[t].real && q.str == ASW[t].str) return false;\n"
+                 "    ASW[t] = q; return true;\n"
+                 "}\n"
+                 "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CD[ARD[r]] = 1; }\n"
+                 // The 2-state pass by activity. False: a statement bailed (cdirty), the 4-state pass follows.
+                 << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AQ_pass, AQ_full, AQ_run, AQ_bail, AQ_src;\n"
+                    "static void AQ_print() { std::fprintf(stderr, \"actQ: %llu passes, %llu full, %llu calls run of %llu, %llu bailed, %llu source changes\\n\", (unsigned long long)AQ_pass, (unsigned long long)AQ_full, (unsigned long long)AQ_run, (unsigned long long)(AQ_pass * ACN), (unsigned long long)AQ_bail, (unsigned long long)AQ_src); }\n"
+                    "#define AQST(x) x\n" : "#define AQST(x)\n") <<
+                 "static bool actQ() {\n"
+                 "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
+                 "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
+                 "    for (uint32_t i = 0; i < AALWN; i++) CD[AALW[i]] = 1;\n"
+                 "    for (uint32_t i = 0; i < ASRCN; i++) if (achk(ASRC[i])) { amark(ASRC[i]); AQST(AQ_src++;) }\n"
+                 "    for (uint32_t i = 0; i < APN; i++) { const uint32_t t = APL[i]; APF[t] = 0; if (achk(t)) amark(t); }\n"
+                 "    APN = 0;\n"
+                 "    for (uint32_t c = 0; c < ACN; c++) {\n"
+                 "        if (!CD[c]) continue;\n"
+                 "        CD[c] = 0;\n"
+                 "        AQST(AQ_run++;)\n"
+                 "        QF[c]();\n"
+                 "        if (cdirty) { ACTOK = false; AQST(AQ_bail++;) return false; }\n"
+                 "        for (uint32_t k = ACR[c]; k < ACR[c + 1]; k++) if (achk(ACO[k])) amark(ACO[k]);\n"
+                 "    }\n"
+                 "    ACTOK = true;\n"
+                 << (std::getenv("MSIM_ACTDBG") ?
+                 // Debug: every call again; a tracked signal that differs means a missed input.
+                 "    { static std::vector<uint64_t> sv, sx; const uint32_t NT = sizeof(AT) / sizeof(AT[0]); sv.resize(NT); sx.resize(NT);\n"
+                 "      auto rd = [](uint32_t t, uint64_t& v, uint64_t& x) { const ATr& a = AT[t]; if (a.p) { v = a.p->v; x = a.p->x; } else { const Val& q = S.sigs[a.s].val; v = q.v; x = q.x; } };\n"
+                 "      for (uint32_t t = 0; t < NT; t++) rd(t, sv[t], sx[t]);\n"
+                 "      for (uint32_t c = 0; c < ACN; c++) QF[c]();\n"
+                 "      for (uint32_t t = 0; t < NT; t++) { uint64_t v, x; rd(t, v, x); if (v != sv[t] || x != sx[t]) {\n"
+                 "          int wc = -1; for (uint32_t c = 0; c < ACN && wc < 0; c++) for (uint32_t k = ACR[c]; k < ACR[c + 1]; k++) if (ACO[k] == t) wc = (int)c;\n"
+                 "          std::fprintf(stderr, \"actdbg t=%llu: %s was %llx now %llx (written by call %d)\\n\", (unsigned long long)S.now, S.sigs[AT[t].s].name.c_str(), (unsigned long long)sv[t], (unsigned long long)v, wc);\n"
+                 "          static int n = 0; if (++n > 20) std::exit(3); } }\n"
+                 "      for (uint32_t t = 0; t < NT; t++) achk(t);\n"
+                 "    }\n" : "") <<
+                 "    return true;\n"
+                 "}\n";
+        }
         if (std::getenv("MSIM_WHYSHARE"))
             std::fprintf(stderr, "shared comb code: %zu of %zu bytes are calls to another instance's copy\n", shareSaved_, shareTotal_);
         if (std::getenv("MSIM_WHYSHARE"))
@@ -7263,6 +7465,7 @@ private:
                 o << "static void combCone(const void*) {\n" << (armIns_.empty() ? "" : "    if (ARMLEFT) armChk();\n");
                 for (auto& c : callsC) o << "    " << c << ";\n";
                 if (privW) o << rescan(coneUnits);
+                o << actOutsChk(coneUnits, unitIns);
                 o << (armIns_.empty() ? "" : "    if (ARMLEFT) armChk();\n") << "    if (S.observed) syncP();\n}\n";
                 // The clocks' own cone: when it is smaller, a clock edge runs
                 // only it (Ibex: the clock gate and the clock copies, not the
@@ -7281,6 +7484,7 @@ private:
                     o << "static void combConeK(const void*) {\n" << (armIns_.empty() ? "" : "    if (ARMLEFT) armChk();\n");
                     for (auto& c : callsK) o << "    " << c << ";\n";
                     if (kPriv) o << rescan(kUnits);
+                    o << actOutsChk(kUnits, unitIns);
                     o << (armIns_.empty() ? "" : "    if (ARMLEFT) armChk();\n") << "    if (S.observed) syncP();\n}\n";
                 } else coneClkIns_.clear();
             }
@@ -7291,10 +7495,12 @@ private:
           << (armIns_.empty() ? "" : "    if (ARMLEFT) armChk();\n");
         if (two) {
             o << "    if (twoNow()) {\n        cdirty = false;\n";
-            for (auto& c : callsQ) o << "        " << c << "; if (cdirty) goto slow;\n";
+            if (actOn_) o << "        if (actQ()) goto done;\n        goto slow;\n";
+            else
+                for (auto& c : callsQ) o << "        " << c << "; if (cdirty) goto slow;\n";
             o << "        goto done;\n    }\n    slow: ;\n";
             for (auto& c : callsP) o << "    " << c << ";\n";
-            o << "    scanP(); why4();\n    done: ;\n";
+            o << (actOn_ ? "    ACTOK = false;\n" : "") << "    scanP(); why4();\n    done: ;\n";
         } else
             for (auto& c : callsP) o << "    " << c << ";\n";
         o << (armIns_.empty() ? "" : "    if (ARMLEFT) armChk();\n") << "    if (S.observed) syncP();\n}\n";
@@ -7336,9 +7542,11 @@ private:
             }
             // twoNow() before the commits: in 2-state mode every slot holds a
             // known value, so the commits keep every private signal known.
+            o << actStatDef(false);
             o << "static void fcommit() {\n"
                  "    DAHEAD = false;\n"
                  "    const bool t = twoNow();\n"
+                 << (std::getenv("MSIM_ACTSTAT") ? "    ACTSTAT();\n" : "") <<
                  "    if (C0TWO) { for (uint32_t j = 0; j < C0N; j++) { PSig& p = *C0L[j].p; p.v = (p.v & ~C0L[j].m) | C0L[j].v; } } else for (uint32_t j = 0; j < C0N; j++) { PSig& p = *C0L[j].p; const uint64_t m = C0L[j].m; p.v = (p.v & ~m) | C0L[j].v; p.x &= ~m; p.z &= ~m; }\n    C0N = 0;\n"                 "    { const bool obs = S.observed;" " for (uint32_t j = 0; j < C1N; j++) { const int s = C1L[j].s; Sig& g = S.sigs[s];"
              " const uint64_t m = C1L[j].m; Val& q = g.val;"
              " if (__builtin_expect(!obs && S.waiters[s].empty(), 1)) { q.v = (q.v & ~m) | C1L[j].v; q.x &= ~m; q.z &= ~m; q.real = false; q.str = false; }"
@@ -7404,10 +7612,15 @@ private:
              "        } else S.fwSlow(t.sig, make(VA[k] & t.m, 0, t.w));\n"
              "    } else CMS[k / " << kChunk << "](k);\n"
              "}\n";
+        o << actStatDef(true);
         o << "static void fcommit() { DAHEAD = false;" << (multi ? " dpend = false;" : "");
+        if (actOn_)   // what this commit writes, for the next activity pass
+            o << " for (uint32_t j = 0; j < C0N; j++) apend(C0L[j].p - PA);"
+                 " for (uint32_t j = 0; j < C1N; j++) apend(C1L[j].s);"
+                 " if (CLOVF) ACTOK = false; else for (uint32_t j = 0; j < CN; j++) apend(CTAB[CL[j]].sig);";
         o << " const bool obs = S.observed;"
              // The common slot inline: a private signal given a known value.
-             " if (C0TWO) { for (uint32_t j = 0; j < C0N; j++) { PSig& p = *C0L[j].p; p.v = (p.v & ~C0L[j].m) | C0L[j].v; } } else for (uint32_t j = 0; j < C0N; j++) { PSig& p = *C0L[j].p; const uint64_t m = C0L[j].m; p.v = (p.v & ~m) | C0L[j].v; p.x &= ~m; p.z &= ~m; } C0N = 0;"
+             "" << (std::getenv("MSIM_ACTSTAT") ? " ACTSTAT();" : "") << " if (C0TWO) { for (uint32_t j = 0; j < C0N; j++) { PSig& p = *C0L[j].p; p.v = (p.v & ~C0L[j].m) | C0L[j].v; } } else for (uint32_t j = 0; j < C0N; j++) { PSig& p = *C0L[j].p; const uint64_t m = C0L[j].m; p.v = (p.v & ~m) | C0L[j].v; p.x &= ~m; p.z &= ~m; } C0N = 0;"
              " for (uint32_t j = 0; j < C1N; j++) { const int s = C1L[j].s; Sig& g = S.sigs[s];"
              " const uint64_t m = C1L[j].m; Val& q = g.val;"
              " if (__builtin_expect(!obs && S.waiters[s].empty(), 1)) { q.v = (q.v & ~m) | C1L[j].v; q.x &= ~m; q.z &= ~m; q.real = false; q.str = false; }"
