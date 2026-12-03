@@ -215,6 +215,16 @@ foreach(c IN LISTS CASES)
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
   endif()
+  # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
+  # every design here with one unit per call: the same output as above.
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
+                    OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
+    if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
+      message(FATAL_ERROR "${c}: -compile with the activity pass differs\n--- interpreter\n${want}--- activity\n${gota}\n${erra}")
+    endif()
+    file(REMOVE_RECURSE ${OUT}/c${n}a)
+  endif()
   # The benchmark's registers and wires must stay plain variables of the
   # cycle domain (codegen.hpp privateSigs): without them it runs 10x slower
   # and prints the same.
