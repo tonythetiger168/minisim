@@ -1222,6 +1222,11 @@ public:
                     return std::binary_search(coneIns_.begin(), coneIns_.end(), x) || std::binary_search(coneOuts_.begin(), coneOuts_.end(), x);
                 });
             }
+            if (actOn_ && !actExt_.empty()) {   // a change from outside: the next activity pass checks the outside signals
+                o << "    S.addComb(actExt, nullptr, {";
+                for (size_t j = 0; j < actExt_.size(); j++) o << (j ? ", " : "") << actExt_[j];
+                o << "});\n";
+            }
             o << "    S.fastComb = (int)S.combs.size();\n    S.addComb(combAll, nullptr, {";
             for (size_t j = 0; j < ins.size(); j++) o << (j ? ", " : "") << ins[j];
             o << "});\n";
@@ -2091,6 +2096,7 @@ private:
     int fxWDepth_ = 0;
     bool actOn_ = false;   // the cycle domain's 2-state pass runs by activity (actQ)
     std::vector<int> actTid_;   // actOn_: signal -> its tracked index, or -1
+    std::vector<int> actExt_;   // actOn_: the outside signals checked only after actExt woke (AEXT)
     size_t fxWCalls_ = 0;   // fxW calls in this top-level expression
     // The nodes of e's tree, each use of a shared subexpression counted, up to cap.
     static size_t treeSize(const E& e, size_t cap) {
@@ -7181,7 +7187,10 @@ private:
         std::vector<std::string> callsQ;
         std::vector<std::vector<size_t>> qUnits;   // the units of each callsQ entry
         // MSIM_QCHUNK: units per 2-state call (tests: one per call exercises the activity marks).
-        const int kQ = std::getenv("MSIM_QCHUNK") ? std::max(1, std::atoi(std::getenv("MSIM_QCHUNK"))) : kChunk;
+        // A large domain (the activity pass below) runs best with small calls
+        // (OpenPiton: 64 units per call 22 s, 16: 18.8 s, 4: 17.1 s).
+        const int kQ = std::getenv("MSIM_QCHUNK") ? std::max(1, std::atoi(std::getenv("MSIM_QCHUNK")))
+                     : !par && unitProc.size() >= 8192 && !std::getenv("MSIM_NOCOMBACT") ? 4 : kChunk;
         if (two) callsQ = shareChunks(o, "combQ", allUnits, combStmtsQ, unitProc, unitIns, procs, kQ, &qUnits);
         // Activity: the 2-state pass runs only the calls whose inputs changed
         // since the last pass (OpenPiton: 0.5% of the registers committed on
@@ -7257,7 +7266,9 @@ private:
             o << "static uint64_t ASV[" << tsig.size() << "];\nstatic uint64_t ASX[" << tsig.size() << "];\nstatic uint64_t ASZ[" << tsig.size()
               << "];\nstatic Val ASW[" << tsig.size() << "];\n";
             std::string src;
-            size_t nsrc = 0;
+            size_t nsrc = 0, next = 0;
+            std::string ext;
+            actExt_.clear();
             // Checked at the start of a pass: what no call writes, and what
             // something else may write too (a register's other bits, a net).
             std::vector<char> slotSig(sigW_.size(), 0);
@@ -7270,12 +7281,16 @@ private:
                 const bool privSlot = slotSig[sg] && isPriv(sg) && !sigNet_[sg];
                 // A private net a call drives has no other driver (private: the domain alone writes it).
                 const bool other = !written[t] || slotSig[sg] || (sigNet_[sg] && !isPriv(sg));
-                if (scanAll || (other && !privSlot)) { src += (nsrc ? "," : "") + std::to_string(t); nsrc++; }
+                if (!scanAll && other && !privSlot && !written[t] && !slotSig[sg] && !isPriv(sg)) {
+                    // A public signal no call or commit writes: something outside
+                    // changes it, which wakes actExt (S.addComb below).
+                    ext += (next ? "," : "") + std::to_string(t); next++; actExt_.push_back(sg);
+                } else if (scanAll || (other && !privSlot)) { src += (nsrc ? "," : "") + std::to_string(t); nsrc++; }
             }
             if (std::getenv("MSIM_ACTSTAT")) {
                 size_t c[2][2][2] = {};   // [priv][slot][written]
                 for (size_t t = 0; t < tsig.size(); t++) c[isPriv(tsig[t])][slotSig[tsig[t]]][written[t] != 0]++;
-                std::fprintf(stderr, "act: %zu calls, %zu tracked, %zu scanned; priv/slot/written:", NC, tsig.size(), nsrc);
+                std::fprintf(stderr, "act: %zu calls, %zu tracked, %zu scanned, %zu outside; priv/slot/written:", NC, tsig.size(), nsrc, next);
                 for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int d = 0; d < 2; d++) std::fprintf(stderr, " %d%d%d=%zu", a, b, d, c[a][b][d]);
                 std::fprintf(stderr, "\n");
                 int shown = 0;
@@ -7289,6 +7304,7 @@ private:
               << "];\nstatic uint32_t APN;\n"
                  "static inline void apend(long s) { if (s < 0 || s >= (long)(sizeof(ATS) / sizeof(ATS[0]))) return; const int32_t t = ATS[s]; if (t >= 0 && !APF[t]) { APF[t] = 1; APL[APN++] = (uint32_t)t; } }\n";
             o << "static const uint32_t ASRC[] = {" << (nsrc ? src : "0") << "};\nstatic const uint32_t ASRCN = " << nsrc << ";\n";
+            o << "static const uint32_t AEXL[] = {" << (next ? ext : "0") << "};\nstatic const uint32_t AEXN = " << next << ";\n";
             std::string co, cr;
             size_t nco = 0;
             for (size_t c = 0; c < NC; c++) {
@@ -7302,7 +7318,11 @@ private:
                 for (int c : always) al += (al.empty() ? "" : ",") + std::to_string(c);
                 o << "static const uint32_t AALW[] = {" << (al.empty() ? "0" : al) << "};\nstatic const uint32_t AALWN = " << always.size() << ";\n";
             }
-            o << "static bool ACTOK = false;\n"
+            o << "static bool ACTOK = false;\nstatic bool AEXT = true;\n"
+                 // Woken with combAll by any outside input; its lower rank runs it
+                 // first. It only flags the outside scan: re-queueing combAll here
+                 // loops when combAll's own writes wake it.
+                 "static void actExt(const void*) { AEXT = true; }\n"
                  // A tracked signal against its shadow: true (and the shadow updated) when it changed.
                  "static inline bool achk(uint32_t t) {\n"
                  "    const ATr& a = AT[t];\n"
@@ -7314,14 +7334,15 @@ private:
                  "}\n"
                  "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CD[ARD[r]] = 1; }\n"
                  // The 2-state pass by activity. False: a statement bailed (cdirty), the 4-state pass follows.
-                 << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AQ_pass, AQ_full, AQ_run, AQ_bail, AQ_src;\n"
-                    "static void AQ_print() { std::fprintf(stderr, \"actQ: %llu passes, %llu full, %llu calls run of %llu, %llu bailed, %llu source changes\\n\", (unsigned long long)AQ_pass, (unsigned long long)AQ_full, (unsigned long long)AQ_run, (unsigned long long)(AQ_pass * ACN), (unsigned long long)AQ_bail, (unsigned long long)AQ_src); }\n"
+                 << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AQ_pass, AQ_full, AQ_run, AQ_bail, AQ_src, AQ_ext;\n"
+                    "static void AQ_print() { std::fprintf(stderr, \"actQ: %llu passes, %llu full, %llu calls run of %llu, %llu bailed, %llu source changes, %llu outside scans\\n\", (unsigned long long)AQ_pass, (unsigned long long)AQ_full, (unsigned long long)AQ_run, (unsigned long long)(AQ_pass * ACN), (unsigned long long)AQ_bail, (unsigned long long)AQ_src, (unsigned long long)AQ_ext); }\n"
                     "#define AQST(x) x\n" : "#define AQST(x)\n") <<
                  "static bool actQ() {\n"
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
                  "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
                  "    for (uint32_t i = 0; i < AALWN; i++) CD[AALW[i]] = 1;\n"
                  "    for (uint32_t i = 0; i < ASRCN; i++) if (achk(ASRC[i])) { amark(ASRC[i]); AQST(AQ_src++;) }\n"
+                 "    if (AEXT || !ACTOK) { AEXT = false; AQST(AQ_ext++;) for (uint32_t i = 0; i < AEXN; i++) if (achk(AEXL[i])) { amark(AEXL[i]); AQST(AQ_src++;) } }\n"
                  "    for (uint32_t i = 0; i < APN; i++) { const uint32_t t = APL[i]; APF[t] = 0; if (achk(t)) amark(t); }\n"
                  "    APN = 0;\n"
                  "    for (uint32_t c = 0; c < ACN; c++) {\n"
