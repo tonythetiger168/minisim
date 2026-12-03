@@ -512,6 +512,7 @@ for it.
 | `-vcon` | a virtio console; `-input` goes to it (see "A virtio console") |
 | `-net user`, `-net dgram:LOCAL,REMOTE`, `-net-pcap FILE` | a virtio-net interface and its back end; record its frames (see "Networks") |
 | `-profile FILE` | profile (`-`: stdout) *(extension)* |
+| `-vnc [HOST:]PORT` | x86-64: a VNC server for the display, keyboard and mouse (see "x86-64") |
 | `-gdb PORT`, `-gdb-portfile FILE` | gdb server *(extension)* |
 | `-save FILE`, `-restore FILE` | checkpoints *(extension)* |
 | `-map` | print the memory map |
@@ -1044,6 +1045,25 @@ Backspace, Esc) and named keys in braces: `{up}` `{down}` `{left}` `{right}`
 `{tab}` `{esc}` `{space}` `{bs}`, with modifiers as `{alt+n}`, `{shift+tab}`,
 `{ctrl+alt+del}`. The DSDT lists the keyboard, mouse, clock and COM1 behind
 the LPC bridge, and the HPET.
+
+`-vnc [HOST:]PORT` serves the display, keyboard and mouse to a VNC viewer
+(the Remote Framebuffer protocol of RFC 6143, version 3.8, 3.7 or 3.3; one
+viewer at a time). There is no password, so it listens on 127.0.0.1 unless
+HOST says otherwise; from another computer, use an SSH tunnel
+(`ssh -L 5900:127.0.0.1:5900 host`). A PORT below 100 is a display number
+(`-vnc :1` is port 5901). The picture goes out as Raw 64 x 64 tiles that
+changed, in the viewer's pixel format (true colour, 8, 16 or 32 bits), about
+20 times a second of wall time, and a viewer that takes the DesktopSize
+pseudo-encoding follows resolution changes. Keys (X keysyms) become PS/2
+set 2 codes, the pointer's moves become PS/2 mouse packets (with the wheel
+once the guest turns on the wheel mouse). While every processor idles,
+simulated time keeps to the wall clock instead of skipping ahead, and the
+run does not end for want of an interrupt, since the viewer may still send
+one.
+
+```
+mvplat x86.json -bios OVMF.fd -nvme win.img -vnc :0     # then: vncviewer 127.0.0.1:5900
+```
 
 OVMF finds a FAT disk on the SATA controller or on an NVMe controller,
 runs its `startup.nsh` and powers off (`tests/vplat/x86/mkfat.py` makes the
