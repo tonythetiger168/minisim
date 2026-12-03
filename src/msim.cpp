@@ -4240,6 +4240,7 @@ int main(int argc, char** argv) {
 static int msimMain(int argc, char** argv) {
     annexStartup(argc, argv);   // $reset / $restart run msim again (Annex D)
     std::atexit([] { g_framesDead = true; });   // before the kernel's waiting processes are destroyed
+    { void* fr[1]; (void)backtrace(fr, 1); }   // backtrace() loads libgcc on its first call: not inside the handler
     for (int sg : {SIGSEGV, SIGABRT})
         std::signal(sg, [](int sig) {   // say where, then stop
             std::string w = std::string(sig == SIGABRT ? "internal error: abort" : "internal error: crash") + runLocStr() + "\n";
