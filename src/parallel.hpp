@@ -88,6 +88,19 @@ struct Batch {
 };
 }  // namespace detail
 
+// Start a thread in `v`, or return false when the OS refuses one (a loaded
+// machine, a container's thread limit): the caller then does that share of
+// the work itself. Thrown out, the refusal ended the run (std::terminate).
+template<typename... A>
+inline bool tryThread(std::vector<std::thread>& v, A&&... a) {
+    try {
+        v.emplace_back(std::forward<A>(a)...);
+        return true;
+    } catch (const std::system_error&) {
+        return false;
+    }
+}
+
 // Run f(0), ..., f(n-1) on up to `threads` threads (the caller is one of
 // them) and return when all are done.
 template<typename F>
@@ -100,7 +113,8 @@ void parallelFor(size_t n, unsigned threads, F&& f) {
     b.n = n;
     std::vector<std::thread> pool;
     unsigned k = (unsigned)std::min<size_t>(threads, n);
-    for (unsigned t = 1; t < k; t++) pool.emplace_back([&] { b.work(f); });
+    for (unsigned t = 1; t < k; t++)
+        if (!tryThread(pool, [&] { b.work(f); })) break;   // the caller takes the rest
     b.work(f);
     for (auto& th : pool) th.join();
     b.rethrow();
@@ -124,7 +138,7 @@ public:
     explicit Pool(unsigned threads = 0) {
         if (threads == 0) threads = defaultThreads();
         for (unsigned t = 1; t < threads; t++)
-            workers_.emplace_back([this] { loop(); });
+            if (!tryThread(workers_, [this] { loop(); })) break;   // fewer workers: batches spread over those
     }
     ~Pool() {
         {

@@ -173,12 +173,24 @@ struct Pool {
     void ensure(int n) {
         n = std::min(n, kMaxThreads);
         if (n > 1 && !pinned && pinThreads()) { pinned = true; pinSelf(0); }
-        while ((int)ts.size() < n - 1) {
+        while (!capped && (int)ts.size() < n - 1) {
             int id = (int)ts.size() + 1;
             bool pin = pinned;
+            // A loaded machine (many simulators at once, a container's thread
+            // limit) can refuse a thread: run on the ones there are. Thrown
+            // out of here, it ended the run (std::terminate, abort).
+#if __cpp_exceptions
+            try {
+                ts.emplace_back([this, id, pin] { if (pin) pinSelf(id); worker(id); });
+            } catch (const std::system_error&) {
+                capped = true;
+            }
+#else   // compiled code (-fno-exceptions): the refusal still ends the run
             ts.emplace_back([this, id, pin] { if (pin) pinSelf(id); worker(id); });
+#endif
         }
     }
+    bool capped = false;   // the OS refused a thread: the pool stays this size
     ~Pool() {
         stop = true;
         uint32_t g = (uint32_t)(gen.fetch_add(1) + 1);
