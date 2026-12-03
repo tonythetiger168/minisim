@@ -766,7 +766,10 @@ public:
                             if (!global[i]) chunks[i] = localNames(relocText(chunks[i], csyms[i], &defs[w]));
                     };
                     std::vector<std::thread> th;
-                    for (unsigned w = 1; w < nt; w++) th.emplace_back(work, w);
+                    for (unsigned w = 1; w < nt; w++) {
+                        try { th.emplace_back(work, w); }
+                        catch (const std::system_error&) { break; }   // no thread to be had: work(0) takes the rest
+                    }
                     work(0);
                     for (auto& t : th) t.join();
                     for (auto& d : defs) for (auto& [sym, def] : d) relocSyms_.emplace(std::move(sym), std::move(def));
@@ -3152,7 +3155,10 @@ private:
                         stem += std::isalnum((unsigned char)n[i]) ? n[i] : '_';
                 }
             };
-            for (unsigned w = 1; w < nt; w++) th.emplace_back(work, w);
+            for (unsigned w = 1; w < nt; w++) {
+                try { th.emplace_back(work, w); }
+                catch (const std::system_error&) { work(w); }   // no thread to be had: this share here
+            }
             work(0);
             for (auto& t : th) t.join();
             used.reserve(ns);

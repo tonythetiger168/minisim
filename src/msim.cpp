@@ -1,3 +1,4 @@
+#include <execinfo.h>
 #include <condition_variable>
 #include <mutex>
 #include <csignal>
@@ -2668,24 +2669,28 @@ static bool runJobs(const std::vector<std::string>& jobs, const std::vector<doub
     std::condition_variable memCv;
     double inUse = 0;
     int running = 0;
-    for (int t = 0; t < std::min<int>(maxThreads(), (int)jobs.size()); t++)
-        pool.emplace_back([&] {
-            for (size_t j; (j = next++) < jobs.size();) {
-                {
-                    std::unique_lock<std::mutex> lk(memMu);
-                    memCv.wait(lk, [&] { return budget <= 0 || running == 0 || inUse + jobMB[j] <= budget; });
-                    inUse += jobMB[j];
-                    running++;
-                }
-                if (std::system(jobs[j].c_str()) != 0) { failed = true; std::cerr << "msim: -compile: C++ build failed: " << jobs[j] << "\n"; }
-                {
-                    std::lock_guard<std::mutex> lk(memMu);
-                    inUse -= jobMB[j];
-                    running--;
-                }
-                memCv.notify_all();
+    auto worker = [&] {
+        for (size_t j; (j = next++) < jobs.size();) {
+            {
+                std::unique_lock<std::mutex> lk(memMu);
+                memCv.wait(lk, [&] { return budget <= 0 || running == 0 || inUse + jobMB[j] <= budget; });
+                inUse += jobMB[j];
+                running++;
             }
-        });
+            if (std::system(jobs[j].c_str()) != 0) { failed = true; std::cerr << "msim: -compile: C++ build failed: " << jobs[j] << "\n"; }
+            {
+                std::lock_guard<std::mutex> lk(memMu);
+                inUse -= jobMB[j];
+                running--;
+            }
+            memCv.notify_all();
+        }
+    };
+    for (int t = 0; t < std::min<int>(maxThreads(), (int)jobs.size()); t++) {
+        try { pool.emplace_back(worker); }
+        catch (const std::system_error&) { break; }   // a loaded machine refused a thread
+    }
+    if (pool.empty()) worker();
     for (auto& t : pool) t.join();
     return !failed;
 }
@@ -3195,7 +3200,10 @@ static int runCompiled(const LowerResult& lowered, const std::string& dir, const
     bool kDeferred = false;
     if (useKernelObject() && !mix.on) {
         if (execLikely) kDeferred = true;
-        else kthread = std::thread([&] { kobj = kernelObject(cc, kflags, inc, dir); });
+        else {
+            try { kthread = std::thread([&] { kobj = kernelObject(cc, kflags, inc, dir); }); }
+            catch (const std::system_error&) { kobj = kernelObject(cc, kflags, inc, dir); }   // no thread to be had: build it now
+        }
     }
     auto kernelReady = [&]() -> bool {
         if (kthread.joinable()) kthread.join();
@@ -4232,10 +4240,15 @@ int main(int argc, char** argv) {
 static int msimMain(int argc, char** argv) {
     annexStartup(argc, argv);   // $reset / $restart run msim again (Annex D)
     std::atexit([] { g_framesDead = true; });   // before the kernel's waiting processes are destroyed
+    { void* fr[1]; (void)backtrace(fr, 1); }   // backtrace() loads libgcc on its first call: not inside the handler
     for (int sg : {SIGSEGV, SIGABRT})
-        std::signal(sg, [](int) {   // say where, then stop
-            std::string w = "internal error: crash" + runLocStr() + "\n";
+        std::signal(sg, [](int sig) {   // say where, then stop
+            std::string w = std::string(sig == SIGABRT ? "internal error: abort" : "internal error: crash") + runLocStr() + "\n";
             (void)!write(2, w.data(), w.size());
+            // The native stack, for a report (addr2line -C -f -e msim <addr>):
+            // a crash seen once under load is otherwise lost.
+            void* fr[64];
+            backtrace_symbols_fd(fr, backtrace(fr, 64), 2);
             _exit(139);
         });
 #if MINISIM_VENDOR_COMPAT
@@ -4769,6 +4782,20 @@ static int msimMain(int argc, char** argv) {
         hideSigIf() = [&pc](const slang::ast::Symbol& s) { return !pc.visible(s); };
         hideLocIf() = [&pc](slang::SourceLocation l) { return !pc.coverable(l); };
         hideMsgIf() = [&pc](slang::SourceLocation l) { return pc.hidden(l); };
+    }
+    // slang parses on a pool of one thread per CPU, and a pool that cannot
+    // start all its threads ends the run (std::terminate). On a loaded
+    // machine (many simulators at once, a container's thread limit) check
+    // first that the threads can be had; if not, parse on this one.
+    if (!driver.options.numThreads) {
+        std::vector<std::thread> probe;
+        bool ok = true;
+        for (unsigned i = 1; ok && i < std::max(1u, std::thread::hardware_concurrency()); i++) {
+            try { probe.emplace_back([] {}); }
+            catch (const std::system_error&) { ok = false; }
+        }
+        for (auto& t : probe) t.join();
+        if (!ok) driver.options.numThreads = 1;
     }
     if (!driver.parseAllSources()) return 1;
     // Library files (-v, -y; 33.3.1) in one compilation unit with the

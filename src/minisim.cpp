@@ -159,6 +159,11 @@ struct Pool {
     atomic<uint64_t> gen{0};       // the last batch number (its low 32 bits)
     alignas(64) atomic<uint32_t> finished{0};   // items of the current batch that are done
     atomic<uint32_t> mainSleeping{0};
+    // Chunks being run. run() returns only at 0: a chunk still running after
+    // its batch was counted done read the caller's frame after it was gone
+    // (a carve run under load: SIGSEGV in a runCombs item on a worker).
+    alignas(64) atomic<uint32_t> inflight{0};
+    bool lateSeen = false;
     atomic<size_t> total{0};       // items in the current batch
     Job job = nullptr;             // written before a batch is published, read after a claim
     void* ctx = nullptr;
@@ -173,12 +178,24 @@ struct Pool {
     void ensure(int n) {
         n = std::min(n, kMaxThreads);
         if (n > 1 && !pinned && pinThreads()) { pinned = true; pinSelf(0); }
-        while ((int)ts.size() < n - 1) {
+        while (!capped && (int)ts.size() < n - 1) {
             int id = (int)ts.size() + 1;
             bool pin = pinned;
+            // A loaded machine (many simulators at once, a container's thread
+            // limit) can refuse a thread: run on the ones there are. Thrown
+            // out of here, it ended the run (std::terminate, abort).
+#if __cpp_exceptions
+            try {
+                ts.emplace_back([this, id, pin] { if (pin) pinSelf(id); worker(id); });
+            } catch (const std::system_error&) {
+                capped = true;
+            }
+#else   // compiled code (-fno-exceptions): the refusal still ends the run
             ts.emplace_back([this, id, pin] { if (pin) pinSelf(id); worker(id); });
+#endif
         }
     }
+    bool capped = false;   // the OS refused a thread: the pool stays this size
     ~Pool() {
         stop = true;
         uint32_t g = (uint32_t)(gen.fetch_add(1) + 1);
@@ -198,11 +215,13 @@ struct Pool {
             size_t hi = std::min(n, lo + s.chunk.load(memory_order_relaxed));
             if (!s.claim.compare_exchange_weak(c, ((uint64_t)b << 32) | hi,
                                                memory_order_acq_rel, memory_order_acquire)) continue;
+            inflight.fetch_add(1);
             for (size_t i = lo; i < hi; i++) job(ctx, i);
             // The chunk that completes the batch wakes run() if it sleeps.
             if (finished.fetch_add((uint32_t)(hi - lo)) + (hi - lo) == total.load(memory_order_relaxed) &&
                 mainSleeping.load())
                 finished.notify_one();
+            inflight.fetch_sub(1);
             c = s.claim.load(memory_order_acquire);
         }
     }
@@ -278,6 +297,10 @@ struct Pool {
                 if (finished.load() == d) finished.wait(d);
                 mainSleeping.store(0);
             }
+        }
+        if (inflight.load(memory_order_acquire)) [[unlikely]] {
+            if (!lateSeen && std::getenv("MSIM_POOLDBG")) { lateSeen = true; fprintf(stderr, "msim: pool: batch counted done with %u chunk(s) still running\n", inflight.load()); }
+            while (inflight.load(memory_order_acquire)) this_thread::yield();
         }
     }
 };
