@@ -163,7 +163,12 @@ struct Pool {
     // its batch was counted done read the caller's frame after it was gone
     // (a carve run under load: SIGSEGV in a runCombs item on a worker).
     alignas(64) atomic<uint32_t> inflight{0};
-    bool lateSeen = false;
+    // MSIM_POOLDBG: chunks still running their items (not yet counted). One
+    // seen when a batch is counted done is the early finish the wait covers;
+    // inflight alone is also briefly set by a chunk between its count and
+    // its decrement, which is harmless.
+    atomic<uint32_t> running{0};
+    static inline const bool poolDbg = std::getenv("MSIM_POOLDBG") != nullptr;
     atomic<size_t> total{0};       // items in the current batch
     Job job = nullptr;             // written before a batch is published, read after a claim
     void* ctx = nullptr;
@@ -216,7 +221,9 @@ struct Pool {
             if (!s.claim.compare_exchange_weak(c, ((uint64_t)b << 32) | hi,
                                                memory_order_acq_rel, memory_order_acquire)) continue;
             inflight.fetch_add(1);
+            if (poolDbg) running.fetch_add(1);
             for (size_t i = lo; i < hi; i++) job(ctx, i);
+            if (poolDbg) running.fetch_sub(1);
             // The chunk that completes the batch wakes run() if it sleeps.
             if (finished.fetch_add((uint32_t)(hi - lo)) + (hi - lo) == total.load(memory_order_relaxed) &&
                 mainSleeping.load())
@@ -298,8 +305,9 @@ struct Pool {
                 mainSleeping.store(0);
             }
         }
+        if (poolDbg)
+            if (uint32_t r = running.load()) fprintf(stderr, "msim: pool: batch counted done with %u chunk(s) still running items\n", r);
         if (inflight.load(memory_order_acquire)) [[unlikely]] {
-            if (!lateSeen && std::getenv("MSIM_POOLDBG")) { lateSeen = true; fprintf(stderr, "msim: pool: batch counted done with %u chunk(s) still running\n", inflight.load()); }
             while (inflight.load(memory_order_acquire)) this_thread::yield();
         }
     }
