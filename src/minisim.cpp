@@ -526,6 +526,23 @@ struct Sim {
         if (T <= 1 || n < kMinParallel || tlInPar) { for (size_t i = 0; i < n; i++) f(i); return; }
         pool.ensure(threads);
         tlInPar = true;
+        if (Pool::poolDbg) [[unlikely]] {
+            // MSIM_POOLDBG: a stamp in this frame, checked by each item after
+            // it ran. A stale stamp: the item outlived this call (its frame,
+            // which holds f, is gone), whatever the pool's counts said.
+            static std::atomic<uint64_t> serial{0};
+            struct Stamp { std::atomic<uint64_t> id; FF* f; } st{serial.fetch_add(1) + 1, &f};
+            pool.run(n, [](void* c, size_t i) {
+                tlInPar = true;
+                auto* sp = static_cast<Stamp*>(c);
+                const uint64_t id = sp->id.load();
+                (*sp->f)(i);
+                if (sp->id.load() != id) fprintf(stderr, "msim: pool: item %zu ran past its parallelFor (stamp %llu, now %llu)\n", i, (unsigned long long)id, (unsigned long long)sp->id.load());
+            }, &st, T);
+            st.id.store(0);
+            tlInPar = false;
+            return;
+        }
         pool.run(n, [](void* c, size_t i) { tlInPar = true; (*static_cast<FF*>(c))(i); }, &f, T);
         tlInPar = false;
     }
