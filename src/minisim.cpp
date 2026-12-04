@@ -37,6 +37,8 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <mutex>
+#include <cstdlib>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -169,6 +171,38 @@ struct Pool {
     // its decrement, which is harmless.
     atomic<uint32_t> running{0};
     static inline const bool poolDbg = std::getenv("MSIM_POOLDBG") != nullptr;
+    // Keep the checker in the Pool, not in the caller's stack frame. The
+    // mutex couples closing a debug batch to checking callback admission.
+    std::mutex debugMutex;
+    uint32_t debugBatch = 0;
+    size_t debugRunning = 0, debugDone = 0;
+    [[noreturn]] static void debugFail(const char* why, uint32_t b, size_t item) {
+        fprintf(stderr, "msim: pool: %s (batch %u, item/count %zu)\n", why, (unsigned)b, item);
+        std::abort();
+    }
+    void debugBegin(uint32_t b) {
+        std::lock_guard<std::mutex> lock(debugMutex);
+        if (debugBatch != 0 || debugRunning != 0) debugFail("previous debug batch not closed", b, debugRunning);
+        debugDone = 0;
+        debugBatch = b;
+    }
+    void debugEnter(uint32_t b, size_t i) {
+        std::lock_guard<std::mutex> lock(debugMutex);
+        if (debugBatch != b) debugFail("item outside its parallel batch", b, i);
+        ++debugRunning;
+    }
+    void debugLeave(uint32_t b, size_t i) {
+        std::lock_guard<std::mutex> lock(debugMutex);
+        if (debugBatch != b || debugRunning == 0) debugFail("item returned outside its parallel batch", b, i);
+        --debugRunning;
+        ++debugDone;
+    }
+    void debugEnd(uint32_t b, size_t expected) {
+        std::lock_guard<std::mutex> lock(debugMutex);
+        if (debugBatch != b || debugRunning != 0 || debugDone != expected)
+            debugFail("incomplete parallel batch", b, debugDone);
+        debugBatch = 0;
+    }
     atomic<size_t> total{0};       // items in the current batch
     Job job = nullptr;             // written before a batch is published, read after a claim
     void* ctx = nullptr;
@@ -222,7 +256,15 @@ struct Pool {
                                                memory_order_acq_rel, memory_order_acquire)) continue;
             inflight.fetch_add(1);
             if (poolDbg) running.fetch_add(1);
-            for (size_t i = lo; i < hi; i++) job(ctx, i);
+            if (poolDbg) {
+                for (size_t i = lo; i < hi; i++) {
+                    debugEnter(b, i);
+                    job(ctx, i);
+                    debugLeave(b, i);
+                }
+            } else {
+                for (size_t i = lo; i < hi; i++) job(ctx, i);
+            }
             if (poolDbg) running.fetch_sub(1);
             // The chunk that completes the batch wakes run() if it sleeps.
             if (finished.fetch_add((uint32_t)(hi - lo)) + (hi - lo) == total.load(memory_order_relaxed) &&
@@ -281,6 +323,7 @@ struct Pool {
         ctx = c;
         total.store(n, memory_order_relaxed);
         finished.store(0, memory_order_relaxed);
+        if (poolDbg) debugBegin(b);
         for (size_t t = 0; t < T; t++) {
             size_t lo = n * t / T, hi = n * (t + 1) / T;
             slots[t].end.store(hi, memory_order_relaxed);
@@ -310,6 +353,7 @@ struct Pool {
         if (inflight.load(memory_order_acquire)) [[unlikely]] {
             while (inflight.load(memory_order_acquire)) this_thread::yield();
         }
+        if (poolDbg) debugEnd(b, n);
     }
 };
 
@@ -526,23 +570,6 @@ struct Sim {
         if (T <= 1 || n < kMinParallel || tlInPar) { for (size_t i = 0; i < n; i++) f(i); return; }
         pool.ensure(threads);
         tlInPar = true;
-        if (Pool::poolDbg) [[unlikely]] {
-            // MSIM_POOLDBG: a stamp in this frame, checked by each item after
-            // it ran. A stale stamp: the item outlived this call (its frame,
-            // which holds f, is gone), whatever the pool's counts said.
-            static std::atomic<uint64_t> serial{0};
-            struct Stamp { std::atomic<uint64_t> id; FF* f; } st{serial.fetch_add(1) + 1, &f};
-            pool.run(n, [](void* c, size_t i) {
-                tlInPar = true;
-                auto* sp = static_cast<Stamp*>(c);
-                const uint64_t id = sp->id.load();
-                (*sp->f)(i);
-                if (sp->id.load() != id) fprintf(stderr, "msim: pool: item %zu ran past its parallelFor (stamp %llu, now %llu)\n", i, (unsigned long long)id, (unsigned long long)sp->id.load());
-            }, &st, T);
-            st.id.store(0);
-            tlInPar = false;
-            return;
-        }
         pool.run(n, [](void* c, size_t i) { tlInPar = true; (*static_cast<FF*>(c))(i); }, &f, T);
         tlInPar = false;
     }
