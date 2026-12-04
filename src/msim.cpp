@@ -2,6 +2,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <csignal>
+#include <ucontext.h>
 #include <unistd.h>
 // msim.cpp - one-step compile, elaborate and simulate, in the style of
 // `irun` / `xrun` and `vcs -R`:
@@ -4241,16 +4242,36 @@ static int msimMain(int argc, char** argv) {
     annexStartup(argc, argv);   // $reset / $restart run msim again (Annex D)
     std::atexit([] { g_framesDead = true; });   // before the kernel's waiting processes are destroyed
     { void* fr[1]; (void)backtrace(fr, 1); }   // backtrace() loads libgcc on its first call: not inside the handler
-    for (int sg : {SIGSEGV, SIGABRT})
-        std::signal(sg, [](int sig) {   // say where, then stop
-            std::string w = std::string(sig == SIGABRT ? "internal error: abort" : "internal error: crash") + runLocStr() + "\n";
-            (void)!write(2, w.data(), w.size());
-            // The native stack, for a report (addr2line -C -f -e msim <addr>):
-            // a crash seen once under load is otherwise lost.
-            void* fr[64];
-            backtrace_symbols_fd(fr, backtrace(fr, 64), 2);
-            _exit(139);
-        });
+    static uintptr_t mainSp; { int here; mainSp = (uintptr_t)&here; }
+    struct sigaction sa{};
+    sa.sa_flags = SA_SIGINFO;
+    sa.sa_sigaction = [](int sig, siginfo_t* si, void* uc) {   // say where, then stop
+        std::string w = std::string(sig == SIGABRT ? "internal error: abort" : "internal error: crash") + runLocStr() + "\n";
+        (void)!write(2, w.data(), w.size());
+        // The fault address and key registers: tell a dead or clobbered frame
+        // pointer (rbp/rdx garbage) from a stack overflow (addr near rsp) and a
+        // worker reading the main thread's stack (rbp near mainsp).
+        char b[256];
+        int k = snprintf(b, sizeof b, "msim: signal %d addr %p tid %ld mainsp %#lx", sig, sig == SIGSEGV ? si->si_addr : nullptr,
+                         (long)gettid(), (unsigned long)mainSp);
+#if defined(__linux__) && defined(__x86_64__)
+        const greg_t* r = static_cast<ucontext_t*>(uc)->uc_mcontext.gregs;
+        k += snprintf(b + k, sizeof b - k, " rip %#llx rsp %#llx rbp %#llx rdx %#llx rax %#llx",
+                      (unsigned long long)r[REG_RIP], (unsigned long long)r[REG_RSP], (unsigned long long)r[REG_RBP],
+                      (unsigned long long)r[REG_RDX], (unsigned long long)r[REG_RAX]);
+#else
+        (void)uc;
+#endif
+        if (k > (int)sizeof b - 2) k = sizeof b - 2;
+        b[k++] = '\n';
+        (void)!write(2, b, k);
+        // The native stack, for a report (addr2line -C -f -e msim <addr>):
+        // a crash seen once under load is otherwise lost.
+        void* fr[64];
+        backtrace_symbols_fd(fr, backtrace(fr, 64), 2);
+        _exit(139);
+    };
+    for (int sg : {SIGSEGV, SIGABRT}) sigaction(sg, &sa, nullptr);
 #if MINISIM_VENDOR_COMPAT
     // Siemens vlib / vmap / vlog / vcom / vsim and Synopsys vlogan / vhdlan /
     // vcs / simv (mstep.inc): the analysis steps run there; vsim and simv
