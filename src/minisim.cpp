@@ -213,11 +213,17 @@ struct Pool {
         uint64_t c = s.claim.load(memory_order_acquire);
         for (;;) {
             if ((uint32_t)(c >> 32) != b) return false;
-            // Read after a claim of batch b was seen: a successful CAS below
-            // proves batch b was still open, so these are b's values.
-            size_t lo = (size_t)(uint32_t)c, n = s.end.load(memory_order_relaxed);
+            // end and chunk may already be the next batch's: run() closes the
+            // claim before it changes them (release), so a thread that read a
+            // new value here (acquire) fails the CAS below. Without that, a
+            // thread still holding this batch's exhausted claim took a chunk
+            // of the next batch's range under this batch's number: it ran
+            // after this batch was counted done, and its count made the next
+            // batch end early while its items were still running (a carve run
+            // under load: SIGSEGV in a runCombs item on a worker).
+            size_t lo = (size_t)(uint32_t)c, n = s.end.load(memory_order_acquire);
             if (lo >= n) return true;
-            size_t hi = std::min(n, lo + s.chunk.load(memory_order_relaxed));
+            size_t hi = std::min(n, lo + s.chunk.load(memory_order_acquire));
             if (!s.claim.compare_exchange_weak(c, ((uint64_t)b << 32) | hi,
                                                memory_order_acq_rel, memory_order_acquire)) continue;
             inflight.fetch_add(1);
@@ -283,8 +289,12 @@ struct Pool {
         finished.store(0, memory_order_relaxed);
         for (size_t t = 0; t < T; t++) {
             size_t lo = n * t / T, hi = n * (t + 1) / T;
-            slots[t].end.store(hi, memory_order_relaxed);
-            slots[t].chunk.store(std::max<size_t>(1, (hi - lo) / 4), memory_order_relaxed);
+            // Close the slot first (this batch's number, no items left): a
+            // thread still draining the last batch then fails its CAS, even if
+            // it reads the end and chunk below (see drain).
+            slots[t].claim.store(((uint64_t)b << 32) | 0xffffffffu, memory_order_relaxed);
+            slots[t].end.store(hi, memory_order_release);
+            slots[t].chunk.store(std::max<size_t>(1, (hi - lo) / 4), memory_order_release);
             slots[t].claim.store(((uint64_t)b << 32) | lo, memory_order_release);
         }
         gen.store(b, memory_order_release);   // the only writer while the pool runs
