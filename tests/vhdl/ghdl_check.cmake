@@ -1,9 +1,8 @@
 # Re-makes a golden file with GHDL (GPL; run as an external program only) and
-# checks it is unchanged. Skipped (exit code 77 maps to "skipped") without GHDL.
+# checks it is unchanged. CTest registers this only when GHDL was found.
 find_program(GHDL ghdl)
 if(NOT GHDL)
-  message("ghdl not installed: skipped")
-  return()
+  message(FATAL_ERROR "GHDL reference was requested but no GHDL was found")
 endif()
 file(REMOVE_RECURSE ${OUT})
 file(MAKE_DIRECTORY ${OUT})

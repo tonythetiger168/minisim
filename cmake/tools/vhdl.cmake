@@ -5,6 +5,7 @@ include_guard(GLOBAL)
 add_executable(vhdl2sv ${CMAKE_SOURCE_DIR}/src/vhdl2sv.cpp)
 target_include_directories(vhdl2sv PRIVATE ${CMAKE_SOURCE_DIR}/src)
 if(TARGET msim)
+  find_program(GHDL ghdl)
   set(VT ${CMAKE_SOURCE_DIR}/tests/vhdl)
   # top | files | "ghdl" to re-check the golden with GHDL | data files | exit code
   set(VHDL_TESTS
@@ -66,9 +67,9 @@ if(TARGET msim)
     add_test(NAME vhdl_${top}
              COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${VT} -DTOP=${top} "-DFILES=${files}"
                      "-DDATA=${data}" ${rcarg} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/vhdl_${top} -P ${VT}/run_vhdl.cmake)
-    if(ghdl STREQUAL "ghdl")
+    if(ghdl STREQUAL "ghdl" AND GHDL)
       add_test(NAME vhdl_ghdl_${top}
-               COMMAND ${CMAKE_COMMAND} -DSRC=${VT} -DTOP=${top} "-DFILES=${files}"
+               COMMAND ${CMAKE_COMMAND} "-DGHDL=${GHDL}" -DSRC=${VT} -DTOP=${top} "-DFILES=${files}"
                        "-DDATA=${data}" -DOUT=${CMAKE_CURRENT_BINARY_DIR}/vhdl_ghdl_${top} -P ${VT}/ghdl_check.cmake)
     endif()
   endforeach()
