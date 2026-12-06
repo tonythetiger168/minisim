@@ -4500,7 +4500,7 @@ private:
     // calls f(at, len, N) for each.
     template <class F> static void refScan(const std::string& t, F&& f) {
         static const char* pre[] = {"S.sigs[", "S.waiters[", "S.fwSlow(", "S.fwdv(", "S.fwv(", "S.fw(", "S.drive(",
-                                    "S.get(", "S.set(", "S.driveLater(", "S.setOneBit(", "S.setBitsV(", "S.setPart(", "S.poke(", "S.pokeQ(", "S.nbaKeep(", "R(", "int s = ",   // dynTarget
+                                    "S.get(", "S.set(", "S.driveLater(", "S.setOneBit(", "S.setBitsV(", "S.setPart(", "S.poke(", "S.pokeQ(", "S.nbaKeep(", "S.nbaKeepPart(", "R(", "int s = ",   // dynTarget
                                     "SIGN(",   // a commit list entry's signal (C1E)
                                     "nb.push_back({",   // an NBA of a clocked function (emitSeq)
                                     "co_await Wait{"};   // a process's wait on one signal
@@ -7693,6 +7693,9 @@ private:
                     if (i.arr || i.bidx) o << dynTarget(i, fast(i.e), " nb.push_back({s, v, hi, lo});");
                     else if (fwd && i.hi < 0 && i.sig >= 0 && (size_t)i.sig < soleNba_.size() && soleNba_[(size_t)i.sig])
                         o << " { Val v_ = " << fast(i.e) << "; if (S.nbaKeep(" << i.sig << ", v_)) nb.push_back({" << i.sig << ", std::move(v_), -1, 0}); }\n";
+                    else if (fwd && i.hi >= i.lo && i.lo >= 0 && i.sig >= 0 && (size_t)i.sig < soleNba_.size() && soleNba_[(size_t)i.sig])
+                        o << " { Val v_ = " << fast(i.e) << "; if (S.nbaKeepPart(" << i.sig << ", v_, " << i.hi << ", " << i.lo << ")) nb.push_back({" << i.sig
+                          << ", std::move(v_), " << i.hi << ", " << i.lo << "}); }\n";
                     else o << " nb.push_back({" << i.sig << ", " << fast(i.e) << ", " << i.hi << ", " << i.lo << "});\n";
                     break;
                 case IK::JmpIfNot: o << jmpIfNotSplit(i, jumpTo(&p, pc, L(i.target)), i.xt == Instr::NOX ? "" : jumpTo(&p, pc, L(i.xt))); break;
