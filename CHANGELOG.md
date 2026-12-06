@@ -46,6 +46,7 @@ Spec references are IEEE 1800-2023 clauses.
   move to `tests/compat/` and their manuals to `docs/compat/`.
 
 ### Added
+- mvplat `-nic` (x86-64): an Intel 82574L gigabit Ethernet adapter, written from Intel's public datasheet, that Windows and Linux drive with their own drivers (checksum offload, TCP segmentation, MSI); the user network now gives the guest 10.0.2.15 by DHCP, and `-net-fwd [HOST:]PORT:GUESTPORT` forwards host TCP ports to the guest (Remote Desktop into Windows on mvplat).
 - mvplat `-vnc [HOST:]PORT` (x86-64): a VNC server (RFB 3.8, written from RFC 6143) for the display, the PS/2 keyboard and the mouse, so a running system (Windows, Linux, the UEFI shell) can be used from any VNC viewer; simulated time keeps to the wall clock while the processors idle.
 - mvplat x86-64: `-keys-at` types named keys in braces (arrows, Home/End, PgUp/PgDn, Ins/Del, F1-F12, Enter, Tab, Esc) and combinations with Shift, Ctrl and Alt (`{alt+n}`, `{shift+tab}`).
 - mvplat x86-64: Windows Server 2025's DVD boots through OVMF to Setup. The platform file may set `cpuid_vendor` and `cpuid_signature` for compatibility (the default stays `MvplatX86CPU`, family 6); CPUID reports MCE, MCA and ARAT; the AMD system and performance counter MSRs Windows reads (VM_CR, DE_CFG, HWCR, SYSCFG, NB_CFG, OSVW, PERF_CTL/CTR0-3). `MVPLAT_X86_STATE=1` also prints every register, the code at rip, the PE image and CodeView record rip is in and the stack; `MVPLAT_X86_PEEK` and `MVPLAT_X86_DUMP` read guest memory at the end of a run.
