@@ -2,10 +2,16 @@
 # output was made with GHDL, mixed SystemVerilog/VHDL tests, and the vhdl2sv
 # debug aid that prints the SystemVerilog msim simulates.
 include_guard(GLOBAL)
-add_executable(vhdl2sv ${CMAKE_SOURCE_DIR}/src/vhdl2sv.cpp)
-target_include_directories(vhdl2sv PRIVATE ${CMAKE_SOURCE_DIR}/src)
-if(TARGET msim)
-  set(VT ${CMAKE_SOURCE_DIR}/tests/vhdl)
+if(NOT MINISIM_GHDL_REFERENCE_ONLY)
+  add_executable(vhdl2sv ${CMAKE_SOURCE_DIR}/src/vhdl2sv.cpp)
+  target_include_directories(vhdl2sv PRIVATE ${CMAKE_SOURCE_DIR}/src)
+endif()
+if(TARGET msim OR MINISIM_GHDL_REFERENCE_ONLY)
+  find_program(GHDL ghdl)
+  if(MINISIM_GHDL_REFERENCE_ONLY AND NOT GHDL)
+    message(FATAL_ERROR "GHDL reference-only suite requires GHDL")
+  endif()
+  get_filename_component(VT "${CMAKE_CURRENT_LIST_DIR}/../../tests/vhdl" ABSOLUTE)
   # top | files | "ghdl" to re-check the golden with GHDL | data files | exit code
   set(VHDL_TESTS
     "counter_tb|counter.vhd,counter_tb.vhd|ghdl"
@@ -55,23 +61,30 @@ if(TARGET msim)
     list(LENGTH parts np)
     set(data "")
     set(rcarg "")
+    set(ghdl_rc 0)
     if(np GREATER 3)
       list(GET parts 3 data)
     endif()
     if(np GREATER 4)
       list(GET parts 4 wrc)
       set(rcarg -DWANT_RC=${wrc})
+      set(ghdl_rc ${wrc})
     endif()
     string(REPLACE "," ";" files "${files}")
-    add_test(NAME vhdl_${top}
-             COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${VT} -DTOP=${top} "-DFILES=${files}"
-                     "-DDATA=${data}" ${rcarg} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/vhdl_${top} -P ${VT}/run_vhdl.cmake)
-    if(ghdl STREQUAL "ghdl")
+    if(TARGET msim)
+      add_test(NAME vhdl_${top}
+               COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${VT} -DTOP=${top} "-DFILES=${files}"
+                       "-DDATA=${data}" ${rcarg} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/vhdl_${top} -P ${VT}/run_vhdl.cmake)
+    endif()
+    if(ghdl STREQUAL "ghdl" AND GHDL)
       add_test(NAME vhdl_ghdl_${top}
-               COMMAND ${CMAKE_COMMAND} -DSRC=${VT} -DTOP=${top} "-DFILES=${files}"
-                       "-DDATA=${data}" -DOUT=${CMAKE_CURRENT_BINARY_DIR}/vhdl_ghdl_${top} -P ${VT}/ghdl_check.cmake)
+               COMMAND ${CMAKE_COMMAND} "-DGHDL=${GHDL}" -DSRC=${VT} -DTOP=${top} "-DFILES=${files}"
+                       "-DDATA=${data}" "-DWANT_RC=${ghdl_rc}" -DOUT=${CMAKE_CURRENT_BINARY_DIR}/vhdl_ghdl_${top} -P ${VT}/ghdl_check.cmake)
     endif()
   endforeach()
+  if(MINISIM_GHDL_REFERENCE_ONLY)
+    return()
+  endif()
   # +define+ names a VHDL conditional analysis identifier (1076-2019 24.2)
   add_test(NAME vhdl_cond_define
            COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${VT} -DTOP=vhdl2019b_tb "-DFILES=vhdl2019b.vhd"
