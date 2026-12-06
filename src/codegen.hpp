@@ -280,6 +280,8 @@ public:
             else if (procs[i].seq && !mix) {
                 std::ostringstream c;
                 const bool fn = seqOrProc(c, procs, i);
+                for (auto& f : flatSubs_) chunks.push_back(std::move(f));
+                flatSubs_.clear();
                 if (evShare && fn) evUnits.push_back({(int)i, true, c.str()});
                 else if (evShare && !upf && evPlain(c.str(), (int)i)) evUnits.push_back({(int)i, false, plainText(c.str(), (int)i)});
                 else chunks.push_back(c.str());
@@ -287,6 +289,8 @@ public:
             else if (!mix) {
                 std::ostringstream c;
                 emitProc(c, (int)i, *procs[i].prog, procs[i].kind);
+                for (auto& f : flatSubs_) chunks.push_back(std::move(f));
+                flatSubs_.clear();
                 if (evShare && !upf && procs[i].kind != "init" && evPlain(c.str(), (int)i)) evUnits.push_back({(int)i, false, plainText(c.str(), (int)i)});
                 else chunks.push_back(c.str());
             }
@@ -296,10 +300,13 @@ public:
                     if (procs[i].interp) throw CodegenUnsupported("a program process, or a gate whose delays change at run time");
                     const bool fn = procs[i].seq && seqOrProc(c, procs, i);
                     if (!procs[i].seq) emitProc(c, (int)i, *procs[i].prog, procs[i].kind);
+                    for (auto& f : flatSubs_) chunks.push_back(std::move(f));
+                    flatSubs_.clear();
                     if (evShare && fn) evUnits.push_back({(int)i, true, c.str()});
                     else if (evShare && !upf && procs[i].kind != "init" && evPlain(c.str(), (int)i)) evUnits.push_back({(int)i, false, plainText(c.str(), (int)i)});
                     else chunks.push_back(c.str());
                 } catch (const CodegenUnsupported& ex) {
+                    flatSubs_.clear();
                     // A clocked one runs as an ordinary process there, as
                     // with msim -no-static-seq.
                     if (procs[i].seq) { mixSeq_.resize(procs.size()); mixSeq_[i] = 1; }
@@ -1554,6 +1561,7 @@ private:
     // Private signals of the cycle domain (see privateSigs): kept in plain
     // static variables P<s> instead of S.sigs, like Verilator's model members.
     std::vector<char> priv_, sigNet_, clock_, soleNba_;
+    std::vector<std::string> flatSubs_;   // emitProc: subroutines outlined as plain functions, chunks of their own
     // `always @*` arming processes (msim.cpp rotateAtStar: wait once on the
     // block's inputs, then set its $atstar flag) that wait on private
     // signals: the waits on those never wake (a private signal changes in
@@ -8399,9 +8407,18 @@ private:
         for (const Prog* q : progs)
             for (auto& i : q->code) asserting |= i.k == IK::Assert;
         if (asserting) o << "    auto ctl = std::make_shared<ProcCtl>();\n";
+        // Each body into its own text first: a subroutine that never waits
+        // (no co_await in it or anything it calls) becomes a plain function
+        // below, and its calls direct calls. OpenPiton's testbench runs a
+        // task per tile from one process: a coroutine of 3.4 MB at 2x2 (55 MB
+        // at 8x8) that gcc took 20 minutes (over an hour, 18 GB) to compile.
+        std::vector<std::string> bodies(progs.size());
+        std::vector<int> retCaller;   // return id -> the prog whose body holds its label
         for (size_t pi = 0; pi < progs.size(); pi++) {
             const Prog& p = *progs[pi];
             int P = (int)pi;
+            std::ostringstream ob;
+            std::ostream& o = ob;
             if (pi) o << "    // subroutine body\n";
             for (size_t pc = 0; pc < p.code.size(); pc++) {
                 const Instr& i = p.code[pc];
@@ -8564,7 +8581,8 @@ private:
                                 o << " fr = std::move(nf); }";
                             }
                         }
-                        o << " rs.push_back(" << retLabels.size() - 1 << "); goto " << L(idx(i.callee), 0) << ";\n";
+                        retCaller.push_back(P);
+                        o << (frames ? "" : "\x01") << " rs.push_back(" << retLabels.size() - 1 << "); goto " << L(idx(i.callee), 0) << ";\n";
                         break;
                     case IK::Ret: o << " goto ret;\n"; break;
                     case IK::Dpi: o << dpiCall(i); break;
@@ -8619,6 +8637,80 @@ private:
             }
             // Falling off the end is a return (an empty stack ends the process).
             o << L(P, p.code.size()) << ": goto ret;\n";
+            bodies[pi] = ob.str();
+        }
+        {
+            // flat[P]: P's body and every body it calls hold no co_await
+            // (the process's frames, UPF gate and assertion control are
+            // locals of the coroutine: not with those).
+            std::vector<char> flat(progs.size(), 0);
+            static const bool noFlat = std::getenv("MSIM_NOFLATSUB") != nullptr;
+            size_t total = 0;
+            for (auto& b : bodies) total += b.size();
+            const char* fm = std::getenv("MSIM_FLATSUBMIN");   // tests: small processes too
+            const size_t flatMin = fm ? std::strtoull(fm, nullptr, 10) : kOutlineMin;
+            std::vector<std::vector<int>> callees(progs.size());
+            for (size_t q = 0; q < progs.size(); q++)
+                for (auto& i : progs[q]->code)
+                    if (i.k == IK::Call) callees[q].push_back(idx(i.callee));
+            if (!noFlat && !frames && pd < 0 && !asserting && total >= flatMin) {
+                for (size_t q = 1; q < progs.size(); q++) flat[q] = bodies[q].find("co_await") == std::string::npos && bodies[q].find("co_yield") == std::string::npos;
+                for (bool ch = true; ch;) {
+                    ch = false;
+                    for (size_t q = 1; q < progs.size(); q++)
+                        if (flat[q])
+                            for (int c : callees[q])
+                                if (c <= 0 || !flat[(size_t)c]) { flat[q] = 0; ch = true; break; }
+                }
+            }
+            auto fname = [&](int q) { return "proc" + std::to_string(n) + "_s" + std::to_string(q); };
+            // A call: "\x01 rs.push_back(r); goto p<Q>_0;\n" -> a direct call when Q is flat.
+            auto resolve = [&](const std::string& b, const std::string& onStop) {
+                std::string r;
+                r.reserve(b.size());
+                for (size_t a = 0;;) {
+                    size_t c = b.find('\x01', a);
+                    if (c == std::string::npos) { r.append(b, a, std::string::npos); break; }
+                    r.append(b, a, c - a);
+                    size_t g = b.find("goto p", c), nl = b.find('\n', c);
+                    int q = std::atoi(b.c_str() + g + 6);
+                    if (flat[(size_t)q]) r += " if (" + fname(q) + "()) " + onStop + "\n";
+                    else r.append(b, c + 1, nl + 1 - (c + 1));
+                    a = nl + 1;
+                }
+                return r;
+            };
+            auto replaceAll = [](std::string t, const std::string& a, const std::string& b) {
+                for (size_t q = t.find(a); q != std::string::npos; q = t.find(a, q + b.size())) t.replace(q, a.size(), b);
+                return t;
+            };
+            // Callees first (one file needs each defined before its call);
+            // bodies on a cycle of calls stay in the coroutine.
+            std::vector<int> order;
+            {
+                std::vector<char> done(progs.size(), 0);
+                for (bool ch = true; ch;) {
+                    ch = false;
+                    for (size_t q = 1; q < progs.size(); q++) {
+                        if (!flat[q] || done[q]) continue;
+                        bool ok = true;
+                        for (int c : callees[q]) ok &= c == (int)q || done[(size_t)c];
+                        if (ok) { done[q] = 1; order.push_back((int)q); ch = true; }
+                    }
+                }
+                for (size_t q = 1; q < progs.size(); q++) if (!done[q]) flat[q] = 0;
+            }
+            for (int q : order) {
+                std::string f = "static bool " + fname(q) + "() {\n" + resolve(bodies[(size_t)q], "return true;") + "}\n\n";
+                f = replaceAll(std::move(f), "co_return;", "return true;");
+                f = replaceAll(std::move(f), " goto ret;", " return false;");
+                flatSubs_.push_back(std::move(f));
+            }
+            for (size_t q = 0; q < progs.size(); q++)
+                if (!flat[q]) o << resolve(bodies[q], "co_return;");
+            // Return labels inside a flat body are not in the coroutine.
+            for (size_t r = 0; r < retLabels.size() && r < retCaller.size(); r++)
+                if (flat[(size_t)retCaller[r]]) retLabels[r].clear();
         }
         o << "ret:\n";
         if (calls) {
@@ -8627,7 +8719,8 @@ private:
                 o << "    { FrameP f = std::move(frs.back()); frs.pop_back(); if (f != fr) { lr = std::move(fr); fr = std::move(f); } }\n";
             o << "    { int r = rs.back(); rs.pop_back();\n"
                  "      switch (r) {\n";
-            for (size_t r = 0; r < retLabels.size(); r++) o << "        case " << r << ": goto " << retLabels[r] << ";\n";
+            for (size_t r = 0; r < retLabels.size(); r++)
+                if (!retLabels[r].empty()) o << "        case " << r << ": goto " << retLabels[r] << ";\n";
             o << "      }\n    }\n";
         }
         o << "    co_return;\n}\n\n";

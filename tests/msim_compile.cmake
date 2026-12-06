@@ -18,6 +18,7 @@ set(CASES
   "examples/strengths.sv"
   "examples/tasks.sv"
   "examples/autotask.sv"
+  "examples/flatsub.sv"
   "examples/nbatemp.sv"
   "examples/tmppart.sv"
   "examples/breakcont.sv"
@@ -193,6 +194,9 @@ foreach(c IN LISTS CASES)
     set(ENV{MSIM_SPLITPIECE} 1500)
     set(ENV{MSIM_EXECGB} 0)   # the C++ build in a fresh msim (msim.cpp runPlan)
   endif()
+  if(c MATCHES "flatsub")
+    set(ENV{MSIM_FLATSUBMIN} 0)   # outline the plain task bodies of a small process
+  endif()
   # The slang AST freed before codegen (msim.cpp; on its own only past
   # 4 GB, e.g. XiangShan): nothing after it may read the AST.
   set(ENV{MSIM_FREEAST} 1)
@@ -202,6 +206,7 @@ foreach(c IN LISTS CASES)
   unset(ENV{MSIM_OUTLINEMIN})
   unset(ENV{MSIM_SPLITPIECE})
   unset(ENV{MSIM_EXECGB})
+  unset(ENV{MSIM_FLATSUBMIN})
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0)
     message(FATAL_ERROR "${c}: exit ${r1} (interpreter) / ${r2} (-compile)\n${err}")
   endif()
@@ -214,6 +219,19 @@ foreach(c IN LISTS CASES)
   endif()
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
+  endif()
+  if(c MATCHES "flatsub")
+    file(GLOB fsrc ${OUT}/c${n}/*.cpp)
+    set(gen "")
+    foreach(f ${fsrc})
+      file(READ ${f} t)
+      string(APPEND gen "${t}")
+    endforeach()
+    string(REGEX MATCHALL "bool proc[0-9]+_s[0-9]+\\(\\) {" hits "${gen}")
+    list(LENGTH hits nh)
+    if(NOT nh EQUAL 3)
+      message(FATAL_ERROR "${c}: ${nh} task bodies outlined (expected 3: inc, twice, stop)")
+    endif()
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
