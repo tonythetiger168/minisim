@@ -323,8 +323,10 @@ public:
             out.reserve(chunks.size());
             const char* om = std::getenv("MSIM_OUTLINEMIN");   // tests: outline small functions too
             const size_t outMin = om ? std::strtoull(om, nullptr, 10) : kOutlineMin;
+            static const bool noSplitCo = std::getenv("MSIM_NOSPLITCO") != nullptr;
             for (auto& c : chunks) {
                 if (c.size() > outMin) for (auto& h : splitSeq(c)) out.push_back(std::move(h));
+                if (c.size() > outMin && !noSplitCo) for (auto& h : splitCo(c)) out.push_back(std::move(h));
                 // The time-0 process (variable initializers, the first
                 // evaluation): its helpers run once, so gcc need not optimize
                 // them. OpenC910's are 1.5 MB, and every variable added by an
@@ -7865,6 +7867,133 @@ private:
     // at least a quarter and at most four times that many statements), not
     // every kOutlineRun statements: a statement added near the start of an
     // initial block of 100,000 then changes one helper, not all that follow.
+    // A process coroutine (emitProc) past kOutlineMin: its runs of
+    // instructions between waits become plain functions. A piece is entered
+    // at any of its labels that code outside it jumps to, and returns where
+    // to go on: -2 the line after it, -1 the end of the process (co_return),
+    // k its k-th outside label. gcc is slow on large coroutines: OpenPiton's
+    // trap monitor (pc_cmp.v) is one always block of 2.8 MB at 4x4 with 17
+    // waits, 11 MB at 8x8.
+    static constexpr size_t kCoPiece = 128u << 10;
+    static std::vector<std::string> splitCo(std::string& t) {
+        std::vector<std::string> helpers;
+        size_t at = 0;
+        while (t.compare(at, 2, "//") == 0) { at = t.find('\n', at); if (at == std::string::npos) return helpers; at++; }
+        static const std::string pre = "static Task ";
+        size_t hEnd = t.find('\n', at);
+        if (t.compare(at, pre.size(), pre) != 0 || hEnd == std::string::npos || t.compare(hEnd - 4, 4, "() {") != 0) return helpers;
+        const std::string name = t.substr(at + pre.size(), hEnd - 4 - at - pre.size());
+        for (char c : name) if (!(std::isalnum((unsigned char)c) || c == '_')) return helpers;
+        if (t.find("FrameP", hEnd) != std::string::npos || t.find("ProcCtl", hEnd) != std::string::npos) return helpers;
+        // The lines up to the function's closing "}".
+        struct Ln { size_t a, e; std::string lab; bool stmt, bar; };
+        std::vector<Ln> ls;
+        size_t fnEnd = std::string::npos;
+        for (size_t a = hEnd + 1; a < t.size();) {
+            size_t nl = t.find('\n', a);
+            if (nl == std::string::npos) return helpers;
+            if (nl == a + 1 && t[a] == '}') { fnEnd = a; break; }
+            Ln l{a, nl, "", false, true};
+            if (t[a] == 'p') {
+                size_t k = a + 1;
+                while (k < nl && std::isdigit((unsigned char)t[k])) k++;
+                if (k > a + 1 && t[k] == '_') {
+                    size_t m = k + 1;
+                    while (m < nl && std::isdigit((unsigned char)t[m])) m++;
+                    if (m > k + 1 && t[m] == ':') {
+                        l.lab = t.substr(a, m - a);
+                        l.stmt = true;
+                        std::string_view b(t.data() + m, nl - m);
+                        l.bar = false;
+                        for (const char* bad : {"co_await", "co_yield", "rs.", "[&", "[=", "Task", "static "})
+                            if (b.find(bad) != std::string_view::npos) { l.bar = true; break; }
+                    }
+                }
+            }
+            ls.push_back(std::move(l));
+            a = nl + 1;
+        }
+        if (fnEnd == std::string::npos) return helpers;
+        // Pieces: runs of plain statement lines, cut by size.
+        const char* pe = std::getenv("MSIM_COPIECE");   // tests: small pieces
+        const size_t piece = pe ? std::strtoull(pe, nullptr, 10) : kCoPiece;
+        std::vector<std::pair<size_t, size_t>> pcs;   // [first, last) line
+        for (size_t i = 0; i < ls.size();) {
+            if (!ls[i].stmt || ls[i].bar) { i++; continue; }
+            size_t j = i, bytes = 0;
+            while (j < ls.size() && ls[j].stmt && !ls[j].bar && (j == i || bytes < piece)) { bytes += ls[j].e - ls[j].a + 1; j++; }
+            if (j - i >= 2) pcs.push_back({i, j});
+            i = j;
+        }
+        if (pcs.empty()) return helpers;
+        // Each label's piece (-1: none), and the jumps of each line.
+        std::unordered_map<std::string, int> pieceOf;
+        std::vector<int> linePiece(ls.size(), -1);
+        for (size_t k = 0; k < pcs.size(); k++)
+            for (size_t i = pcs[k].first; i < pcs[k].second; i++) { linePiece[i] = (int)k; pieceOf[ls[i].lab] = (int)k; }
+        auto gotos = [&](size_t i, const std::function<void(size_t, size_t, const std::string&)>& f) {   // (at, end incl ';', label)
+            std::string_view ln(t.data() + ls[i].a, ls[i].e - ls[i].a);
+            for (size_t g = ln.find("goto "); g != std::string_view::npos; g = ln.find("goto ", g + 5)) {
+                if (g > 0 && (std::isalnum((unsigned char)ln[g - 1]) || ln[g - 1] == '_')) continue;
+                size_t s0 = g + 5, s1 = s0;
+                while (s1 < ln.size() && (std::isalnum((unsigned char)ln[s1]) || ln[s1] == '_')) s1++;
+                if (s1 == s0 || s1 >= ln.size() || ln[s1] != ';') continue;
+                f(ls[i].a + g, ls[i].a + s1 + 1, std::string(ln.substr(s0, s1 - s0)));
+            }
+        };
+        std::vector<std::vector<std::string>> entries(pcs.size());
+        std::vector<std::set<std::string>> entrySet(pcs.size());
+        for (size_t k = 0; k < pcs.size(); k++) { entries[k].push_back(ls[pcs[k].first].lab); entrySet[k].insert(ls[pcs[k].first].lab); }
+        for (size_t i = 0; i < ls.size(); i++)
+            gotos(i, [&](size_t, size_t, const std::string& lab) {
+                auto it = pieceOf.find(lab);
+                if (it == pieceOf.end() || it->second == linePiece[i]) return;
+                if (entrySet[(size_t)it->second].insert(lab).second) entries[(size_t)it->second].push_back(lab);
+            });
+        // The text again, pieces replaced.
+        std::string out = t.substr(0, hEnd + 1) + "    int e_ = 0; (void)e_;\n";
+        size_t done = hEnd + 1;
+        for (size_t k = 0; k < pcs.size(); k++) {
+            const size_t a = ls[pcs[k].first].a, b = ls[pcs[k].second - 1].e + 1;
+            out.append(t, done, a - done);
+            done = b;
+            const std::string fn = name + "_c" + std::to_string(k);
+            std::vector<std::string> exits;
+            std::unordered_map<std::string, int> exitOf;
+            std::string body;
+            body.reserve(b - a + 256);
+            for (size_t i = pcs[k].first; i < pcs[k].second; i++) {
+                size_t from = ls[i].a;
+                std::vector<std::tuple<size_t, size_t, std::string>> gs;
+                gotos(i, [&](size_t g0, size_t g1, const std::string& lab) {
+                    auto it = pieceOf.find(lab);
+                    if (it != pieceOf.end() && it->second == (int)k) return;
+                    gs.push_back({g0, g1, lab});
+                });
+                for (auto& [g0, g1, lab] : gs) {
+                    body.append(t, from, g0 - from);
+                    auto [it, fresh] = exitOf.emplace(lab, (int)exits.size());
+                    if (fresh) exits.push_back(lab);
+                    body += "return " + std::to_string(it->second) + ";";
+                    from = g1;
+                }
+                body.append(t, from, ls[i].e + 1 - from);
+            }
+            for (size_t q = body.find("co_return;"); q != std::string::npos; q = body.find("co_return;", q)) body.replace(q, 10, "return -1;");
+            std::string h = "static int " + fn + "(int at) {\n    switch (at) {";
+            for (size_t x = 0; x < entries[k].size(); x++) h += " case " + std::to_string(x) + ": goto " + entries[k][x] + ";";
+            h += " }\n" + body + "    return -2;\n}\n\n";
+            helpers.push_back(std::move(h));
+            const std::string q = "q" + std::to_string(k) + "_";
+            for (size_t x = 0; x < entries[k].size(); x++) out += entries[k][x] + ": e_ = " + fn + "(" + std::to_string(x) + "); goto " + q + ";\n";
+            out += q + ": switch (e_) { case -1: co_return;";
+            for (size_t x = 0; x < exits.size(); x++) out += " case " + std::to_string(x) + ": goto " + exits[x] + ";";
+            out += " default: break; }\n";
+        }
+        out.append(t, done, std::string::npos);
+        t = std::move(out);
+        return helpers;
+    }
     static std::vector<std::string> outlineRuns(std::string& t, const std::function<uint64_t(const std::string&)>& key) {
         std::vector<std::string> helpers;
         if (t.find(" D_ = ") != std::string::npos) return helpers;   // shareEv's templates: the distances are locals

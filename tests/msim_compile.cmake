@@ -19,6 +19,7 @@ set(CASES
   "examples/tasks.sv"
   "examples/autotask.sv"
   "examples/flatsub.sv"
+  "examples/coseg.sv"
   "examples/nbatemp.sv"
   "examples/tmppart.sv"
   "examples/breakcont.sv"
@@ -195,6 +196,10 @@ foreach(c IN LISTS CASES)
     set(ENV{MSIM_SPLITPIECE} 1500)
     set(ENV{MSIM_EXECGB} 0)   # the C++ build in a fresh msim (msim.cpp runPlan)
   endif()
+  if(c MATCHES "coseg")
+    set(ENV{MSIM_OUTLINEMIN} 1)   # split even a small coroutine
+    set(ENV{MSIM_COPIECE} 100)    # into pieces of a few lines
+  endif()
   if(c MATCHES "flatsub")
     set(ENV{MSIM_FLATSUBMIN} 0)   # outline the plain task bodies of a small process
   endif()
@@ -208,6 +213,7 @@ foreach(c IN LISTS CASES)
   unset(ENV{MSIM_SPLITPIECE})
   unset(ENV{MSIM_EXECGB})
   unset(ENV{MSIM_FLATSUBMIN})
+  unset(ENV{MSIM_COPIECE})
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0)
     message(FATAL_ERROR "${c}: exit ${r1} (interpreter) / ${r2} (-compile)\n${err}")
   endif()
@@ -220,6 +226,14 @@ foreach(c IN LISTS CASES)
   endif()
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
+  endif()
+  if(c MATCHES "coseg")
+    file(READ ${OUT}/c${n}/design.cpp gen)
+    string(REGEX MATCHALL "static int proc[0-9]+_c[0-9]+\\(int at\\)" hits "${gen}")
+    list(LENGTH hits nh)
+    if(nh LESS 4)
+      message(FATAL_ERROR "${c}: ${nh} coroutine pieces (expected at least 4)")
+    endif()
   endif()
   if(c MATCHES "flatsub")
     file(GLOB fsrc ${OUT}/c${n}/*.cpp)
