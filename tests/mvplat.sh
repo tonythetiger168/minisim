@@ -605,10 +605,14 @@ if [ -n "$OVMF" ]; then
       cp "$VARS" x86vars.fd
       printf 'setvar MvTest -guid %s -nv -bs =4D56504C4154\r\nreset -s\r\n' $G > startup.nsh; python3 "$T/x86/mkfat.py" x86v1.img STARTUP.NSH=startup.nsh
       printf 'setvar MvTest -guid %s\r\nreset -s\r\n' $G > startup.nsh; python3 "$T/x86/mkfat.py" x86v2.img STARTUP.NSH=startup.nsh
-      "$MVPLAT" -bios "$CODE" -bios-vars x86vars.fd -q -max-cycles 30000000000 -sata x86v1.img < /dev/null > x86v1.out 2>&1
-      "$MVPLAT" -bios "$CODE" -bios-vars x86vars.fd -q -max-cycles 30000000000 -sata x86v2.img < /dev/null > x86v2.out 2>&1; rc=$?
-      grep -aq "^4D 56 50 4C 41 54" x86v2.out && ok "x86-64: OVMF_CODE with -bios-vars keeps a UEFI variable from one run to the next" ||
-        { bad "x86-64: -bios-vars (exit $rc)"; tail -c 1500 x86v2.out | sed 's/^/      /'; }
+      "$MVPLAT" -bios "$CODE" -bios-vars x86vars.fd -q -max-cycles 30000000000 -sata x86v1.img < /dev/null > x86v1.out 2>&1; writer_rc=$?
+      "$MVPLAT" -bios "$CODE" -bios-vars x86vars.fd -q -max-cycles 30000000000 -sata x86v2.img < /dev/null > x86v2.out 2>&1; reader_rc=$?
+      if [ "$writer_rc" = 0 ] && [ "$reader_rc" = 0 ] && grep -aq "^4D 56 50 4C 41 54" x86v2.out; then
+        ok "x86-64: OVMF_CODE with -bios-vars keeps a UEFI variable from one run to the next"
+      else
+        bad "x86-64: -bios-vars (writer exit $writer_rc, reader exit $reader_rc)"
+        tail -c 750 x86v1.out x86v2.out | sed 's/^/      /'
+      fi
     fi
   fi
 else

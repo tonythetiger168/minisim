@@ -13,10 +13,13 @@
 // (-bios-vars) is written back at the end when it changed.
 #pragma once
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <functional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -77,10 +80,42 @@ public:
     void reset() override { mode_ = ARRAY; pending_ = NONE; status_ = 0x80; }
     void finish() override {
         if (writeBack.empty() || !dirty_) return;
-        FILE* f = fopen(writeBack.c_str(), "wb");
-        if (!f) throw std::runtime_error("cannot write " + writeBack);
-        fwrite(data_.data(), 1, data_.size(), f);
-        fclose(f);
+        namespace fs = std::filesystem;
+        const fs::path target(writeBack);
+        const auto status = fs::symlink_status(target);
+        if (!fs::is_regular_file(status))
+            throw std::runtime_error("cannot replace non-regular flash image " + writeBack);
+
+        // Create an exclusive sibling: errors must not change the previous image,
+        // and the final rename must not cross filesystems.
+        std::random_device random;
+        fs::path pending;
+        FILE* f = nullptr;
+        for (unsigned i = 0; i < 16 && !f; ++i) {
+            pending = target;
+            pending += ".mvplat-" + std::to_string(random()) + ".tmp";
+#ifdef _WIN32
+            f = _wfopen(pending.c_str(), L"wbx");
+#else
+            f = fopen(pending.c_str(), "wbx");
+#endif
+            if (!f && errno != EEXIST) break;
+        }
+        if (!f) throw std::runtime_error("cannot stage flash image " + writeBack);
+        try {
+            const bool written = fwrite(data_.data(), 1, data_.size(), f) == data_.size();
+            const bool flushed = fflush(f) == 0;
+            const bool closed = fclose(f) == 0; // also close on write/flush error
+            if (!written || !flushed || !closed)
+                throw std::runtime_error("cannot save complete flash image " + writeBack);
+            fs::permissions(pending, status.permissions());
+            fs::rename(pending, target);
+            dirty_ = false;
+        } catch (...) {
+            std::error_code ignored;
+            fs::remove(pending, ignored);
+            throw;
+        }
     }
 
 private:
