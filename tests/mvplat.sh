@@ -496,6 +496,13 @@ else bad "x86-64: avx (exit $rc)"; diff x86avx.out "$T/x86/avx.expected" | head 
 MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/avx.elf" -q > x86avx2.out 2>&1; rc=$?
 if [ $rc = 0 ] && diff -q x86avx2.out "$T/x86/avx.expected" > /dev/null; then ok "x86-64: the same without the translator"
 else bad "x86-64: avx without the translator (exit $rc)"; fi
+# MMX: mvplat's results against the host's (mmx.expected), with and without the translator
+"$MVPLAT" "$X/mmx.elf" -q > x86mmx.out 2>&1; rc=$?
+if [ $rc = 0 ] && diff -q x86mmx.out "$T/x86/mmx.expected" > /dev/null; then ok "x86-64: MMX results match the host's ($(grep -c . "$T/x86/mmx.expected") instruction forms)"
+else bad "x86-64: mmx (exit $rc)"; diff x86mmx.out "$T/x86/mmx.expected" | head -20 | sed 's/^/      /'; fi
+MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/mmx.elf" -q > x86mmx2.out 2>&1; rc=$?
+if [ $rc = 0 ] && diff -q x86mmx2.out "$T/x86/mmx.expected" > /dev/null; then ok "x86-64: MMX without the translator"
+else bad "x86-64: mmx without the translator (exit $rc)"; fi
 "$MVPLAT" "$X/jit.elf" -q > x86jit.out 2>&1; rc=$?
 expect "x86-64 translator: interpreted and translated results agree, faults in a block, code rewritten in its block" 0 x86jit.out "jit: all passed"
 MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/jit.elf" -q > x86jit2.out 2>&1

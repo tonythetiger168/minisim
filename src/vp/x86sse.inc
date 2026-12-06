@@ -272,10 +272,10 @@ uint8_t imm8(Cpu& c, Dec& d) { d.immLeft = 0; return fb(c, d); }
 
 bool sse0f(Cpu& c, Dec& d, uint8_t b) {
     const unsigned pf = ssePfx(d);
-    // MMX (no prefix on the integer ops): only EMMS
+    // MMX: EMMS empties the x87 tags; the integer ops without a prefix
     if (b == 0x77 && pf == 0) { fpuAvail(c, d); c.ftw = 0; return true; }
     const bool intOp = (b >= 0x60 && b <= 0x7f) || b >= 0xd0 || b == 0xc4 || b == 0xc5;
-    if (intOp && pf == 0 && b != 0xd0 && b != 0xe7 && b != 0xf0) return mmx0f(c, d, b);
+    if (intOp && pf == 0 && b != 0xd0 && b != 0xf0) return mmx0f(c, d, b);
     if (!((b >= 0x10 && b <= 0x17) || (b >= 0x28 && b <= 0x2f) || (b >= 0x50 && b <= 0x7f) || b == 0xc2 || b == 0xc3 ||
           b == 0xc4 || b == 0xc5 || b == 0xc6 || b >= 0xd0))
         return false;
@@ -739,8 +739,184 @@ bool sse0f(Cpu& c, Dec& d, uint8_t b) {
     return true;
 }
 
-// MMX: not there (x86-64 software uses SSE); every MMX instruction is reported.
-bool mmx0f(Cpu& c, Dec& d, uint8_t) { undefinedOp(c, d); }
+// MMX (0F map, no prefix): eight 64-bit registers MM0..MM7 that are the
+// significands of the x87 physical registers R0..R7. Any MMX instruction
+// makes the x87 stack top 0 and every tag valid; a write also sets the
+// register's sign and exponent to all ones (SDM vol. 1, 9.5).
+static uint64_t mmr(const Cpu& c, unsigned i) { return c.st[i & 7].m; }
+static void mmw(Cpu& c, unsigned i, uint64_t v) { c.st[i & 7].m = v; c.st[i & 7].se = 0xffff; }
+template <class T> static T lane(uint64_t v, unsigned i) { T t; memcpy(&t, (const uint8_t*)&v + i * sizeof(T), sizeof(T)); return t; }
+template <class T> static void setLane(uint64_t& v, unsigned i, T t) { memcpy((uint8_t*)&v + i * sizeof(T), &t, sizeof(T)); }
+// a lane-by-lane operation on two 64-bit values
+template <class T, class F> static uint64_t lanes(uint64_t a, uint64_t b, F f) {
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 8 / sizeof(T); i++) setLane<T>(r, i, (T)f(lane<T>(a, i), lane<T>(b, i)));
+    return r;
+}
+static uint64_t mshift(uint64_t a, unsigned esz, unsigned kind, uint64_t cnt) {  // kind 0 left, 1 logical right, 2 arithmetic right
+    const unsigned bits = 8 * esz;
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 8 / esz; i++) {
+        uint64_t e = 0;
+        memcpy(&e, (const uint8_t*)&a + i * esz, esz);
+        uint64_t o;
+        if (kind == 2) {
+            const int64_t sv = sext(e, esz);
+            o = (uint64_t)(cnt >= bits ? (sv < 0 ? -1 : 0) : sv >> cnt);
+        } else if (cnt >= bits) o = 0;
+        else o = kind ? e >> cnt : e << cnt;
+        memcpy((uint8_t*)&r + i * esz, &o, esz);
+    }
+    return r;
+}
+
+bool mmx0f(Cpu& c, Dec& d, uint8_t b) {
+    if ((b >= 0x70 && b <= 0x73) || b == 0xc4 || b == 0xc5) d.immLeft = 1;
+    fpuAvail(c, d);
+    modrm(c, d);
+    c.fsw &= (uint16_t)~0x3800;  // TOP = 0
+    c.ftw = 0xff;
+    const unsigned R = d.reg & 7;
+    auto src = [&]() -> uint64_t { return d.mem ? rdM(c, d, 8) : mmr(c, d.rm); };
+    switch (b) {
+        case 0x6e: mmw(c, R, d.os == 8 ? rdRM(c, d, 8) : rdRM(c, d, 4)); return true;  // MOVD / MOVQ mm, r/m
+        case 0x7e: {  // MOVD / MOVQ r/m, mm
+            const uint64_t v = mmr(c, R);
+            if (d.os == 8) { if (d.mem) wrM(c, d, 8, v); else sreg(c, d, d.rm, 8, v); }
+            else if (d.mem) wrM(c, d, 4, (uint32_t)v);
+            else sreg(c, d, d.rm, 4, (uint32_t)v);
+            return true;
+        }
+        case 0x6f: mmw(c, R, src()); return true;  // MOVQ mm, mm/m64
+        case 0x7f: case 0xe7:  // MOVQ mm/m64, mm; MOVNTQ
+            if (d.mem) wrM(c, d, 8, mmr(c, R));
+            else if (b == 0x7f) mmw(c, d.rm, mmr(c, R));
+            else undefinedOp(c, d);
+            return true;
+        case 0x70: {  // PSHUFW
+            const uint64_t s = src();
+            const unsigned im = imm8(c, d);
+            uint64_t r = 0;
+            for (unsigned i = 0; i < 4; i++) setLane<uint16_t>(r, i, lane<uint16_t>(s, im >> 2 * i & 3));
+            mmw(c, R, r);
+            return true;
+        }
+        case 0x71: case 0x72: case 0x73: {  // shifts by an immediate
+            if (d.mem) undefinedOp(c, d);
+            const unsigned op = d.reg & 7, im = imm8(c, d);
+            const unsigned esz = b == 0x71 ? 2 : b == 0x72 ? 4 : 8;
+            const unsigned kind = op == 2 ? 1 : op == 4 ? 2 : op == 6 ? 0 : 3;
+            if (kind == 3 || (b == 0x73 && kind == 2)) undefinedOp(c, d);
+            mmw(c, d.rm, mshift(mmr(c, d.rm), esz, kind, im));
+            return true;
+        }
+        case 0xc4: {  // PINSRW
+            const uint16_t v = (uint16_t)rdRM(c, d, 2);
+            const unsigned im = imm8(c, d) & 3;
+            uint64_t a = mmr(c, R);
+            setLane<uint16_t>(a, im, v);
+            mmw(c, R, a);
+            return true;
+        }
+        case 0xc5: {  // PEXTRW r, mm
+            if (d.mem) undefinedOp(c, d);
+            const unsigned im = imm8(c, d) & 3;
+            c.r[d.reg] = lane<uint16_t>(mmr(c, d.rm), im);
+            return true;
+        }
+        case 0xd7: {  // PMOVMSKB r, mm
+            if (d.mem) undefinedOp(c, d);
+            const uint64_t v = mmr(c, d.rm);
+            uint64_t m = 0;
+            for (unsigned i = 0; i < 8; i++) m |= (uint64_t)(v >> (8 * i + 7) & 1) << i;
+            c.r[d.reg] = m;
+            return true;
+        }
+        case 0xf7: {  // MASKMOVQ
+            if (d.mem) undefinedOp(c, d);
+            const uint64_t v = mmr(c, R), m = mmr(c, d.rm);
+            const uint64_t off = d.as == 8 ? c.r[7] : d.as == 4 ? (uint32_t)c.r[7] : (c.r[7] & 0xffff);
+            const uint64_t lin = segLin(c, d.seg != SEG_NONE ? d.seg : DS, off, d.m64);
+            for (unsigned i = 0; i < 8; i++) if (m >> (8 * i + 7) & 1) wrLin(c, lin + i, 1, (uint8_t)(v >> 8 * i), user(c));
+            return true;
+        }
+        default: break;
+    }
+    const uint64_t a = mmr(c, R), s = src();
+    uint64_t r = 0;
+    switch (b) {
+        // unpacks: the low (60-62) or high (68-6A) halves, interleaved
+        case 0x60: case 0x68: { const unsigned h = b == 0x68 ? 4 : 0; for (unsigned i = 0; i < 4; i++) { setLane<uint8_t>(r, 2 * i, lane<uint8_t>(a, h + i)); setLane<uint8_t>(r, 2 * i + 1, lane<uint8_t>(s, h + i)); } break; }
+        case 0x61: case 0x69: { const unsigned h = b == 0x69 ? 2 : 0; for (unsigned i = 0; i < 2; i++) { setLane<uint16_t>(r, 2 * i, lane<uint16_t>(a, h + i)); setLane<uint16_t>(r, 2 * i + 1, lane<uint16_t>(s, h + i)); } break; }
+        case 0x62: case 0x6a: { const unsigned h = b == 0x6a ? 1 : 0; setLane<uint32_t>(r, 0, lane<uint32_t>(a, h)); setLane<uint32_t>(r, 1, lane<uint32_t>(s, h)); break; }
+        case 0x63:  // PACKSSWB
+            for (unsigned i = 0; i < 4; i++) { setLane<int8_t>(r, i, satB(lane<int16_t>(a, i))); setLane<int8_t>(r, 4 + i, satB(lane<int16_t>(s, i))); }
+            break;
+        case 0x67:  // PACKUSWB
+            for (unsigned i = 0; i < 4; i++) { setLane<uint8_t>(r, i, satUB(lane<int16_t>(a, i))); setLane<uint8_t>(r, 4 + i, satUB(lane<int16_t>(s, i))); }
+            break;
+        case 0x6b:  // PACKSSDW
+            for (unsigned i = 0; i < 2; i++) { setLane<int16_t>(r, i, satW((int32_t)std::clamp<int64_t>(lane<int32_t>(a, i), -32768, 32767))); setLane<int16_t>(r, 2 + i, satW((int32_t)std::clamp<int64_t>(lane<int32_t>(s, i), -32768, 32767))); }
+            break;
+        case 0x64: r = lanes<int8_t>(a, s, [](int8_t x, int8_t y) { return x > y ? -1 : 0; }); break;
+        case 0x65: r = lanes<int16_t>(a, s, [](int16_t x, int16_t y) { return x > y ? -1 : 0; }); break;
+        case 0x66: r = lanes<int32_t>(a, s, [](int32_t x, int32_t y) { return x > y ? -1 : 0; }); break;
+        case 0x74: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return x == y ? 0xff : 0; }); break;
+        case 0x75: r = lanes<uint16_t>(a, s, [](uint16_t x, uint16_t y) { return x == y ? 0xffff : 0; }); break;
+        case 0x76: r = lanes<uint32_t>(a, s, [](uint32_t x, uint32_t y) { return x == y ? 0xffffffffu : 0; }); break;
+        case 0xd1: r = mshift(a, 2, 1, s); break;
+        case 0xd2: r = mshift(a, 4, 1, s); break;
+        case 0xd3: r = mshift(a, 8, 1, s); break;
+        case 0xe1: r = mshift(a, 2, 2, s); break;
+        case 0xe2: r = mshift(a, 4, 2, s); break;
+        case 0xf1: r = mshift(a, 2, 0, s); break;
+        case 0xf2: r = mshift(a, 4, 0, s); break;
+        case 0xf3: r = mshift(a, 8, 0, s); break;
+        case 0xd4: r = a + s; break;
+        case 0xfb: r = a - s; break;
+        case 0xd5: r = lanes<int16_t>(a, s, [](int16_t x, int16_t y) { return (int16_t)(x * y); }); break;
+        case 0xe5: r = lanes<int16_t>(a, s, [](int16_t x, int16_t y) { return (int16_t)((int32_t)x * y >> 16); }); break;
+        case 0xe4: r = lanes<uint16_t>(a, s, [](uint16_t x, uint16_t y) { return (uint16_t)((uint32_t)x * y >> 16); }); break;
+        case 0xd8: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return satUB(x - y); }); break;
+        case 0xd9: r = lanes<uint16_t>(a, s, [](uint16_t x, uint16_t y) { return satUW(x - y); }); break;
+        case 0xdc: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return satUB(x + y); }); break;
+        case 0xdd: r = lanes<uint16_t>(a, s, [](uint16_t x, uint16_t y) { return satUW(x + y); }); break;
+        case 0xe8: r = lanes<int8_t>(a, s, [](int8_t x, int8_t y) { return satB(x - y); }); break;
+        case 0xe9: r = lanes<int16_t>(a, s, [](int16_t x, int16_t y) { return satW(x - y); }); break;
+        case 0xec: r = lanes<int8_t>(a, s, [](int8_t x, int8_t y) { return satB(x + y); }); break;
+        case 0xed: r = lanes<int16_t>(a, s, [](int16_t x, int16_t y) { return satW(x + y); }); break;
+        case 0xda: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return std::min(x, y); }); break;
+        case 0xde: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return std::max(x, y); }); break;
+        case 0xea: r = lanes<int16_t>(a, s, [](int16_t x, int16_t y) { return std::min(x, y); }); break;
+        case 0xee: r = lanes<int16_t>(a, s, [](int16_t x, int16_t y) { return std::max(x, y); }); break;
+        case 0xe0: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return (x + y + 1) >> 1; }); break;
+        case 0xe3: r = lanes<uint16_t>(a, s, [](uint16_t x, uint16_t y) { return (x + y + 1) >> 1; }); break;
+        case 0xdb: r = a & s; break;
+        case 0xdf: r = ~a & s; break;
+        case 0xeb: r = a | s; break;
+        case 0xef: r = a ^ s; break;
+        case 0xf4: r = (uint64_t)(uint32_t)a * (uint32_t)s; break;  // PMULUDQ
+        case 0xf5:  // PMADDWD
+            for (unsigned i = 0; i < 2; i++)
+                setLane<int32_t>(r, i, (int32_t)((int64_t)lane<int16_t>(a, 2 * i) * lane<int16_t>(s, 2 * i) + (int64_t)lane<int16_t>(a, 2 * i + 1) * lane<int16_t>(s, 2 * i + 1)));
+            break;
+        case 0xf6: {  // PSADBW
+            unsigned t = 0;
+            for (unsigned i = 0; i < 8; i++) t += (unsigned)std::abs((int)lane<uint8_t>(a, i) - lane<uint8_t>(s, i));
+            r = t;
+            break;
+        }
+        case 0xf8: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return x - y; }); break;
+        case 0xf9: r = lanes<uint16_t>(a, s, [](uint16_t x, uint16_t y) { return x - y; }); break;
+        case 0xfa: r = lanes<uint32_t>(a, s, [](uint32_t x, uint32_t y) { return x - y; }); break;
+        case 0xfc: r = lanes<uint8_t>(a, s, [](uint8_t x, uint8_t y) { return x + y; }); break;
+        case 0xfd: r = lanes<uint16_t>(a, s, [](uint16_t x, uint16_t y) { return x + y; }); break;
+        case 0xfe: r = lanes<uint32_t>(a, s, [](uint32_t x, uint32_t y) { return x + y; }); break;
+        default: undefinedOp(c, d);
+    }
+    mmw(c, R, r);
+    return true;
+}
 
 // --------------------------------------------------------- 0F 38
 void exec0f38(Cpu& c, Dec& d) { sse0f38(c, d, fb(c, d)); }

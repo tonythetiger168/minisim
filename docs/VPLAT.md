@@ -903,7 +903,9 @@ for an offset in that image; `list:HEAD:Q` follows a linked list), and
   (no SMAP or PCID yet); INVLPG, and a translation cache of 1024 entries
   per kind of access.
 - **Instructions.** The integer set (with the BCD, string and REP forms,
-  LOCK, CMPXCHG8B / 16B, MOVBE, POPCNT, CRC32), the x87 unit, MMX's EMMS,
+  LOCK, CMPXCHG8B / 16B, MOVBE, POPCNT, CRC32), the x87 unit, MMX (the
+  integer instructions on MM0..MM7, which are the x87 registers, and SSE's
+  additions to them; not yet the SSSE3 MMX forms or CVTPI2PS and its kin),
   and SSE, SSE2, SSE3, SSSE3, SSE4.1 and SSE4.2 (with PCMPESTRI .. PCMPISTRM
   and DPPS / DPPD), with MXCSR's rounding, flush-to-zero and
   denormals-are-zero modes and its flags; the VEX encodings: AVX and AVX2
