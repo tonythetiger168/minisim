@@ -5,7 +5,7 @@
 # nothing of them is shipped.
 #   tests/vplat/get-linux-x86.sh DIR      -> DIR/bzImage-x86, DIR/busybox-x86
 #   tests/vplat/get-linux-x86.sh DIR mods -> also DIR/mods-x86/*.ko: the kernel's
-#        AHCI and NVMe drivers (modules in this kernel; needs zstd)
+#        AHCI, NVMe and Intel 82574L (e1000e) drivers (modules in this kernel; needs zstd)
 # Then: MVPLAT_X86_KERNEL=DIR/bzImage-x86 MVPLAT_X86_BUSYBOX=DIR/busybox-x86
 #       [MVPLAT_X86_MODULES=DIR/mods-x86] ctest -R mvplat
 set -e
@@ -28,7 +28,7 @@ if [ "${2:-}" = mods ]; then
   [ -f "$md" ] || curl -fsSL -o "$md" "http://archive.ubuntu.com/ubuntu/pool/main/l/linux/$md"
   dpkg-deb -x "$md" x
   mkdir -p mods-x86
-  for m in nvme-auth nvme-core nvme libahci ahci; do
+  for m in nvme-auth nvme-core nvme libahci ahci e1000e; do
     f=$(find x -name "$m.ko.zst" | head -1)
     zstd -q -d -f "$f" -o "mods-x86/$m.ko"
   done

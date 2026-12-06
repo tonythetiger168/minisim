@@ -228,6 +228,29 @@ void buildX86(X86Board& b, const json::Value& pl, const fs::path& dir, const Opt
             nv->disk->open(o.nvme[i], o.diskWrite, false);
             h.add(std::move(nv), 3 + (unsigned)i);
         }
+        // -nic: Intel 82574L network adapters, at devices 16, 17, ...
+        if (o.nics.size() > 4) throw std::runtime_error("-nic: at most 4 adapters");
+        for (size_t i = 0; i < o.nics.size(); i++) {
+            auto e = std::make_unique<E1000e>();
+            e->name = "nic" + std::to_string(i);
+            e->mac[5] = (uint8_t)(0x60 + i);
+            const std::string& spec = o.nics[i];
+            if (spec.rfind("dgram:", 0) == 0) {
+                const std::string rest = spec.substr(6);
+                const size_t c = rest.find(',');
+                if (c == std::string::npos) throw std::runtime_error("-nic dgram:LOCAL,REMOTE: no comma in '" + spec + "'");
+                e->link.useDgram(rest.substr(0, c), rest.substr(c + 1));
+            } else if (spec != "user") {
+                throw std::runtime_error("-nic: unknown back end '" + spec + "' (user, dgram:LOCAL,REMOTE)");
+            }
+            if (i == 0) {
+                for (const std::string& fw : o.netFwd) e->link.forward(fw);
+                if (!o.netPcap.empty() && o.nets.empty()) e->link.capture(o.netPcap);
+            }
+            e->resetFn();
+            h.add(std::move(e), 16 + (unsigned)i);
+        }
+        if (!o.netFwd.empty() && o.nics.empty()) throw std::runtime_error("-net-fwd needs -nic user");
         for (auto& f : h.fns) f->p = &m;
         auto cp = std::make_unique<PciHost::CfgPort>();
         cp->name = "pci-cfg";

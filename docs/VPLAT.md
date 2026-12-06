@@ -512,6 +512,7 @@ for it.
 | `-vcon` | a virtio console; `-input` goes to it (see "A virtio console") |
 | `-net user`, `-net dgram:LOCAL,REMOTE`, `-net-pcap FILE` | a virtio-net interface and its back end; record its frames (see "Networks") |
 | `-profile FILE` | profile (`-`: stdout) *(extension)* |
+| `-nic user\|dgram:LOCAL,REMOTE`, `-net-fwd [HOST:]PORT:GUESTPORT` | x86-64: an Intel 82574L Ethernet adapter; TCP ports forwarded to the guest (see "x86-64") |
 | `-vnc [HOST:]PORT` | x86-64: a VNC server for the display, keyboard and mouse (see "x86-64") |
 | `-gdb PORT`, `-gdb-portfile FILE` | gdb server *(extension)* |
 | `-save FILE`, `-restore FILE` | checkpoints *(extension)* |
@@ -1063,6 +1064,28 @@ one.
 
 ```
 mvplat x86.json -bios OVMF.fd -nvme win.img -vnc :0     # then: vncviewer 127.0.0.1:5900
+```
+
+`-nic user` (or `-nic dgram:LOCAL,REMOTE`, the back ends of "Networks")
+adds an Intel 82574L gigabit Ethernet adapter on PCI (8086:10D3, device 16
+on, up to four), which Windows and Linux (`e1000e`) drive with the drivers
+they ship. It is written from Intel's public datasheet: the register BAR and
+I/O window, the NVM (EERD) with its MAC address 52:54:00:12:34:60, the PHY
+through MDIC with the link up at 1000 Mb/s, receive queue 0 with legacy or
+extended descriptors and the address filters, transmit queue 0 with legacy
+and context/data descriptors, IP/TCP/UDP checksum insertion and TCP
+segmentation (IPv4 and IPv6), and MSI or INTx interrupts (no MSI-X).
+
+The user back end's gateway (10.0.2.2) gives the guest 10.0.2.15/24 by DHCP
+and answers ARP and ping; it offers no route beyond itself (no DNS, no
+Internet). `-net-fwd [HOST:]PORT:GUESTPORT` forwards TCP connections made
+to PORT on the host (127.0.0.1 unless HOST is given) to GUESTPORT of the
+guest behind the first `-nic user`, so the guest's servers can be reached:
+Remote Desktop, for one.
+
+```
+mvplat x86.json -bios OVMF.fd -nvme win.img -nic user -net-fwd 13389:3389 -vnc :0
+# then a Remote Desktop client to 127.0.0.1:13389
 ```
 
 OVMF finds a FAT disk on the SATA controller or on an NVMe controller,

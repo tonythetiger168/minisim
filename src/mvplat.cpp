@@ -39,6 +39,7 @@
 #include "vp/x86vga.hpp"
 #include "vp/x86ahci.hpp"
 #include "vp/x86nvme.hpp"
+#include "vp/x86e1000.hpp"
 #include "vp/x86smbios.hpp"
 #include "vp/pl011.hpp"
 #include "vp/virtio.hpp"
@@ -137,6 +138,11 @@ void usage() {
         "  -net dgram:LOCAL,REMOTE  a virtio-net interface on Unix datagram sockets: frames\n"
         "                     go to REMOTE, and come in on LOCAL (another platform's link)\n"
         "  -net-pcap FILE     write the first interface's frames to a pcap file\n"
+        "  -nic user|dgram:LOCAL,REMOTE  x86-64: an Intel 82574L Ethernet adapter on PCI\n"
+        "                     (drivers in Windows and Linux); repeatable, up to 4\n"
+        "  -net-fwd [HOST:]PORT:GUESTPORT  x86-64: TCP connections to PORT on the host\n"
+        "                     (HOST 127.0.0.1 unless given) go to GUESTPORT of the guest\n"
+        "                     behind the first -nic user (repeatable)\n"
         "  -vcon              a virtio console (Linux: console=hvc0); -input then goes to it\n"
         "  -dump-dtb FILE     write the platform's device tree blob and exit\n"
         "  -mmu MODE          the largest paging mode the device tree offers an RV64 OS:\n"
@@ -154,6 +160,7 @@ struct Options {
     std::string platform, elf, trace, input;
     std::string bios, biosVars, kernel, initrd, append, dtb, dumpDtb;
     std::vector<std::string> disks, nets;
+    std::vector<std::string> nics, netFwd;  // x86-64: Intel 82574L adapters (back ends); TCP ports forwarded to the guest
     std::string netPcap;
     bool vcon = false;
     std::string mmu;
@@ -725,6 +732,8 @@ int main(int argc, char** argv) {
         else if (s == "-no-reboot") o.noReboot = true;
         else if (s == "-net") o.nets.push_back(next("user or dgram:LOCAL,REMOTE"));
         else if (s == "-net-pcap") o.netPcap = next("a file");
+        else if (s == "-nic") o.nics.push_back(next("user or dgram:LOCAL,REMOTE"));
+        else if (s == "-net-fwd") o.netFwd.push_back(next("[HOST:]PORT:GUESTPORT"));
         else if (s == "-vcon") o.vcon = true;
         else if (s == "-mmu") o.mmu = next("sv39, sv48 or sv57");
         else if (s == "-vlen") o.vlen = (unsigned)std::stoul(next("128, 256, 512 or 1024"));
@@ -794,6 +803,10 @@ int main(int argc, char** argv) {
                 std::cerr << "mvplat: " << e.what() << "\n";
                 return 2;
             }
+        }
+        if (!o.nics.empty() || !o.netFwd.empty()) {
+            std::cerr << "mvplat: -nic and -net-fwd are for an x86-64 platform (elsewhere: -net)\n";
+            return 2;
         }
         if (a64) {
             try {
