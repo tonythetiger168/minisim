@@ -498,7 +498,7 @@ if [ $rc = 0 ] && diff -q x86avx2.out "$T/x86/avx.expected" > /dev/null; then ok
 else bad "x86-64: avx without the translator (exit $rc)"; fi
 # MMX: mvplat's results against the host's (mmx.expected), with and without the translator
 "$MVPLAT" "$X/mmx.elf" -q > x86mmx.out 2>&1; rc=$?
-if [ $rc = 0 ] && diff -q x86mmx.out "$T/x86/mmx.expected" > /dev/null; then ok "x86-64: MMX results match the host's ($(grep -c . "$T/x86/mmx.expected") instruction forms)"
+if [ $rc = 0 ] && diff -q x86mmx.out "$T/x86/mmx.expected" > /dev/null; then ok "x86-64: MMX results match the host's ($(grep -vc done "$T/x86/mmx.expected") instruction forms)"
 else bad "x86-64: mmx (exit $rc)"; diff x86mmx.out "$T/x86/mmx.expected" | head -20 | sed 's/^/      /'; fi
 MVPLAT_X86_NOJIT=1 "$MVPLAT" "$X/mmx.elf" -q > x86mmx2.out 2>&1; rc=$?
 if [ $rc = 0 ] && diff -q x86mmx2.out "$T/x86/mmx.expected" > /dev/null; then ok "x86-64: MMX without the translator"
