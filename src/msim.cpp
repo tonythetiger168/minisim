@@ -2858,8 +2858,11 @@ static void soleNbaTargets(const LowerResult& lowered, std::vector<CodegenSig>& 
             }
             const int s = i.sig;
             if (s < 0 || (size_t)s >= n) continue;
-            const bool plain = i.k == IK::Nba && i.hi < 0 && !i.arr && !i.bidx && i.aidx.empty() && i.drv < 0 &&
-                               i.dyn < 0 && !i.nbaLater;
+            // A constant part select counts too (q[3:0] <= d, one bit of a
+            // register per statement): NBAs on one path must then write
+            // disjoint bits (below).
+            const bool plain = i.k == IK::Nba && (i.hi < 0 || (i.lo >= 0 && i.hi >= i.lo)) && !i.arr && !i.bidx && i.aidx.empty() &&
+                               i.drv < 0 && i.dyn < 0 && !i.nbaLater;
             if (!plain || (owner[(size_t)s] && owner[(size_t)s] != &p)) { bad[(size_t)s] = 1; continue; }
             if (!owner[(size_t)s]) { owner[(size_t)s] = &p; first[(size_t)s] = (uint32_t)pc; continue; }
             auto& v = more[s];
@@ -2911,8 +2914,14 @@ static void soleNbaTargets(const LowerResult& lowered, std::vector<CodegenSig>& 
                     st.push_back(t);
                 }
             }
-            for (size_t b : pcs)
-                if (b != a && b < seen.size() && seen[b]) bad[(size_t)s] = 1;
+            // One after another on a path: only into disjoint bits (an
+            // update left out cannot then be overridden by an earlier one).
+            const Instr& ia = p.code[a];
+            for (size_t b : pcs) {
+                if (b == a || b >= seen.size() || !seen[b]) continue;
+                const Instr& ib = p.code[b];
+                if (ia.hi < 0 || ib.hi < 0 || !(ia.hi < ib.lo || ib.hi < ia.lo)) bad[(size_t)s] = 1;
+            }
             if (bad[(size_t)s]) break;
         }
     }

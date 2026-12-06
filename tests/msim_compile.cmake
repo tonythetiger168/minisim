@@ -133,6 +133,7 @@ set(CASES
   "examples/romfold.sv"
   "examples/fusepar.sv"
   "-no-cycle examples/nbaskip.sv"
+  "-no-cycle examples/nbaskippart.sv"
   "-no-cycle examples/bigseq.sv"
   "-no-cycle examples/setpart.sv"
   "examples/widesame.sv"
@@ -440,6 +441,16 @@ foreach(c IN LISTS CASES)
     list(LENGTH keep nkeep)
     if(NOT nkeep EQUAL 5)
       message(FATAL_ERROR "${c}: ${nkeep} NBAs checked by nbaKeep (expected 5: q, c, w and e's two)")
+    endif()
+  endif()
+  # Unchanged constant part-select NBAs are left out too (Sim::nbaKeepPart):
+  # p's four, h's two halves and g; not o (overlapping parts on one path).
+  if(c STREQUAL "-no-cycle examples/nbaskippart.sv")
+    file(READ ${OUT}/c${n}/design.cpp gen)
+    string(REGEX MATCHALL "S\\.nbaKeepPart\\(" keep "${gen}")
+    list(LENGTH keep nkeep)
+    if(NOT nkeep EQUAL 7)
+      message(FATAL_ERROR "${c}: ${nkeep} NBAs checked by nbaKeepPart (expected 7: p's four, h's two and g)")
     endif()
   endif()
   # A large clocked block splits into pieces (codegen.hpp splitSeq) and its

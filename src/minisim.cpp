@@ -1092,6 +1092,41 @@ struct Sim {
         }
         return nbaKeepAll(s, nv);
     }
+    // The same for a constant part select v[hi:lo] <= nv: false when those
+    // bits already hold nv (as nbaOne / setPart would find).
+    [[gnu::always_inline]] bool nbaKeepPart(int s, const Val& nv, int hi, int lo) const {
+        const Sig& g = sigs[(size_t)s];
+        const Val& cur = g.val;
+        if (__builtin_expect(!nbaNoSkip && g.w <= 64 && hi < g.w && !(g.fl & (SF_HELD | SF_PART | SF_PATHV)) && nv.hi.empty() && !nv.real &&
+                             !nv.str && !cur.real && !cur.str && cur.hi.empty(), 1)) {
+            const int n = hi - lo + 1;
+            const uint64_t m = n >= 64 ? ~0ULL : ((1ULL << n) - 1);
+            const uint64_t x = nv.x & m, z = nv.z & m, v = nv.v & m & ~x;
+            const uint64_t cx = (cur.x >> lo) & m, cz = (cur.z >> lo) & m, cv = (cur.v >> lo) & m & ~cx;
+            return v != cv || x != cx || z != cz;
+        }
+        return nbaKeepPartAll(s, nv, hi, lo);
+    }
+    [[gnu::noinline]] bool nbaKeepPartAll(int s, const Val& nv, int hi, int lo) const {
+        if (nbaNoSkip) return true;
+        const Sig& g = sigs[(size_t)s];
+        const Val& cur = g.val;
+        if ((g.fl & (SF_HELD | SF_PART | SF_PATHV)) || nv.real || nv.str || cur.real || cur.str || hi >= g.w || hi - lo >= 64 || !nv.hi.empty() ||
+            cur.w != g.w || (int)cur.hi.size() != (g.w - 1) / 64)
+            return true;
+        const int w = hi - lo + 1, l = lo >> 6, sh = lo & 63;
+        const uint64_t m = w >= 64 ? ~0ULL : (1ULL << w) - 1;
+        auto field = [&](auto get1) {
+            uint64_t r = get1(l) >> sh;
+            if (sh && sh + w > 64) r |= get1(l + 1) << (64 - sh);
+            return r & m;
+        };
+        const uint64_t cx = field([&](int i) { return i ? cur.hi[i - 1].x : cur.x; });
+        const uint64_t cz = field([&](int i) { return i ? cur.hi[i - 1].z : cur.z; });
+        const uint64_t cv = field([&](int i) { return i ? cur.hi[i - 1].v : cur.v; }) & ~cx;
+        const uint64_t x = nv.x & m, z = nv.z & m, v = nv.v & m & ~x;
+        return v != cv || x != cx || z != cz;
+    }
     [[gnu::noinline]] bool nbaKeepAll(int s, const Val& nv) const {
         if (nbaNoSkip) return true;
         const Sig& g = sigs[(size_t)s];

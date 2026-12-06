@@ -840,6 +840,25 @@ if [ -n "${MVPLAT_X86_KERNEL:-}" ] && [ -n "${MVPLAT_X86_BUSYBOX:-}" ] && comman
       { bad "x86-64: Linux nvme/ahci (exit $rc)"; tail -20 linux-x86-disks.out | sed 's/^/      /'; }
     grep -q "^nvme0n1=hello" linux-x86-disks.out && grep -q "^sda=hello" linux-x86-disks.out &&
       ok "x86-64: Linux writes both disks and reads the data back from them" || bad "x86-64: Linux disk writes"
+    # -nic: Linux's e1000e on the 82574L gets an address by DHCP from the user
+    # gateway and pings it; -net-fwd brings a host connection to an echo
+    # server in the guest (checksum offload and TSO both ways)
+    if [ -f "$MVPLAT_X86_MODULES/e1000e.ko" ] && command -v python3 > /dev/null; then
+      python3 "$T/mkcpio.py" bbx86e.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt d:lib "f:bin/busybox:$MVPLAT_X86_BUSYBOX" \
+        "f:init:$T/busybox_init.sh" "f:lib/e1000e.ko:$MVPLAT_X86_MODULES/e1000e.ko"
+      NPORT=$((20000 + RANDOM % 20000))
+      "$MVPLAT" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86e.cpio -append "console=ttyS0 rdinit=/init quiet" -q \
+        -nic user -net-fwd "$NPORT:5555" -max-cycles 4000000000000 -input-at 3:"mount -t devtmpfs d /dev; insmod /lib/e1000e.ko; sleep 1; ip link set eth0 up; udhcpc -i eth0 -n -q -s /bin/true; ip addr add 10.0.2.15/24 dev eth0; ping -c 2 10.0.2.2; grep -c eth0 /proc/interrupts; nc -l -p 5555 -e /bin/cat; poweroff -f
+" > linux-x86-nic.out 2>&1 &
+      NPID=$!
+      timeout 300 python3 "$T/net-echo.py" "$NPORT" 300000 240 > linux-x86-nic.client 2>&1; nrc=$?
+      wait "$NPID" 2> /dev/null
+      grep -q "lease of 10.0.2.15 obtained" linux-x86-nic.out && grep -q "2 packets received" linux-x86-nic.out &&
+        ok "x86-64: -nic: Linux's e1000e drives the 82574L, gets 10.0.2.15 by DHCP and pings the gateway" ||
+        { bad "x86-64: -nic e1000e"; tail -20 linux-x86-nic.out | sed 's/^/      /'; }
+      [ $nrc = 0 ] && ok "x86-64: -net-fwd: 300 kB through a host port to a guest echo server and back, unchanged" ||
+        { bad "x86-64: -net-fwd (client exit $nrc)"; cat linux-x86-nic.client | sed 's/^/      /'; }
+    fi
   fi
   if [ -n "$OVMF" ]; then
     "$MVPLAT" -bios "$OVMF" -kernel "$MVPLAT_X86_KERNEL" -initrd bbx86.cpio -append "console=ttyS0 rdinit=/init quiet" -harts 2 -q \
