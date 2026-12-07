@@ -20,6 +20,8 @@ set(CASES
   "examples/autotask.sv"
   "examples/flatsub.sv"
   "examples/coseg.sv"
+  "-no-cycle examples/coshare.sv"
+  "-no-cycle -cfiles 3 examples/coshare.sv"
   "examples/nbatemp.sv"
   "examples/tmppart.sv"
   "examples/breakcont.sv"
@@ -226,6 +228,21 @@ foreach(c IN LISTS CASES)
   endif()
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
+  endif()
+  # Monitors per instance with their own strings and constants: one
+  # coroutine for three of them (the fourth's constant is too far off).
+  if(c MATCHES "coshare")
+    file(GLOB csrc ${OUT}/c${n}/*.cpp ${OUT}/c${n}/*.hpp)
+    set(gen "")
+    foreach(f ${csrc})
+      file(READ ${f} ct)
+      string(APPEND gen "${ct}")
+    endforeach()
+    string(REGEX MATCHALL "Task procS[_0-9a-f]+\\(const void\\* x_\\) {" hits "${gen}")
+    list(LENGTH hits nh)
+    if(NOT nh EQUAL 1 OR NOT gen MATCHES "SLIT|AAT\\[")
+      message(FATAL_ERROR "${c}: ${nh} shared coroutines (expected 1, with its literals as slots)")
+    endif()
   endif()
   if(c MATCHES "coseg")
     file(READ ${OUT}/c${n}/design.cpp gen)
