@@ -7377,6 +7377,12 @@ private:
             if (srcP.empty()) o << "{nullptr,0,0,0,0}";
             o << "};\nstatic const uint32_t ASPN = " << srcP.size() << ";\n";
             o << "static const uint32_t AEXL[] = {" << (next ? ext : "0") << "};\nstatic const uint32_t AEXN = " << next << ";\n";
+            // Multiple comb chunks can write disjoint slices of one private signal.
+            // A per-call shadow would compare with an out-of-date whole value.
+            std::vector<uint8_t> outWriters(tsig.size(), 0);
+            for (const auto& outs : callOuts)
+                for (int t : outs) if (outWriters[t] < 2) ++outWriters[t];
+            const bool sharedOut = std::find(outWriters.begin(), outWriters.end(), 2) != outWriters.end();
             std::string co, cr;
             size_t nco = 0;
             for (size_t c = 0; c < NC; c++) {
@@ -7385,6 +7391,12 @@ private:
             }
             cr += "," + std::to_string(nco);
             o << "static const uint32_t ACO[] = {" << (nco ? co : "0") << "};\nstatic const uint32_t ACR[] = {" << cr << "};\n";
+            if (sharedOut) {
+                o << "static const uint8_t ASHARED[] = {";
+                for (size_t t = 0; t < outWriters.size(); t++)
+                    o << (t ? (t % 64 ? "," : ",\n") : "") << (outWriters[t] > 1 ? "1" : "0");
+                o << "};\n";
+            }
             // The calls' outputs with their shadows inline, in ACO order: checked
             // after every call that ran, one sequential walk (see ASP).
             o << "static ASc AOS[" << std::max<size_t>(nco, 1) << "];\n";
@@ -7416,7 +7428,9 @@ private:
                  "static bool actQ() {\n"
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
                  "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) ASH[t].p = AT[t].p;"
-                 " for (uint32_t k = 0; k < ACR[ACN]; k++) { AOS[k].p = AT[ACO[k]].p; AOS[k].t = ACO[k]; }"
+                 " for (uint32_t k = 0; k < ACR[ACN]; k++) { AOS[k].p = "
+                 << (sharedOut ? "ASHARED[ACO[k]] ? nullptr : AT[ACO[k]].p" : "AT[ACO[k]].p")
+                 << "; AOS[k].t = ACO[k]; }"
                  " for (uint32_t i = 0; i < ASRCN; i++) { const ATr& a = AT[ASRC[i]]; AVS[i].q = a.w <= 64 ? &S.sigs[a.s].val : nullptr; AVS[i].t = ASRC[i]; } return true; }();\n"
                  "    (void)ahInit;\n"
                  "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
