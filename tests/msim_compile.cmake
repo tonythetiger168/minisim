@@ -229,20 +229,20 @@ foreach(c IN LISTS CASES)
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
   endif()
-  # Monitors per instance with their own strings and constants: one
-  # coroutine for three of them (the fourth's constant is too far off).
+  # Three monitors use the same coroutine with distinct per-instance
+  # contexts; m3's delta does not fit in the signed 32-bit distance table.
   if(c MATCHES "coshare")
-    file(GLOB csrc ${OUT}/c${n}/*.cpp ${OUT}/c${n}/*.hpp)
-    set(gen "")
-    foreach(f ${csrc})
-      file(READ ${f} ct)
-      string(APPEND gen "${ct}")
-    endforeach()
-    string(REGEX MATCHALL "Task procS[_0-9a-f]+\\(const void\\* x_\\) {" hits "${gen}")
-    list(LENGTH hits nh)
-    if(NOT nh EQUAL 1 OR NOT gen MATCHES "SLIT|AAT\\[")
-      message(FATAL_ERROR "${c}: ${nh} shared coroutines (expected 1, with its literals as slots)")
+    include("${SRC}/tests/msim_coshare_shape.cmake")
+    check_coshare_shape("${OUT}/c${n}" TRUE)
+    # Keep the opt-out scoped to this invocation; both file layouts must
+    # preserve the actual output when no coroutine shares its body.
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_NOSHARECO=1
+                    ${MSIM} -compile -O1 -o ${OUT}/c${n}-noshare ${files}
+                    OUTPUT_VARIABLE off RESULT_VARIABLE roff ERROR_VARIABLE offerr)
+    if(NOT roff STREQUAL "0" OR offerr MATCHES "using the interpreter" OR NOT want STREQUAL off)
+      message(FATAL_ERROR "${c}: unshared compiled control failed (${roff})\n${offerr}\n--- interpreter\n${want}--- unshared\n${off}")
     endif()
+    check_coshare_shape("${OUT}/c${n}-noshare" FALSE)
   endif()
   if(c MATCHES "coseg")
     file(READ ${OUT}/c${n}/design.cpp gen)

@@ -13,7 +13,7 @@ module mon #(parameter [47:0] NAME = "TILE00", parameter [63:0] BASE = 64'h1000,
     repeat (2) @(posedge clk);
     if (cnt == 5) begin
       msg = {NAME, " saw five changes"};
-      $display("%s mon %0d: five changes at %0t last=%0d addr=%h", NAME, ID, $time, last, addr);
+      $display("%m %s mon %0d: five changes at %0t last=%0d addr=%h", NAME, ID, $time, last, addr);
       $display("%0s", msg);
     end
     if (addr == BASE + 64'hF0_0000_0000 + 8'd42) $display("TILE%0d hit 42", ID);
