@@ -165,7 +165,9 @@ set(CASES
   "tests/spec/38.10-vpi-primitives.sv tests/spec/data/vpi/prims.c"
   "tests/spec/6.20.2-unpacked-struct-parameter.sv"
   "tests/spec/23.3.3.7-port-passes-strength.sv"
-  "-no-static-comb tests/spec/9.2.2.2-comb-cycle-defaults-event.sv")
+  "-no-static-comb tests/spec/9.2.2.2-comb-cycle-defaults-event.sv"
+  "examples/actshared.sv"
+  "examples/actshared.sv +define+ACTSHARED_UNIQUE")
 set(n 0)
 foreach(c IN LISTS CASES)
   math(EXPR mine "${n} % ${SHARDS}")
@@ -229,20 +231,20 @@ foreach(c IN LISTS CASES)
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
   endif()
-  # Monitors per instance with their own strings and constants: one
-  # coroutine for three of them (the fourth's constant is too far off).
+  # Three monitors use the same coroutine with distinct per-instance
+  # contexts; m3's delta does not fit in the signed 32-bit distance table.
   if(c MATCHES "coshare")
-    file(GLOB csrc ${OUT}/c${n}/*.cpp ${OUT}/c${n}/*.hpp)
-    set(gen "")
-    foreach(f ${csrc})
-      file(READ ${f} ct)
-      string(APPEND gen "${ct}")
-    endforeach()
-    string(REGEX MATCHALL "Task procS[_0-9a-f]+\\(const void\\* x_\\) {" hits "${gen}")
-    list(LENGTH hits nh)
-    if(NOT nh EQUAL 1 OR NOT gen MATCHES "SLIT|AAT\\[")
-      message(FATAL_ERROR "${c}: ${nh} shared coroutines (expected 1, with its literals as slots)")
+    include("${SRC}/tests/msim_coshare_shape.cmake")
+    check_coshare_shape("${OUT}/c${n}" TRUE)
+    # Keep the opt-out scoped to this invocation; both file layouts must
+    # preserve the actual output when no coroutine shares its body.
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_NOSHARECO=1
+                    ${MSIM} -compile -O1 -o ${OUT}/c${n}-noshare ${files}
+                    OUTPUT_VARIABLE off RESULT_VARIABLE roff ERROR_VARIABLE offerr)
+    if(NOT roff STREQUAL "0" OR offerr MATCHES "using the interpreter" OR NOT want STREQUAL off)
+      message(FATAL_ERROR "${c}: unshared compiled control failed (${roff})\n${offerr}\n--- interpreter\n${want}--- unshared\n${off}")
     endif()
+    check_coshare_shape("${OUT}/c${n}-noshare" FALSE)
   endif()
   if(c MATCHES "coseg")
     file(READ ${OUT}/c${n}/design.cpp gen)
@@ -267,11 +269,25 @@ foreach(c IN LISTS CASES)
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|actshared")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
       message(FATAL_ERROR "${c}: -compile with the activity pass differs\n--- interpreter\n${want}--- activity\n${gota}\n${erra}")
+    endif()
+    if(c MATCHES "actshared")
+      file(READ ${OUT}/c${n}a/design.cpp actgen)
+      string(FIND "${actgen}" "static bool actQ()" actPos)
+      string(FIND "${actgen}" "ASHARED[ACO[k]] ? nullptr" sharedPos)
+      if(actPos EQUAL -1)
+        message(FATAL_ERROR "${c}: did not exercise the packed activity pass")
+      elseif(c MATCHES "ACTSHARED_UNIQUE")
+        if(NOT sharedPos EQUAL -1)
+          message(FATAL_ERROR "${c}: single writer must retain its packed output shadow")
+        endif()
+      elseif(sharedPos EQUAL -1)
+        message(FATAL_ERROR "${c}: shared writer must use the canonical shadow")
+      endif()
     endif()
     file(REMOVE_RECURSE ${OUT}/c${n}a)
   endif()
