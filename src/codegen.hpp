@@ -247,6 +247,7 @@ public:
         std::vector<EvUnit> evUnits;
         evName_.assign(procs.size(), "");
         evPlain_.assign(procs.size(), 0);
+        evCo_.assign(procs.size(), 0);
         evAt_.assign(procs.size(), -1);
         evDT_.clear();
         // The arming processes of always @* blocks (tens of thousands in an
@@ -280,18 +281,22 @@ public:
             else if (procs[i].seq && !mix) {
                 std::ostringstream c;
                 const bool fn = seqOrProc(c, procs, i);
+                const bool flat = !flatSubs_.empty();
                 for (auto& f : flatSubs_) chunks.push_back(std::move(f));
                 flatSubs_.clear();
                 if (evShare && fn) evUnits.push_back({(int)i, true, c.str()});
                 else if (evShare && !upf && evPlain(c.str(), (int)i)) evUnits.push_back({(int)i, false, plainText(c.str(), (int)i)});
+                else if (evShare && !upf && !flat && evCoOk(c.str(), procs, i)) evUnits.push_back({(int)i, false, coText(c.str(), (int)i), true});
                 else chunks.push_back(c.str());
             }
             else if (!mix) {
                 std::ostringstream c;
                 emitProc(c, (int)i, *procs[i].prog, procs[i].kind);
+                const bool flat = !flatSubs_.empty();
                 for (auto& f : flatSubs_) chunks.push_back(std::move(f));
                 flatSubs_.clear();
                 if (evShare && !upf && procs[i].kind != "init" && evPlain(c.str(), (int)i)) evUnits.push_back({(int)i, false, plainText(c.str(), (int)i)});
+                else if (evShare && !upf && !flat && procs[i].kind != "init" && evCoOk(c.str(), procs, i)) evUnits.push_back({(int)i, false, coText(c.str(), (int)i), true});
                 else chunks.push_back(c.str());
             }
             else {   // mixed mode: a process codegen cannot compile runs in msim's interpreter
@@ -300,10 +305,12 @@ public:
                     if (procs[i].interp) throw CodegenUnsupported("a program process, or a gate whose delays change at run time");
                     const bool fn = procs[i].seq && seqOrProc(c, procs, i);
                     if (!procs[i].seq) emitProc(c, (int)i, *procs[i].prog, procs[i].kind);
+                    const bool flat = !flatSubs_.empty();
                     for (auto& f : flatSubs_) chunks.push_back(std::move(f));
                     flatSubs_.clear();
                     if (evShare && fn) evUnits.push_back({(int)i, true, c.str()});
                     else if (evShare && !upf && procs[i].kind != "init" && evPlain(c.str(), (int)i)) evUnits.push_back({(int)i, false, plainText(c.str(), (int)i)});
+                    else if (evShare && !upf && !flat && procs[i].kind != "init" && evCoOk(c.str(), procs, i)) evUnits.push_back({(int)i, false, coText(c.str(), (int)i), true});
                     else chunks.push_back(c.str());
                 } catch (const CodegenUnsupported& ex) {
                     flatSubs_.clear();
@@ -611,6 +618,27 @@ public:
         if (!arrs_.empty()) {
             o << SV << "const ArrShape* const AST[] = {";
             for (size_t i = 0; i < arrs_.size(); i++) o << (i ? ", " : "") << "&AS" << i;
+            o << "};\n";
+        }
+        if (usesETT_ && !evals_.empty()) {
+            o << SV << "E* const ETT[] = {";
+            for (size_t i = 0; i < evals_.size(); i++) o << (i ? ", " : "") << "&ET" << i;
+            o << "};\n";
+        }
+        if (usesSLIT_) {
+            o << SV << "const char* const SLIT[] = {";
+            for (size_t i = 0; i < litStr_.size(); i++) o << (i ? ",\n" : "\n") << litStr_[i];
+            o << "};\n";
+        }
+        for (int N : usesWVL_) {
+            o << SV << "const WV<" << N << "> WVL" << N << "[] = {";
+            const auto& tab = litWV_[N];
+            for (size_t i = 0; i < tab.size(); i++) o << (i ? ",\n" : "\n") << tab[i];
+            o << "};\n";
+        }
+        if (usesAAT_ && !sysArgs_.empty()) {
+            o << SV << "std::vector<E>* const AAT[] = {";
+            for (size_t i = 0; i < sysArgs_.size(); i++) o << (i ? ", " : "") << "&A" << i;
             o << "};\n";
         }
         for (size_t i = 0; i < events_.size(); i++) o << SV << "std::vector<std::pair<int, Edge>> EV" << i << ";\n";
@@ -1332,6 +1360,9 @@ public:
                     } else if (i < evPlain_.size() && evPlain_[i]) {
                         const std::string nm = !evName_[i].empty() ? evName_[i] : std::to_string(i);
                         tab += "        {nullptr, nullptr, 0, 0, " + std::to_string(late) + ", " + evCtx((int)i) + ", proc" + nm + "},\n";
+                    } else if (i < evCo_.size() && evCo_[i]) {
+                        const std::string nm = !evName_[i].empty() ? evName_[i] : std::to_string(i);
+                        tab += "        {nullptr, nullptr, 0, 0, " + std::to_string(late) + ", " + evCtx((int)i) + ", nullptr, 0, 0, -1, -1, proc" + nm + "},\n";
                     } else {
                         int ck = -1;
                         uint64_t half = 0;
@@ -1347,10 +1378,11 @@ public:
                      "    for (size_t k = 0; k < " << evS.size() << "; k++) SEVV[k] = {SEVS[k], (Edge)SEVE[k]};\n"
                      "    const std::pair<int, Edge>* const SEV = SEVV.data();\n"
                      "    static std::vector<std::pair<int, Edge>> ARMEV[" << std::max(nArm, 1) << "];\n"
-                     "    static const struct { void (*s)(const void*, std::vector<Sim::NbaItem>&); Task (*p)(); int at, n, late; const void* x; void (*f)(const void*); int ck; unsigned long long half; int arm = -1, flag = -1; } PROCS[] = {\n"
+                     "    static const struct { void (*s)(const void*, std::vector<Sim::NbaItem>&); Task (*p)(); int at, n, late; const void* x; void (*f)(const void*); int ck; unsigned long long half; int arm = -1, flag = -1; Task (*q)(const void*) = nullptr; } PROCS[] = {\n"
                   << tab << "    };\n"
                      "    std::vector<Task> held;\n    bool init1 = false;\n"
                      "    auto mk = [&](const auto& p) {\n"
+                     "        if (p.q) return p.q(p.x);\n"
                      "        if (p.arm < 0) return p.p ? p.p() : evOnce(p.f, p.x);\n"
                      "        ARMEV[p.arm].assign(SEV + p.at, SEV + p.at + p.n);\n"
                      "        return armOnce(&ARMEV[p.arm], p.flag);\n    };\n"
@@ -1498,6 +1530,7 @@ public:
     // (shareEv): the template whose function a process calls ("" its own)
     // and where its distances start in the table DT (-1: none).
     std::vector<std::string> evName_;
+    std::vector<char> evCo_;      // a coroutine process made as Task proc<n>(const void* ctx), shared or not
     std::vector<char> evPlain_;   // a process that never waits: a plain function, run by evOnce
     std::vector<int> evAt_;
     std::vector<int> evDT_;
@@ -7728,7 +7761,7 @@ private:
     // its distances (ctx: a row of the table DT). The text decides: anything
     // but a signal number that differs (a constant, a width, a string) keeps
     // the process's own copy.
-    struct EvUnit { int i; bool seq; std::string text; };
+    struct EvUnit { int i; bool seq; std::string text; bool co = false; };   // co: a coroutine (evCoOk), whose literals may differ too
     // A function of megabytes (OpenTitan's sampled-value process: 46,000
     // statements; a comb process of 30,000) took the C++ compiler longer
     // than the rest of its file and held the build up: its straight runs of
@@ -7881,8 +7914,12 @@ private:
         while (t.compare(at, 2, "//") == 0) { at = t.find('\n', at); if (at == std::string::npos) return helpers; at++; }
         static const std::string pre = "static Task ";
         size_t hEnd = t.find('\n', at);
-        if (t.compare(at, pre.size(), pre) != 0 || hEnd == std::string::npos || t.compare(hEnd - 4, 4, "() {") != 0) return helpers;
-        const std::string name = t.substr(at + pre.size(), hEnd - 4 - at - pre.size());
+        if (t.compare(at, pre.size(), pre) != 0 || hEnd == std::string::npos) return helpers;
+        static const std::string sfx0 = "() {", sfx1 = "(const void*) {";   // the latter: a coroutine evCoOk made
+        size_t sfx = t.compare(hEnd - sfx0.size(), sfx0.size(), sfx0) == 0 ? sfx0.size()
+                     : t.compare(hEnd - sfx1.size(), sfx1.size(), sfx1) == 0 ? sfx1.size() : 0;
+        if (!sfx) return helpers;
+        const std::string name = t.substr(at + pre.size(), hEnd - sfx - at - pre.size());
         for (char c : name) if (!(std::isalnum((unsigned char)c) || c == '_')) return helpers;
         if (t.find("FrameP", hEnd) != std::string::npos || t.find("ProcCtl", hEnd) != std::string::npos) return helpers;
         // The lines up to the function's closing "}".
@@ -8120,6 +8157,29 @@ private:
         r.replace(c, 10, "return;");
         return r;
     }
+    // A process that waits (a coroutine): shared between instances like the
+    // others, the template a coroutine of its own taking the distances
+    // (Task procS<n>(const void*)). OpenPiton's per-tile monitors: 15 of
+    // the 17 MB of coroutine text at 4x4 were copies. MSIM_NOSHARECO=1: off.
+    bool evCoOk(const std::string& t, const std::vector<CodegenProc>& procs, size_t i) {
+        static const bool off = std::getenv("MSIM_NOSHARECO") != nullptr;
+        if (off || !emitsTask(t, (int)i)) return false;
+        int ck = -1;
+        uint64_t half = 0;
+        if (toggleClock(*procs[i].prog, ck, half)) return false;   // a clock generator: its own fast path
+        evCo_[i] = 1;
+        return true;
+    }
+    static bool emitsTask(const std::string& t, int n) {
+        return t.find("static Task proc" + std::to_string(n) + "() {\n") != std::string::npos;
+    }
+    static std::string coText(const std::string& t, int n) {
+        const std::string sig = "static Task proc" + std::to_string(n) + "() {\n";
+        std::string r = t;
+        size_t a = r.find(sig);
+        r.replace(a, sig.size(), "static Task proc" + std::to_string(n) + "(const void*) {\n");
+        return r;
+    }
     std::string evCtx(int i) const {
         if (i < 0 || (size_t)i >= evAt_.size() || evAt_[(size_t)i] < 0) return "nullptr";
         return "DT + " + std::to_string(evAt_[(size_t)i]);
@@ -8156,7 +8216,120 @@ private:
         return r;
     }
     static constexpr long long kEvArr = 1LL << 40;   // shareEv: array shape numbers, apart from signals
+    static constexpr long long kEvArg = 1LL << 41;   // ...and system task argument lists A<k>
+    static constexpr int kEvArgKind = 100, kEvStrKind = 101, kEvHexKind = 102, kEvETKind = 103, kEvWVKind = 1000;
+    bool usesAAT_ = false, usesSLIT_ = false, usesETT_ = false;
+    std::vector<std::string> litStr_;
+    std::unordered_map<std::string, long long> litStrOf_, litWVOf_;
+    std::map<int, std::vector<std::string>> litWV_;
+    std::set<int> usesWVL_;
+    // refScan, and the argument lists A<k> of system tasks ($display in a
+    // process: the template reaches them as AAT[k + D]), in text order.
+    // The temporaries r<k>_ of wide expressions (numbered across the whole
+    // design) renumbered in order of appearance: copies of one process then
+    // read the same.
+    static std::string tmpCanon(const std::string& t) {
+        auto idc = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+        std::unordered_map<std::string, std::string> ren;
+        std::string r;
+        r.reserve(t.size());
+        bool inStr = false;
+        for (size_t i = 0; i < t.size();) {
+            char c = t[i];
+            if (c == '"') inStr = !inStr;
+            else if (inStr && c == '\\' && i + 1 < t.size()) { r += c; r += t[i + 1]; i += 2; continue; }
+            if (!inStr && c == 'r' && (i == 0 || !idc(t[i - 1])) && i + 1 < t.size() && std::isdigit((unsigned char)t[i + 1])) {
+                size_t e = i + 1;
+                while (e < t.size() && std::isdigit((unsigned char)t[e])) e++;
+                if (e < t.size() && t[e] == '_' && (e + 1 >= t.size() || !idc(t[e + 1]))) {
+                    auto [it, fresh] = ren.try_emplace(t.substr(i, e + 1 - i), "r" + std::to_string(ren.size()) + "_");
+                    r += it->second;
+                    i = e + 1;
+                    continue;
+                }
+            }
+            r += c;
+            i++;
+        }
+        return r;
+    }
+    // With lits (a coroutine: a testbench monitor per tile, generated with
+    // the tile's name and numbers in it) also its literals: strings (kind
+    // kEvStrKind, n their number in litStr_), constants 0x..ULL (kEvHexKind,
+    // n the value), expression trees ET<k> (kEvETKind) and wide constants
+    // WV<N>{{..}} (kEvWVKind + N, n their number in litWV_[N]).
+    template <class F> void evScan(const std::string& t, F&& f, bool lits = false) {
+        struct Ref { size_t start, at, e; long long n; int kind; };
+        std::vector<Ref> refs;
+        refScan(t, [&](size_t start, size_t at, size_t e, long long n, int kind) { refs.push_back({start, at, e, n, kind}); });
+        auto idc = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+        std::vector<Ref> args;
+        size_t r = 0;
+        for (size_t i = 0; i + 1 < t.size(); i++) {
+            while (r < refs.size() && refs[r].e <= i) r++;
+            if (r < refs.size() && refs[r].start <= i) { i = refs[r].e - 1; continue; }
+            if (t[i] == '"') {   // a string: its text is not code
+                const size_t s0 = i;
+                for (i++; i < t.size() && t[i] != '"'; i++) if (t[i] == '\\') i++;
+                if (lits && i < t.size() && (r >= refs.size() || refs[r].start > i)) {
+                    auto [it, fresh] = litStrOf_.try_emplace(t.substr(s0, i + 1 - s0), (long long)litStr_.size());
+                    if (fresh) litStr_.push_back(it->first);
+                    args.push_back({s0, s0, i + 1, it->second, kEvStrKind});
+                }
+                continue;
+            }
+            if (lits && (i == 0 || (!idc(t[i - 1]) && t[i - 1] != '.'))) {
+                if (t.compare(i, 3, "WV<") == 0) {
+                    size_t g = t.find('>', i);
+                    if (g != std::string::npos && t.compare(g, 3, ">{{") == 0) {
+                        size_t c = t.find("}}", g);
+                        if (c != std::string::npos && (r >= refs.size() || refs[r].start > c)) {
+                            const int N = std::atoi(t.c_str() + i + 3);
+                            auto& tab = litWV_[N];
+                            auto [it, fresh] = litWVOf_.try_emplace(t.substr(i, c + 2 - i), (long long)tab.size());
+                            if (fresh) tab.push_back(it->first);
+                            args.push_back({i, i, c + 2, it->second, kEvWVKind + N});
+                            i = c + 1;
+                            continue;
+                        }
+                    }
+                }
+                if (t.compare(i, 2, "0x") == 0 && (i < 2 || t.compare(i - 2, 2, "<<") == 0 || t[i - 1] != '<') &&
+                    (i < 5 || t.compare(i - 5, 5, "case ") != 0)) {
+                    size_t e = i + 2;
+                    while (e < t.size() && std::isxdigit((unsigned char)t[e])) e++;
+                    if (e > i + 2 && e - i - 2 <= 16 && t.compare(e, 3, "ULL") == 0 && (e + 3 >= t.size() || !idc(t[e + 3]))) {
+                        args.push_back({i, i, e + 3, (long long)std::strtoull(t.c_str() + i + 2, nullptr, 16), kEvHexKind});
+                        i = e + 2;
+                        continue;
+                    }
+                }
+                if (t.compare(i, 2, "ET") == 0 && i + 2 < t.size() && std::isdigit((unsigned char)t[i + 2])) {
+                    size_t e = i + 2;
+                    while (e < t.size() && std::isdigit((unsigned char)t[e])) e++;
+                    if (e >= t.size() || !idc(t[e])) {
+                        args.push_back({i, i + 2, e, std::strtoll(t.c_str() + i + 2, nullptr, 10), kEvETKind});
+                        i = e - 1;
+                        continue;
+                    }
+                }
+            }
+            if (t[i] != 'A' || (i > 0 && (idc(t[i - 1]) || t[i - 1] == '.')) || !std::isdigit((unsigned char)t[i + 1])) continue;
+            size_t e = i + 1;
+            while (e < t.size() && std::isdigit((unsigned char)t[e])) e++;
+            if (e < t.size() && idc(t[e])) continue;
+            args.push_back({i, i + 1, e, std::strtoll(t.c_str() + i + 1, nullptr, 10), kEvArgKind});
+            i = e - 1;
+        }
+        if (args.empty()) { for (auto& x : refs) f(x.start, x.at, x.e, x.n, x.kind); return; }
+        size_t a = 0, b = 0;
+        while (a < refs.size() || b < args.size()) {
+            const Ref& x = b >= args.size() || (a < refs.size() && refs[a].start < args[b].start) ? refs[a++] : args[b++];
+            f(x.start, x.at, x.e, x.n, x.kind);
+        }
+    }
     const bool noShareArr_ = std::getenv("MSIM_NOSHAREARR") != nullptr;
+    const bool noShareLit_ = std::getenv("MSIM_NOSHARELIT") != nullptr;   // coroutines: share only those with the same literals
     void shareEv(std::vector<EvUnit>& us, std::vector<std::string>& chunks) {
         // Each distinct signal of a template is a slot a member moves by its
         // own distance (the same signal twice: the same distance). Slots
@@ -8169,19 +8342,23 @@ private:
         constexpr int kTries = 16;
         for (size_t u = 0; u < us.size(); u++) {
             norm[u] = evNorm(us[u].text, us[u].i);
+            if (us[u].co) norm[u] = tmpCanon(norm[u]);
             std::string shape;
             std::vector<long long> num;
             bool ok = true;
             size_t last = 0;
             // Signal numbers, and array shapes AS<k> (a module's memories:
             // OpenSPARC's TLBs), which the template reaches as AST[k + D].
-            refScan(norm[u], [&](size_t, size_t at, size_t e, long long n, int kind) {
-                if (kind != 0 && (kind != 2 || noShareArr_)) ok = false;
+            std::vector<int> kinds;
+            evScan(norm[u], [&](size_t, size_t at, size_t e, long long n, int kind) {
+                if (kind != 0 && kind < kEvArgKind && (kind != 2 || noShareArr_)) ok = false;
                 shape += refPiece(norm[u].substr(last, at - last));
-                shape += kind == 2 ? '\x02' : '\x01';
-                num.push_back(kind == 2 ? kEvArr + n : n);
+                shape += kind == 2 ? '\x02' : kind >= kEvArgKind ? '\x03' : '\x01';
+                if (kind >= kEvArgKind) shape += std::to_string(kind) + '\x03';
+                num.push_back(n);
+                kinds.push_back(kind == 0 ? 0 : kind);
                 last = e;
-            });
+            }, us[u].co && !noShareLit_);
             shape += refPiece(norm[u].substr(last));
             evTotal_ += us[u].text.size();
             if (!ok || num.empty()) { chunks.push_back(std::move(us[u].text)); norm[u].clear(); continue; }
@@ -8196,8 +8373,9 @@ private:
                 bool good = true;
                 for (size_t k = 0; k < num.size() && good; k++) {
                     int sl = t.slot[k];
-                    long long d = num[k] - t.num[k];
-                    if (!set[(size_t)sl]) { set[(size_t)sl] = 1; D[(size_t)sl] = d; }
+                    long long d = (long long)((unsigned long long)num[k] - (unsigned long long)t.num[k]);
+                    if (d < INT32_MIN || d > INT32_MAX) good = false;   // the distance table holds ints
+                    else if (!set[(size_t)sl]) { set[(size_t)sl] = 1; D[(size_t)sl] = d; }
                     else good = D[(size_t)sl] == d;
                 }
                 if (!good) continue;
@@ -8212,9 +8390,9 @@ private:
             Tpl t;
             t.u = u;
             t.num = num;
-            std::unordered_map<long long, int> slotOf;
-            for (long long n : num) {
-                auto [it, fresh] = slotOf.try_emplace(n, (int)slotOf.size());
+            std::map<std::pair<int, long long>, int> slotOf;   // (kind, number): the same signal, string, ... twice is one slot
+            for (size_t k = 0; k < num.size(); k++) {
+                auto [it, fresh] = slotOf.try_emplace({kinds[k], num[k]}, (int)slotOf.size());
                 t.slot.push_back(it->second);
             }
             t.nslot = (int)slotOf.size();
@@ -8250,18 +8428,33 @@ private:
             std::string r;
             r.reserve(nt.size() + nt.size() / 4);
             size_t last = 0, k = 0;
-            refScan(nt, [&](size_t start, size_t, size_t e, long long n, int kind) {
+            evScan(nt, [&](size_t start, size_t, size_t e, long long n, int kind) {
                 const int m = merged[(size_t)t.slot[k]];
+                if (kind >= kEvStrKind && m >= 0) {
+                    r.append(nt, last, start - last);
+                    const std::string Dm = " + D" + std::to_string(m);
+                    if (kind == kEvStrKind) { r += "SLIT[" + std::to_string(n) + Dm + "]"; usesSLIT_ = true; }
+                    else if (kind == kEvHexKind) r += "(" + nt.substr(start, e - start) + " + (uint64_t)(int64_t)(" + Dm.substr(3) + "))";
+                    else if (kind == kEvETKind) { r += "(*ETT[" + std::to_string(n) + Dm + "])"; usesETT_ = true; }
+                    else { r += "WVL" + std::to_string(kind - kEvWVKind) + "[" + std::to_string(n) + Dm + "]"; usesWVL_.insert(kind - kEvWVKind); }
+                    k++;
+                    last = e;
+                    return;
+                }
                 if (kind == 2 && m >= 0) {
                     r.append(nt, last, start - last);
                     r += "(*AST[" + std::to_string(n) + " + D" + std::to_string(m) + "])";
+                } else if (kind == kEvArgKind && m >= 0) {
+                    r.append(nt, last, start - last);
+                    r += "(*AAT[" + std::to_string(n) + " + D" + std::to_string(m) + "])";
+                    usesAAT_ = true;
                 } else {
                     r.append(nt, last, e - last);
                     if (m >= 0) r += " + D" + std::to_string(m);
                 }
                 k++;
                 last = e;
-            });
+            }, us[t.u].co && !noShareLit_);
             r.append(nt, last, std::string::npos);
             std::string out;
             out.reserve(r.size() + 4096);
