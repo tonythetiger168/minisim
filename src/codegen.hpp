@@ -1264,10 +1264,13 @@ public:
             }
             // A change from outside: actExt lists that signal for the next activity
             // pass (one process per signal, ranked before combAll).
-            for (int sg : actExt_) o << "    S.addComb(actExt, (const void*)(intptr_t)" << sg << ", {" << sg << "});\n";
-            o << "    S.fastComb = (int)S.combs.size();\n    S.addComb(combAll, nullptr, {";
-            for (size_t j = 0; j < ins.size(); j++) o << (j ? ", " : "") << ins[j];
-            o << "});\n";
+            // As tables: Rocket has a million of each, and a million lines of
+            // calls in one function ran the C++ compiler out of memory.
+            if (!actExt_.empty())
+                o << "    {\n" << intTable("AXS", actExt_) << "        for (int k = 0; k < " << actExt_.size()
+                  << "; k++) S.addComb(actExt, (const void*)(intptr_t)AXS[k], {AXS[k]});\n    }\n";
+            o << "    S.fastComb = (int)S.combs.size();\n    {\n" << intTable("CAI", ins)
+              << "        S.addComb(combAll, nullptr, std::vector<int>(CAI, CAI + " << ins.size() << "));\n    }\n";
         }
         if (!evDT_.empty()) {   // shareEv: each process's distances
             std::vector<int> v(evDT_.begin(), evDT_.end());
