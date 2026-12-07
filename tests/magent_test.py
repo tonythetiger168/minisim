@@ -46,6 +46,10 @@ class Scripted(ma.Backend):
         self.last = [json.loads(out) for _, out, _ in results]
         self.seen.append(self.last)
 
+    def follow(self, text):
+        self.text = text
+        self.followed = getattr(self, "followed", []) + [text]
+
 
 LATCHY = """\
 module m(input logic [7:0] a, output logic [3:0] y);
@@ -215,6 +219,119 @@ class Triage(unittest.TestCase):
             rc, r = run(["triage", "-results", "reg", "-root", root, "-bin", str(BIN), "-labels", "labels.json"], b)
             self.assertEqual((r["metrics"]["category_correct"], r["metrics"]["location_correct"]), (1, 1))
             self.assertTrue(sig)
+
+
+class Say(Scripted):
+    """A scripted model whose "final" turn says something, so ask / chat have an answer."""
+
+    def turn(self):
+        if self.steps and isinstance(self.steps[0], str):
+            self.calls += 1
+            return self.steps.pop(0), []
+        return super().turn()
+
+
+def ask(argv, backend, make_backend=None):
+    with tempfile.NamedTemporaryFile("r", suffix=".json", delete=False) as f:
+        path = f.name
+    rc = ma.main(argv + ["-o", path], backend=backend, make_backend=make_backend)
+    with open(path, encoding="utf-8") as f:
+        r = json.load(f)
+    os.remove(path)
+    return rc, r
+
+
+class Ask(unittest.TestCase):
+    """magent ask / chat: the general agent's own tools, with no engine needed."""
+
+    def test_read_only_by_default(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "rtl").mkdir()
+            Path(root, "rtl", "dut.sv").write_text(DUT)
+            Path(root, "rtl", "tb.sv").write_text(TB)
+            b = Say([[("find_files", {"glob": "**/*.sv", "contains": r"posedge\s+clk"})],
+                     [("search_docs", {"query": "mlint CDC rules"})],
+                     [("write_file", {"path": "x.sv", "content": "x"})],
+                     "dut.sv 是一個 4 位元計數器"])
+            rc, r = ask(["ask", "這個專案有哪些時序電路?", "-root", root], b)
+            self.assertEqual(rc, 0)
+            self.assertNotIn("write_file", b.tool_names)
+            self.assertNotIn("edit_file", b.tool_names)
+            self.assertIn("run_agent", b.tool_names)
+            self.assertIn("read_file", b.tool_names)
+            self.assertIn("read-only", b.system)
+            self.assertEqual([f["path"] for f in b.seen[0][0]["files"]], ["rtl/dut.sv"])
+            hits = b.seen[1][0]["hits"]
+            self.assertTrue(hits and any("CDC" in h["title"] or "CDC" in h["text"] for h in hits), hits)
+            self.assertIn("no tool write_file", json.dumps(b.seen[2]))
+            self.assertFalse(Path(root, "x.sv").exists())
+            self.assertEqual(r["answer"], "dut.sv 是一個 4 位元計數器")
+            self.assertEqual((r["patch"], r["changed"]), ("", []))
+
+    def test_write_records_a_patch(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:
+            Path(root, "dut.sv").write_text(DUT)
+            b = Say([[("edit_file", {"path": "dut.sv", "old": "q <= q + 1;", "new": "q <= q + 4'd1;"}),
+                      ("edit_file", {"path": "dut.sv", "old": "nope", "new": "x"}),
+                      ("write_file", {"path": "tb/new_tb.sv", "content": "module new_tb; endmodule\n"}),
+                      ("write_file", {"path": os.path.join(other, "evil.sv"), "content": "x"}),
+                      ("write_file", {"path": "../evil.sv", "content": "x"})],
+                     "done"])
+            rc, r = ask(["ask", "-write", "widen the increment", "-root", root], b)
+            res = b.seen[0]
+            self.assertEqual(res[0], {"edited": "dut.sv"})
+            self.assertIn("occurs 0 times", res[1]["error"])
+            self.assertEqual(res[2]["written"], os.path.join("tb", "new_tb.sv"))
+            self.assertIn("outside the root", res[3]["error"])
+            self.assertIn("outside the root", res[4]["error"])
+            self.assertFalse(Path(other, "evil.sv").exists())
+            self.assertIn("q <= q + 4'd1;", Path(root, "dut.sv").read_text())
+            self.assertEqual(sorted(r["changed"]), ["dut.sv", "tb/new_tb.sv"])
+            self.assertIn("-    else q <= q + 1;", r["patch"])
+            self.assertIn("--- /dev/null", r["patch"])
+            self.assertEqual(r["metrics"]["files_changed"], 2)
+
+    def test_chat_keeps_the_conversation(self):
+        import io
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "a.txt").write_text("hello\n")
+            b = Say([[("read_file", {"path": "a.txt"})], "it says hello", "you asked about a.txt"])
+            srv = ma.mmcp.Server(root)
+            a = ma.build_parser().parse_args(["chat", "-root", root])
+            out = io.StringIO()
+            r = ma.chat_main(srv, b, a, None, inp=io.StringIO("what is in a.txt?\n/tools\n\nwhat did I ask?\n/patch\n/exit\nnever\n"), out=out)
+            text = out.getvalue()
+            self.assertIn("agent> it says hello", text)
+            self.assertIn("agent> you asked about a.txt", text)
+            self.assertIn("(no changes)", text)
+            self.assertIn("find_files", text)
+            self.assertEqual(b.followed, ["what did I ask?"])     # the second turn went on, not restarted
+            self.assertEqual(r["answer"], "you asked about a.txt")
+
+
+@unittest.skipUnless(HAVE, "needs msim, mlint and mdebug")
+class AskEngines(unittest.TestCase):
+    def test_runs_engines_and_sub_agents(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "dut.sv").write_text(DUT)
+            Path(root, "tb.sv").write_text(TB)
+            Path(root, "m.sv").write_text(LATCHY)
+            sub = Scripted([[("edit_file", {"file": "m.sv", "old": "  logic [3:0] u;\n", "new": "", "reason": "unused"})],
+                            [("finish", {})]])
+            b = Say([[("msim_run", {"files": ["dut.sv", "tb.sv"], "top": "tb"}),
+                      ("mlint_check", {"files": ["m.sv"], "top": "m"})],
+                     [("run_agent", {"kind": "lintfix", "args": ["m.sv", "-top", "m", "-no-equiv"]})],
+                     "模擬通過；m.sv 的未使用訊號已移除"])
+            rc, r = ask(["ask", "-write", "跑模擬並修 lint", "-root", root, "-bin", str(BIN)], b, make_backend=lambda: sub)
+            sim, lint = b.seen[0]
+            self.assertEqual(sim["status"], "pass", sim)
+            self.assertGreater(lint["count"] if "count" in lint else len(lint["findings"]), 0, lint)
+            job = b.seen[1][0]
+            self.assertEqual(job["metrics"]["edits_accepted"], 1, job)
+            self.assertEqual(job["applied"], ["m.sv"])                       # -write turns on -apply
+            self.assertEqual(r["changed"], ["m.sv"])
+            self.assertIn("-  logic [3:0] u;", r["patch"])
+            self.assertEqual(r["jobs"][0]["kind"], "lintfix")
 
 
 class OpenAIWire(unittest.TestCase):

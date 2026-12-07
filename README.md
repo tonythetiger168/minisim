@@ -884,6 +884,14 @@ mmcp -call msim_run '{"files": ["tb.sv"], "top": "tb"}'
 `magent` runs agents on top of it whose output the engines judge: failure
 triage, lint fixes kept only when mlint, msim and the regression agree, and
 coverage closure that keeps a test only when it adds coverage (docs/AGENTS.md).
+`magent ask` and `magent chat` are the general minisim agent: say what you
+want in any language and it drives msim, mlint, mcov, mdebug, mregress and
+mplan (and installed add-ons) itself, read-only unless `-write`:
+
+```sh
+magent ask "run tb.sv, and if it fails tell me why" -show
+magent chat -write
+```
 
 ### Support agents: `msupport`
 

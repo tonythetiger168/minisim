@@ -18,6 +18,10 @@ endif()
 
 # magent: verification agents judged by the engines (docs/AGENTS.md), on mmcp.
 install(PROGRAMS tools/magent.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME magent)
+# magent ask / chat search the manuals with msupport's index (a library here,
+# not a program: msupport itself is not installed until it goes online).
+install(FILES tools/msupport.py DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/agent)
+install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/manuals FILES_MATCHING PATTERN "*.md")
 if(Python3_FOUND)
   if(TARGET msim AND TARGET mlint AND TARGET mdebug)
     add_test(NAME magent
