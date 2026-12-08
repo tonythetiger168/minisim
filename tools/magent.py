@@ -5,6 +5,8 @@ A model proposes; msim, mlint, mcov, mdebug and mregress decide. Every agent
 keeps a result only when an engine measures it as better, and reports the
 measurement, so a run can be scored without reading what the model wrote.
 
+    magent ask "why does tb.sv fail?" [-write] [-show]          # the general agent, one request
+    magent chat [-write]                                         # the general agent, a conversation
     magent triage   -results regress.d [-root .]                 # explain every failure group
     magent lintfix  rtl/*.sv -top core [-only LAT001,W001] [-regress tests.list] [-apply]
     magent covclose rtl/*.sv -top core -tb tb/tb.sv [-goal line=95,branch=90] [-rounds 5]
@@ -23,6 +25,10 @@ What each agent measures (all in the JSON report, -o):
   covclose  coverage before / after per metric, tests kept (each must pass and
             add coverage), rounds used
 
+ask / chat have every mmcp tool plus find_files, search_docs (the manuals)
+and run_agent (the three agents above as sub-jobs); they are read-only
+unless -write, and report every change as a patch.
+
 Files are only read and written under the root. lintfix edits a copy and
 writes a patch; -apply copies accepted files back. covclose writes new tests
 to -o.
@@ -39,6 +45,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 VERSION = "0.1.0"
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -69,6 +76,10 @@ class Backend:
     An empty call list means the model is done."""
 
     calls = 0          # model requests made, for the report
+
+    def follow(self, text):
+        """The user's next message in the same conversation (magent ask / chat)."""
+        self.messages.append({"role": "user", "content": text})
 
 
 class AnthropicBackend(Backend):
@@ -166,6 +177,14 @@ class Session:
 
     def run(self, system, text):
         self.backend.start(system, text, self.tools)
+        return self._loop()
+
+    def resume(self, text):
+        """Go on with the same conversation: the user's next message."""
+        self.backend.follow(text)
+        return self._loop()
+
+    def _loop(self):
         final = ""
         for _ in range(self.max_steps):
             said, calls = self.backend.turn()
@@ -583,8 +602,299 @@ def _tb_exclude(tb):
     return re.escape(os.path.basename(tb)) + "$|/tests/[^/]+\\.sv$"
 
 
+# -- ask / chat: the general minisim agent ---------------------------------------
+ASK_SYSTEM = """You are the minisim agent: an engineer's assistant that does hardware verification and design
+work by driving the minisim EDA engines through tools. minisim is an open-source SystemVerilog / Verilog / VHDL
+tool line (msim simulator, mlint lint + CDC, mcov coverage, mdebug source / waveform debug, mregress
+regressions, mplan verification plans; paid add-ons such as msynth, msta, mpower, mformal and mequiv appear as
+tools only when they are installed and licensed).
+
+How to work:
+- Act, do not just advise: when the user asks to run, check, debug or measure something, call the tools and
+  report what the engines said. Call minisim_info first when you do not know what is installed.
+- Base every claim on a tool result. Name files and lines (file:line), signals, times and values you saw.
+  Never invent a result, a log line or a coverage number; if a tool failed, say so and why.
+- Look things up before guessing: find_files and read_file for the user's sources, search_docs for how a
+  minisim program or option works (search_docs takes English keywords).
+- Prefer the engines' verdicts: msim_run's verdict, mlint findings, mcov percentages, mregress counts.
+- For a whole job that has its own agent, use run_agent: "triage" explains every failure group of an
+  mregress run, "lintfix" fixes lint findings with each edit checked by the engines, "covclose" writes
+  tests until coverage reaches a goal.
+- {write_rule}
+- Paths are relative to the project root; you cannot touch anything outside it and you cannot run a shell.
+- Answer in the language the user wrote in (for Chinese, use the same script the user used, e.g. Traditional
+  Chinese). Keep the answer short: the result first, then the evidence, then what you changed, if anything."""
+
+WRITE_ON = ("You may create and change files with write_file and edit_file. Change only what the request needs, "
+            "then check the change with the engines (compile it with msim_run, lint it with mlint_check). Every "
+            "change is recorded and shown to the user as a patch.")
+WRITE_OFF = ("You are read-only in this session: write_file and edit_file are not available. When a change is "
+             "needed, show it as a unified diff in your answer and say that magent -write would apply it.")
+
+DOC_DIRS = ("docs", os.path.join("share", "minisim", "manuals"))
+SKIP_DIRS = {".git", ".mmcp", "build", "node_modules", "__pycache__"}
+
+
+def _load_sibling(name):
+    """A tool's module from beside magent (source tree) or share/minisim/agent (installed)."""
+    for cand in (name + ".py", name, os.path.join("..", "share", "minisim", "agent", name + ".py")):
+        p = os.path.join(HERE, cand)
+        if os.path.isfile(p):
+            loader = importlib.machinery.SourceFileLoader("magent_" + name, p)
+            spec = importlib.util.spec_from_loader("magent_" + name, loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    return None
+
+
+class Docs:
+    """BM25 search over the minisim manuals (msupport's index), found beside
+    this program: <src>/docs in a source tree, <prefix>/share/minisim/manuals
+    when installed, plus $MINISIM_DOCS and -docs."""
+
+    def __init__(self, extra=()):
+        self.indexes, self.dirs = [], []
+        cands = [os.path.join(HERE, "..", d) for d in DOC_DIRS]
+        cands += [d for d in os.environ.get("MINISIM_DOCS", "").split(os.pathsep) if d] + list(extra)
+        for d in cands:
+            d = os.path.realpath(d)
+            if os.path.isdir(d) and d not in self.dirs and glob_md(d):
+                self.dirs.append(d)
+        ms = _load_sibling("msupport") if self.dirs else None
+        self.indexes = []
+        if not ms:
+            return
+        for d in self.dirs:
+            prod = type("Manuals", (), {})()
+            prod.name, prod.docs_root = "minisim", Path(d)
+            prod.docs = [os.path.relpath(f, d) for f in glob_md(d)]
+            try:
+                self.indexes.append(ms.DocIndex(prod))
+            except (ValueError, OSError):
+                continue
+
+    def search(self, query, k=5):
+        if not self.indexes:
+            raise ValueError("the minisim manuals are not installed here (set MINISIM_DOCS or -docs DIR)")
+        hits = [h for idx in self.indexes for h in idx.search(query, k)][:k]
+        return {"hits": [{"section": sid, "title": title, "text": body[:3500]} for sid, title, body in hits]}
+
+
+def glob_md(d):
+    out = []
+    for dp, dn, fn in os.walk(d):
+        dn[:] = sorted(x for x in dn if x not in SKIP_DIRS)
+        out += [os.path.join(dp, f) for f in sorted(fn) if f.endswith(".md")]
+    return out[:400]
+
+
+class Assistant:
+    """The general agent: every mmcp tool, file search, the manuals, the three
+    engine-judged agents as sub-jobs, and (with write=True) file edits that
+    are recorded as a patch. One instance is one conversation."""
+
+    def __init__(self, srv, backend, a, log=None, make_backend=None):
+        self.srv, self.backend, self.a, self.log = srv, backend, a, log
+        self.write = bool(getattr(a, "write", False))
+        self.make_backend = make_backend or (lambda: backend_from(a))
+        self.docs = Docs(getattr(a, "docs", None) or [])
+        self.originals = {}            # rel path -> text before the first change (None: new file)
+        self.jobs = []
+        self.started = False
+        local = {
+            "find_files": ("Find files under the root by glob (e.g. '**/*.sv', 'rtl/*_tb.sv') and optional regex on "
+                           "their text. Returns paths with sizes; use read_file to read one.",
+                           obj({"glob": S, "contains": {"type": "string", "description": "regex the file must contain"},
+                                "max": {"type": "integer", "description": "default 200"}}, ["glob"]), self.find_files),
+            "search_docs": ("Search the minisim manuals (every program, option, report format, limit). English keywords.",
+                            obj({"query": S, "k": {"type": "integer", "description": "sections returned, default 5"}},
+                                ["query"]), lambda x: self.docs.search(x["query"], int(x.get("k") or 5))),
+            "run_agent": ("Run one of minisim's engine-judged agents as a sub-job and get its JSON report. "
+                          "kind triage: args ['-results', 'REGRESS_DIR']. kind lintfix: args ['a.sv', 'b.sv', '-top', "
+                          "'TOP', '-only', 'RULES', '-regress', 'LIST']. kind covclose: args ['dut.sv', '-tb', 'tb.sv', "
+                          "'-tb-top', 'tb', '-goal', 'line=100,branch=95'].",
+                          obj({"kind": {"type": "string", "enum": ["triage", "lintfix", "covclose"]},
+                               "args": {"type": "array", "items": S}}, ["kind", "args"]), self.run_agent),
+        }
+        if self.write:
+            local["write_file"] = ("Create or overwrite a text file under the root.",
+                                   obj({"path": S, "content": S, "reason": S}, ["path", "content"]), self.write_file)
+            local["edit_file"] = ("Replace one exact, unique piece of text in a file under the root.",
+                                  obj({"path": S, "old": S, "new": S, "reason": S}, ["path", "old", "new"]), self.edit_file)
+        names = [t["name"] for t in srv.listed()]
+        self.sess = Session(srv, backend, names, local, a.max_steps, log)
+        self.system = ASK_SYSTEM.replace("{write_rule}", WRITE_ON if self.write else WRITE_OFF)
+
+    # -- the conversation --------------------------------------------------
+    def ask(self, text):
+        if not self.started:
+            self.started = True
+            return self.sess.run(self.system, text)
+        return self.sess.resume(text)
+
+    # -- local tools ---------------------------------------------------------
+    def find_files(self, x):
+        import fnmatch
+        pat, cap = x["glob"], int(x.get("max") or 200)
+        rx = re.compile(x["contains"]) if x.get("contains") else None
+        out, root = [], self.srv.root
+        for dp, dn, fn in os.walk(root):
+            dn[:] = sorted(d for d in dn if d not in SKIP_DIRS)
+            for f in sorted(fn):
+                rel = os.path.relpath(os.path.join(dp, f), root)
+                if not (fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(f, pat)):
+                    continue
+                full = os.path.join(dp, f)
+                if rx:
+                    try:
+                        with open(full, encoding="utf-8", errors="replace") as fh:
+                            if not rx.search(fh.read(2_000_000)):
+                                continue
+                    except OSError:
+                        continue
+                out.append({"path": rel, "bytes": os.path.getsize(full)})
+                if len(out) >= cap:
+                    return {"files": out, "truncated": True}
+        return {"files": out}
+
+    def _remember(self, rel, full):
+        if rel not in self.originals:
+            self.originals[rel] = _read(full) if os.path.exists(full) else None
+
+    def write_file(self, x):
+        full = self.srv.path(x["path"], must_exist=False)
+        rel = self.srv.rel(full)
+        if os.path.isdir(full):
+            raise ValueError(f"{rel} is a directory")
+        self._remember(rel, full)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(x["content"])
+        return {"written": rel, "lines": x["content"].count("\n") + 1}
+
+    def edit_file(self, x):
+        full = self.srv.path(x["path"])
+        rel = self.srv.rel(full)
+        text = _read(full)
+        n = text.count(x["old"])
+        if n != 1:
+            raise ValueError(f"old text occurs {n} times in {rel}; give a unique, exact piece")
+        self._remember(rel, full)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(text.replace(x["old"], x["new"], 1))
+        return {"edited": rel}
+
+    def run_agent(self, x):
+        kind = x["kind"]
+        argv = [kind] + [str(s) for s in x.get("args") or []]
+        if kind == "lintfix" and self.write and "-apply" not in argv:
+            argv.append("-apply")
+        if kind == "lintfix" and not self.write:
+            argv = [s for s in argv if s != "-apply"]
+        try:
+            sa = build_parser().parse_args(argv + ["-root", self.srv.root])
+        except SystemExit:
+            raise ValueError(f"bad arguments for {kind}: {x.get('args')}")
+        sa.root, sa.timeout, sa.max_steps = self.srv.root, self.a.timeout, self.a.max_steps
+        if kind == "lintfix" and self.write:
+            for f in sa.files:                     # lintfix -apply writes these
+                full = self.srv.path(f)
+                self._remember(self.srv.rel(full), full)
+        r = AGENTS[kind](self.srv, self.make_backend(), sa, self.log)
+        self.jobs.append({"kind": kind, "args": x.get("args"), "metrics": r.get("metrics")})
+        return r
+
+    # -- what changed --------------------------------------------------------
+    def patch(self):
+        out = []
+        for rel, old in sorted(self.originals.items()):
+            full = os.path.join(self.srv.root, rel)
+            new = _read(full) if os.path.exists(full) else ""
+            if new != (old or ""):
+                out += difflib.unified_diff((old or "").splitlines(True), new.splitlines(True),
+                                            "/dev/null" if old is None else "a/" + rel, "b/" + rel)
+        return "".join(out)
+
+    def report(self, answer, t0):
+        patch = self.patch()
+        changed = [l[6:] for l in patch.splitlines() if l.startswith("+++ b/")]
+        r = {"agent": "ask", "answer": answer, "write": self.write, "changed": changed,
+             "patch": patch, "jobs": self.jobs,
+             "metrics": {"seconds": round(time.time() - t0, 1), "model_calls": self.backend.calls,
+                         "tool_calls": self.sess.tool_calls,
+                         "files_changed": sum(1 for l in patch.splitlines() if l.startswith("+++ "))}}
+        return r
+
+
+def ask_main(srv, backend, a, log, make_backend=None):
+    text = " ".join(a.request).strip()
+    if text == "-":
+        text = sys.stdin.read().strip()
+    if not text:
+        raise SystemExit("magent ask: give the request, or - to read it from stdin")
+    ag = Assistant(srv, backend, a, log, make_backend)
+    t0 = time.time()
+    answer = ag.ask(text)
+    return ag.report(answer, t0)
+
+
+CHAT_HELP = """commands: /patch  show the changes made so far    /tools  list the tools
+          /exit   leave (also Ctrl-D)                 anything else is sent to the agent"""
+
+
+def chat_main(srv, backend, a, log, make_backend=None, inp=None, out=None):
+    inp, out = inp or sys.stdin, out or sys.stdout
+    ag = Assistant(srv, backend, a, log, make_backend)
+    t0 = time.time()
+    tools = [t["name"] for t in ag.sess.tools]
+    mode = "read-write" if ag.write else "read-only (-write to allow edits)"
+    print(f"magent {VERSION} chat, root {srv.root}, model {getattr(backend, 'model', '?')}, {mode}", file=out)
+    print(CHAT_HELP, file=out)
+    last = ""
+    while True:
+        if inp is sys.stdin and sys.stdin.isatty():
+            try:
+                line = input("you> ")
+            except EOFError:
+                break
+        else:
+            line = inp.readline()
+            if not line:
+                break
+        line = line.strip()
+        if not line:
+            continue
+        if line in ("/exit", "/quit"):
+            break
+        if line == "/patch":
+            print(ag.patch() or "(no changes)", file=out)
+            continue
+        if line == "/tools":
+            print(" ".join(tools), file=out)
+            continue
+        try:
+            last = ag.ask(line)
+        except Exception as e:          # keep the conversation alive
+            print(f"magent: {type(e).__name__}: {e}", file=out)
+            continue
+        print("agent> " + (last or "(no answer)"), file=out, flush=True)
+    return ag.report(last, t0)
+
+
+def _show(log):
+    """-show: each tool call on stderr, so a person can follow the agent."""
+    def rec(x):
+        for name, args in x.get("calls") or []:
+            brief = json.dumps(args, ensure_ascii=False, default=str)
+            print(f"  -> {name} {brief[:160]}{'...' if len(brief) > 160 else ''}", file=sys.stderr, flush=True)
+        if log:
+            log(x)
+    return rec
+
+
 # -- main -----------------------------------------------------------------------
-def main(argv=None, backend=None):
+def build_parser():
     ap = argparse.ArgumentParser(prog="magent", description="verification agents judged by the minisim engines")
     ap.add_argument("-version", action="version", version=f"magent {VERSION}")
     common = argparse.ArgumentParser(add_help=False)
@@ -600,6 +910,7 @@ def main(argv=None, backend=None):
     common.add_argument("-o", dest="report", help="write the JSON report here (default: print it)")
     common.add_argument("-out", help="work directory under the root")
     common.add_argument("-log", help="append each model turn as a JSON line")
+    common.add_argument("-show", action="store_true", help="print each tool call on stderr as it happens")
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("triage", parents=[common], help="explain each failure group of a regression")
     t.add_argument("-results", required=True, help="mregress output directory")
@@ -621,18 +932,47 @@ def main(argv=None, backend=None):
     c.add_argument("-rounds", type=int, default=6, help="tests the model may write")
     c.add_argument("-exclude", help="regex of files left out of the score (default: the testbenches)")
     c.add_argument("-sim-args", dest="sim_args", nargs="*", default=[])
+    for name, hlp in (("ask", "do one request in plain language (any language), with every engine as a tool"),
+                      ("chat", "talk to the minisim agent, one request after another")):
+        q = sub.add_parser(name, parents=[common], help=hlp)
+        if name == "ask":
+            q.add_argument("request", nargs="+", help="what to do; - reads it from stdin")
+        q.add_argument("-write", action="store_true", help="let the agent create and edit files under the root")
+        q.add_argument("-docs", action="append", default=[], help="another directory of manuals for search_docs")
+    return ap
+
+
+AGENTS = {"triage": triage, "lintfix": lintfix, "covclose": covclose}
+
+
+def main(argv=None, backend=None, make_backend=None):
+    ap = build_parser()
     a = ap.parse_args(argv)
     srv = mmcp.Server(a.root, a.bin, a.plugin, a.timeout)
     backend = backend or backend_from(a)
     logf = open(a.log, "a", encoding="utf-8") if a.log else None
     log = (lambda rec: (logf.write(json.dumps(rec, default=str) + "\n"), logf.flush())) if logf else None
+    if a.show:
+        log = _show(log)
     try:
-        r = {"triage": triage, "lintfix": lintfix, "covclose": covclose}[a.cmd](srv, backend, a, log)
+        if a.cmd in ("ask", "chat"):
+            r = (ask_main if a.cmd == "ask" else chat_main)(srv, backend, a, log, make_backend)
+        else:
+            r = AGENTS[a.cmd](srv, backend, a, log)
     except mmcp.ToolError as e:
         print(f"magent: {e}", file=sys.stderr)
         return 2
     r["model"] = getattr(backend, "model", type(backend).__name__)
     text = json.dumps(r, indent=1, default=str)
+    if a.cmd in ("ask", "chat"):
+        if a.report:
+            with open(a.report, "w", encoding="utf-8") as f:
+                f.write(text + "\n")
+        if a.cmd == "ask":
+            print(r["answer"])
+        if r["patch"]:
+            print(f"\nmagent: changed {', '.join(r['changed'])} (patch in the report, -o)", file=sys.stderr)
+        return 0
     if a.report:
         with open(a.report, "w", encoding="utf-8") as f:
             f.write(text + "\n")

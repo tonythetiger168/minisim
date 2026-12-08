@@ -1,6 +1,9 @@
 # Verification agents: `magent`
 
-`magent` runs three agents on the minisim engines. In each, a model proposes
+`magent ask` and `magent chat` are the general minisim agent: a request in
+plain language, in any language, and the agent drives the engines itself
+(next section). `magent` also runs three single-purpose agents on the minisim
+engines. In each, a model proposes
 and an engine decides: nothing the model writes is kept unless msim, mlint,
 mcov or mregress measures it as better, and the report gives those
 measurements, so a run can be scored without reading the model's prose.
@@ -26,6 +29,40 @@ report and prints its metrics, `-log turns.jsonl` records each model turn.
 
 `-effort` sets the Claude effort level (default `high`), `-max-steps` the
 number of model turns (default 40).
+
+## ask and chat: the general agent
+
+```sh
+magent ask "這個 testbench 為什麼失敗? tb/top_tb.sv" -show
+magent ask -write "lint rtl/ and fix what is safe, then rerun tests/smoke.list" -o run.json
+echo "summarise the coverage of cov/*.db" | magent ask -
+magent chat -write -api openai -base-url http://localhost:8000/v1 -model helioslm
+```
+
+One request (`ask`) or a conversation (`chat`, one line per request; `/patch`
+shows the changes so far, `/tools` the tools, `/exit` leaves). The model
+gets:
+
+- every tool `mmcp` lists in this installation: `msim_run`, `mlint_check`,
+  `mcov_report`, `mdebug_query`, `mregress_run`, `mplan_report`, `read_file`,
+  `minisim_info`, and plug-in tools such as the paid sign-off tools when they
+  are installed (each program checks its own licence);
+- `find_files`: glob plus an optional regex on the contents;
+- `search_docs`: BM25 over the minisim manuals (the msupport index), from
+  `docs/` in a source tree or `share/minisim/manuals` when installed; more
+  with `-docs DIR` or `$MINISIM_DOCS`;
+- `run_agent`: `triage`, `lintfix` or `covclose` below, as a sub-job with
+  its own model conversation, returning that agent's JSON report;
+- with `-write` only: `write_file` and `edit_file` (exact, unique
+  replacement), and `lintfix` sub-jobs apply their accepted edits.
+
+Without `-write` the agent cannot change a file; it shows a change as a diff
+in its answer. With `-write` every file it touches is remembered before the
+first change, and the report has the unified diff (`patch`), the files
+`changed` and each sub-job's metrics. `ask` prints the answer; `-o` saves the
+report; `-show` prints each tool call on stderr as it happens. The agent
+answers in the language of the request. It never runs a shell, and every
+path stays under `-root`.
 
 ## triage
 
