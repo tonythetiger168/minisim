@@ -204,6 +204,7 @@ foreach(c IN LISTS CASES)
   endif()
   if(c MATCHES "flatsub")
     set(ENV{MSIM_FLATSUBMIN} 0)   # outline the plain task bodies of a small process
+    set(ENV{MSIM_COLDMIN} 1)      # and compile every process function at -O0
   endif()
   # The slang AST freed before codegen (msim.cpp; on its own only past
   # 4 GB, e.g. XiangShan): nothing after it may read the AST.
@@ -215,6 +216,7 @@ foreach(c IN LISTS CASES)
   unset(ENV{MSIM_SPLITPIECE})
   unset(ENV{MSIM_EXECGB})
   unset(ENV{MSIM_FLATSUBMIN})
+  unset(ENV{MSIM_COLDMIN})
   unset(ENV{MSIM_COPIECE})
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0)
     message(FATAL_ERROR "${c}: exit ${r1} (interpreter) / ${r2} (-compile)\n${err}")
@@ -263,6 +265,11 @@ foreach(c IN LISTS CASES)
     list(LENGTH hits nh)
     if(NOT nh EQUAL 3)
       message(FATAL_ERROR "${c}: ${nh} task bodies outlined (expected 3: inc, twice, stop)")
+    endif()
+    string(REGEX MATCHALL "MSIM_O0 (static |inline )?(bool|int|void|Task) proc" cold "${gen}")
+    list(LENGTH cold nc)
+    if(nc LESS 3)
+      message(FATAL_ERROR "${c}: ${nc} process functions marked -O0 with MSIM_COLDMIN=1 (expected at least 3)")
     endif()
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on

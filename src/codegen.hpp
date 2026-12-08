@@ -397,6 +397,7 @@ public:
              "#include <cstring>\n"
              "#include <thread>\n\n"
              "#pragma GCC diagnostic ignored \"-Wunused-label\"\n\n"
+             "#ifdef __clang__\n#define MSIM_O0 __attribute__((optnone))\n#else\n#define MSIM_O0 __attribute__((optimize(\"O0\")))\n#endif\n"
              "static inline Val R(int s, bool sg) { Val v = S.get(s); v.sgn = sg; return v; }\n"
              "#define MSIMI(k) (*static_cast<const Instr*>(g_mixIns[k]))   // mixed mode: msim's instruction k\n"
              "#define SIGN(n) (n)   // a signal number (shared code moves it: refScan)\n"
@@ -930,6 +931,7 @@ public:
                     std::string().swap(chunks[i]);   // held once (XiangShan's cycle domain: gigabytes)
                     syms.insert(csyms[i].begin(), csyms[i].end());
                 }
+                coldO0(body);
                 std::string part = "#include \"design.hpp\"\n\n" + relocDecls(syms) + partDecls(body, hitems, howner) + "\n";
                 part += body;
                 std::string().swap(body);
@@ -948,7 +950,7 @@ public:
             for (auto& h : hitems) o << h.def;
             o << "\n" << relocAsm() << "\n" << globalCode;
         } else
-            for (auto& c : chunks) o << c;
+            for (auto& c : chunks) { coldO0(c); o << c; }
         o << cyc;
 
         if (cov)
@@ -3396,6 +3398,40 @@ private:
             } else r += t[i++];
         }
         return r;
+    }
+    // Process functions of 64 KB or more (MSIM_COLDMIN, in bytes; 0 = off) compile at
+    // -O0: they are testbench code that runs rarely, such as the per-tile
+    // reset tasks of OpenPiton's cmp_top monitors (24 of the 51 MB of 4x4
+    // parts, flattened task bodies of one always block), and gcc's
+    // optimizer spends most of a part's time on them: 4x4 parts 669 -> 468 s
+    // at -j4. Their run time is mostly kernel calls (S.set, waits) anyway.
+    // MSIM_O0 is defined in the header. Returns whether any function was marked.
+    static bool coldO0(std::string& body) {
+        static const size_t lim = [] { const char* e = std::getenv("MSIM_COLDMIN"); return e ? (size_t)std::strtoull(e, nullptr, 10) : (size_t)65536; }();
+        if (!lim || body.size() < lim) return false;
+        std::string out;
+        bool any = false;
+        size_t at = 0;
+        while (at < body.size()) {
+            size_t nl = body.find('\n', at);
+            size_t end = nl == std::string::npos ? body.size() : nl + 1;
+            std::string_view line(body.data() + at, end - at);
+            std::string_view l = line;
+            for (std::string_view k : {"static ", "inline "})
+                if (l.starts_with(k)) l.remove_prefix(k.size());
+            bool head = false;
+            for (const char* k : {"bool proc", "int proc", "void proc", "Task proc"})
+                if (l.starts_with(k)) head = true;
+            if (head && line.ends_with(") {\n")) {
+                size_t close = body.find("\n}\n", at);
+                size_t fnEnd = close == std::string::npos ? body.size() : close + 3;
+                if (fnEnd - at >= lim) { out += "MSIM_O0 "; any = true; }
+            }
+            out.append(line);
+            at = end;
+        }
+        if (any) body.swap(out);
+        return any;
     }
     static std::string relocDecls(const std::set<std::string>& syms) {
         std::string d, so, pv;
