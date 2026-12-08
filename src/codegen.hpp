@@ -1264,10 +1264,13 @@ public:
             }
             // A change from outside: actExt lists that signal for the next activity
             // pass (one process per signal, ranked before combAll).
-            for (int sg : actExt_) o << "    S.addComb(actExt, (const void*)(intptr_t)" << sg << ", {" << sg << "});\n";
-            o << "    S.fastComb = (int)S.combs.size();\n    S.addComb(combAll, nullptr, {";
-            for (size_t j = 0; j < ins.size(); j++) o << (j ? ", " : "") << ins[j];
-            o << "});\n";
+            // As tables: Rocket has a million of each, and a million lines of
+            // calls in one function ran the C++ compiler out of memory.
+            if (!actExt_.empty())
+                o << "    {\n" << intTable("AXS", actExt_) << "        for (int k = 0; k < " << actExt_.size()
+                  << "; k++) S.addComb(actExt, (const void*)(intptr_t)AXS[k], {AXS[k]});\n    }\n";
+            o << "    S.fastComb = (int)S.combs.size();\n    {\n" << intTable("CAI", ins)
+              << "        S.addComb(combAll, nullptr, std::vector<int>(CAI, CAI + " << ins.size() << "));\n    }\n";
         }
         if (!evDT_.empty()) {   // shareEv: each process's distances
             std::vector<int> v(evDT_.begin(), evDT_.end());
@@ -7310,10 +7313,12 @@ private:
                   << ", " << r0 << ", " << nr << "}";
             }
             o << "};\nstatic const uint32_t ARD[] = {" << (nr ? rd : "0") << "};\n";
-            o << "static uint64_t ASV[" << tsig.size() << "];\nstatic uint64_t ASX[" << tsig.size() << "];\nstatic uint64_t ASZ[" << tsig.size()
-              << "];\nstatic Val ASW[" << tsig.size() << "];\n";
+            // Each tracked signal's shadow, with its PSig pointer beside it (copied
+            // from AT once): a private signal's check touches one line, not four.
+            o << "struct ASh { PSig* p; const Val* q; uint64_t v, x, z; };\nstatic ASh ASH[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
             std::string src;
             size_t nsrc = 0, next = 0;
+            std::vector<std::pair<int, int>> srcP;   // (signal, t) of the scanned private signals
             std::string ext;
             actExt_.clear();
             // A clock (or the source of its copies) changes every cycle: checking it
@@ -7340,12 +7345,20 @@ private:
                     // A public signal no call or commit writes: something outside
                     // changes it, which wakes actExt (S.addComb below).
                     ext += (next ? "," : "") + std::to_string(t); next++; actExt_.push_back(sg);
-                } else if (scanAll || (other && !privSlot)) { src += (nsrc ? "," : "") + std::to_string(t); nsrc++; }
+                } else if (scanAll || (other && !privSlot)) {
+                    if (isPriv(sg)) srcP.push_back({sg, (int)t});
+                    else { src += (nsrc ? "," : "") + std::to_string(t); nsrc++; }
+                }
             }
+            // The private ones in a table of their own, in signal order, with
+            // their shadow beside the pointer: one sequential walk per pass
+            // (Rocket: 3000 of them on each of 374k passes, a third of the run
+            // through achk's scattered tables).
+            std::sort(srcP.begin(), srcP.end());
             if (std::getenv("MSIM_ACTSTAT")) {
                 size_t c[2][2][2] = {};   // [priv][slot][written]
                 for (size_t t = 0; t < tsig.size(); t++) c[isPriv(tsig[t])][slotSig[tsig[t]]][written[t] != 0]++;
-                std::fprintf(stderr, "act: %zu calls, %zu tracked, %zu scanned, %zu outside; priv/slot/written:", NC, tsig.size(), nsrc, next);
+                std::fprintf(stderr, "act: %zu calls, %zu tracked, %zu scanned, %zu outside; priv/slot/written:", NC, tsig.size(), nsrc + srcP.size(), next);
                 for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int d = 0; d < 2; d++) std::fprintf(stderr, " %d%d%d=%zu", a, b, d, c[a][b][d]);
                 std::fprintf(stderr, "\n");
                 int shown = 0;
@@ -7359,6 +7372,10 @@ private:
               << "];\nstatic uint32_t APN;\n"
                  "static inline void apend(long s) { if (s < 0 || s >= (long)(sizeof(ATS) / sizeof(ATS[0]))) return; const int32_t t = ATS[s]; if (t >= 0 && !APF[t]) { APF[t] = 1; APL[APN++] = (uint32_t)t; } }\n";
             o << "static const uint32_t ASRC[] = {" << (nsrc ? src : "0") << "};\nstatic const uint32_t ASRCN = " << nsrc << ";\n";
+            o << "static const uint32_t ASP[] = {";
+            for (size_t i = 0; i < srcP.size(); i++) o << (i ? (i % 32 ? "," : ",\n") : "") << srcP[i].second;
+            if (srcP.empty()) o << "0";
+            o << "};\nstatic const uint32_t ASPN = " << srcP.size() << ";\n";
             o << "static const uint32_t AEXL[] = {" << (next ? ext : "0") << "};\nstatic const uint32_t AEXN = " << next << ";\n";
             std::string co, cr;
             size_t nco = 0;
@@ -7378,10 +7395,12 @@ private:
                  "static void actExt(const void* c) { apend((long)(intptr_t)c); }\n"
                  // A tracked signal against its shadow: true (and the shadow updated) when it changed.
                  "static inline bool achk(uint32_t t) {\n"
+                 "    ASh& h = ASH[t];\n"
+                 "    if (h.p) { const PSig& q = *h.p; if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (h.q && h.q->hi.empty()) { const Val& q = *h.q; if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
                  "    const ATr& a = AT[t];\n"
-                 "    if (a.p) { const PSig& q = *a.p; if (q.v == ASV[t] && q.x == ASX[t] && q.z == ASZ[t]) return false; ASV[t] = q.v; ASX[t] = q.x; ASZ[t] = q.z; return true; }\n"
                  "    const Val& q = S.sigs[a.s].val;\n"
-                 "    if (a.w <= 64 && q.hi.empty()) { if (q.v == ASV[t] && q.x == ASX[t] && q.z == ASZ[t]) return false; ASV[t] = q.v; ASX[t] = q.x; ASZ[t] = q.z; return true; }\n"
+                 "    if (a.w <= 64 && q.hi.empty()) { if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
                  "    if (q == ASW[t] && q.w == ASW[t].w && q.real == ASW[t].real && q.str == ASW[t].str) return false;\n"
                  "    ASW[t] = q; return true;\n"
                  "}\n"
@@ -7392,8 +7411,12 @@ private:
                     "#define AQST(x) x\n" : "#define AQST(x)\n") <<
                  "static bool actQ() {\n"
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
+                 "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) { ASH[t].p = AT[t].p;"
+                 " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; } return true; }();\n"
+                 "    (void)ahInit;\n"
                  "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
                  "    for (uint32_t i = 0; i < AALWN; i++) CD[AALW[i]] = 1;\n"
+                 "    for (uint32_t i = 0; i < ASPN; i++) if (achk(ASP[i])) { amark(ASP[i]); AQST(AQ_src++;) }\n"
                  "    for (uint32_t i = 0; i < ASRCN; i++) if (achk(ASRC[i])) { amark(ASRC[i]); AQST(AQ_src++;) }\n"
                  "    if (!ACTOK) for (uint32_t i = 0; i < AEXN; i++) if (achk(AEXL[i])) amark(AEXL[i]);\n"
                  "    for (uint32_t i = 0; i < APN; i++) { const uint32_t t = APL[i]; APF[t] = 0; if (achk(t)) amark(t); }\n"
