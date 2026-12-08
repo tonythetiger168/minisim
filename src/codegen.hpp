@@ -7315,7 +7315,7 @@ private:
             o << "};\nstatic const uint32_t ARD[] = {" << (nr ? rd : "0") << "};\n";
             // Each tracked signal's shadow, with its PSig pointer beside it (copied
             // from AT once): a private signal's check touches one line, not four.
-            o << "struct ASh { PSig* p; uint64_t v, x, z; };\nstatic ASh ASH[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
+            o << "struct ASh { PSig* p; const Val* q; uint64_t v, x, z; };\nstatic ASh ASH[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
             std::string src;
             size_t nsrc = 0, next = 0;
             std::vector<std::pair<int, int>> srcP;   // (signal, t) of the scanned private signals
@@ -7372,9 +7372,9 @@ private:
               << "];\nstatic uint32_t APN;\n"
                  "static inline void apend(long s) { if (s < 0 || s >= (long)(sizeof(ATS) / sizeof(ATS[0]))) return; const int32_t t = ATS[s]; if (t >= 0 && !APF[t]) { APF[t] = 1; APL[APN++] = (uint32_t)t; } }\n";
             o << "static const uint32_t ASRC[] = {" << (nsrc ? src : "0") << "};\nstatic const uint32_t ASRCN = " << nsrc << ";\n";
-            o << "struct ASc { PSig* p; uint64_t v, x, z; uint32_t t; };\nstatic ASc ASP[] = {";
-            for (size_t i = 0; i < srcP.size(); i++) o << (i ? (i % 8 ? "," : ",\n") : "") << "{&P" << srcP[i].first << ",0,0,0," << srcP[i].second << "}";
-            if (srcP.empty()) o << "{nullptr,0,0,0,0}";
+            o << "static const uint32_t ASP[] = {";
+            for (size_t i = 0; i < srcP.size(); i++) o << (i ? (i % 32 ? "," : ",\n") : "") << srcP[i].second;
+            if (srcP.empty()) o << "0";
             o << "};\nstatic const uint32_t ASPN = " << srcP.size() << ";\n";
             o << "static const uint32_t AEXL[] = {" << (next ? ext : "0") << "};\nstatic const uint32_t AEXN = " << next << ";\n";
             std::string co, cr;
@@ -7385,11 +7385,6 @@ private:
             }
             cr += "," + std::to_string(nco);
             o << "static const uint32_t ACO[] = {" << (nco ? co : "0") << "};\nstatic const uint32_t ACR[] = {" << cr << "};\n";
-            // The calls' outputs with their shadows inline, in ACO order: checked
-            // after every call that ran, one sequential walk (see ASP).
-            o << "static ASc AOS[" << std::max<size_t>(nco, 1) << "];\n";
-            // The scanned public signals: their Val (up to 64 bits) and shadow.
-            o << "struct AVc { const Val* q; uint64_t v, x, z; uint32_t t; };\nstatic AVc AVS[" << std::max<size_t>(nsrc, 1) << "];\n";
             {
                 std::string al;
                 for (int c : always) al += (al.empty() ? "" : ",") + std::to_string(c);
@@ -7402,6 +7397,7 @@ private:
                  "static inline bool achk(uint32_t t) {\n"
                  "    ASh& h = ASH[t];\n"
                  "    if (h.p) { const PSig& q = *h.p; if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (h.q && h.q->hi.empty()) { const Val& q = *h.q; if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
                  "    const ATr& a = AT[t];\n"
                  "    const Val& q = S.sigs[a.s].val;\n"
                  "    if (a.w <= 64 && q.hi.empty()) { if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
@@ -7415,24 +7411,13 @@ private:
                     "#define AQST(x) x\n" : "#define AQST(x)\n") <<
                  "static bool actQ() {\n"
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
-                 "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) ASH[t].p = AT[t].p;"
-                 " for (uint32_t k = 0; k < ACR[ACN]; k++) { AOS[k].p = AT[ACO[k]].p; AOS[k].t = ACO[k]; }"
-                 " for (uint32_t i = 0; i < ASRCN; i++) { const ATr& a = AT[ASRC[i]]; AVS[i].q = a.w <= 64 ? &S.sigs[a.s].val : nullptr; AVS[i].t = ASRC[i]; } return true; }();\n"
+                 "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) { ASH[t].p = AT[t].p;"
+                 " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; } return true; }();\n"
                  "    (void)ahInit;\n"
                  "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
                  "    for (uint32_t i = 0; i < AALWN; i++) CD[AALW[i]] = 1;\n"
-                 "    for (uint32_t i = 0; i < ASPN; i++) {\n"
-                 "        ASc& e = ASP[i]; const PSig& q = *e.p;\n"
-                 "        if (__builtin_expect(q.v == e.v && q.x == e.x && q.z == e.z, 1)) continue;\n"
-                 "        e.v = q.v; e.x = q.x; e.z = q.z; const uint32_t t = e.t; ASH[t].v = q.v; ASH[t].x = q.x; ASH[t].z = q.z; amark(t); AQST(AQ_src++;)\n"
-                 "    }\n"
-                 "    for (uint32_t i = 0; i < ASRCN; i++) {\n"
-                 "        AVc& e = AVS[i];\n"
-                 "        if (!e.q || !e.q->hi.empty()) { if (achk(e.t)) { amark(e.t); AQST(AQ_src++;) } continue; }\n"
-                 "        const Val& q = *e.q;\n"
-                 "        if (__builtin_expect(q.v == e.v && q.x == e.x && q.z == e.z, 1)) continue;\n"
-                 "        e.v = q.v; e.x = q.x; e.z = q.z; ASH[e.t].v = q.v; ASH[e.t].x = q.x; ASH[e.t].z = q.z; amark(e.t); AQST(AQ_src++;)\n"
-                 "    }\n"
+                 "    for (uint32_t i = 0; i < ASPN; i++) if (achk(ASP[i])) { amark(ASP[i]); AQST(AQ_src++;) }\n"
+                 "    for (uint32_t i = 0; i < ASRCN; i++) if (achk(ASRC[i])) { amark(ASRC[i]); AQST(AQ_src++;) }\n"
                  "    if (!ACTOK) for (uint32_t i = 0; i < AEXN; i++) if (achk(AEXL[i])) amark(AEXL[i]);\n"
                  "    for (uint32_t i = 0; i < APN; i++) { const uint32_t t = APL[i]; APF[t] = 0; if (achk(t)) amark(t); }\n"
                  "    APN = 0;\n"
@@ -7442,13 +7427,7 @@ private:
                  "        AQST(AQ_run++;)\n"
                  "        QF[c]();\n"
                  "        if (cdirty) { ACTOK = false; AQST(AQ_bail++;) return false; }\n"
-                 "        for (uint32_t k = ACR[c]; k < ACR[c + 1]; k++) {\n"
-                 "            ASc& e = AOS[k];\n"
-                 "            if (!e.p) { if (achk(e.t)) amark(e.t); continue; }\n"
-                 "            const PSig& q = *e.p;\n"
-                 "            if (__builtin_expect(q.v == e.v && q.x == e.x && q.z == e.z, 1)) continue;\n"
-                 "            e.v = q.v; e.x = q.x; e.z = q.z; ASH[e.t].v = q.v; ASH[e.t].x = q.x; ASH[e.t].z = q.z; amark(e.t);\n"
-                 "        }\n"
+                 "        for (uint32_t k = ACR[c]; k < ACR[c + 1]; k++) if (achk(ACO[k])) amark(ACO[k]);\n"
                  "    }\n"
                  "    ACTOK = true;\n"
                  << (std::getenv("MSIM_ACTDBG") ?
@@ -7733,10 +7712,7 @@ private:
         o << actStatDef(true);
         o << "static void fcommit() { DAHEAD = false;" << (multi ? " dpend = false;" : "");
         if (actOn_)   // what this commit writes, for the next activity pass
-            // Only a register the commit changes (before the store below: the old
-            // value): most flops are stored every edge with the value they hold.
-            o << " for (uint32_t j = 0; j < C0N; j++) { const PSig& p = *C0L[j].p; const uint64_t m = C0L[j].m;"
-                 " if (((p.v & m) ^ C0L[j].v) | ((p.x | p.z) & m)) apend(C0L[j].p - PA); }"
+            o << " for (uint32_t j = 0; j < C0N; j++) apend(C0L[j].p - PA);"
                  " for (uint32_t j = 0; j < C1N; j++) apend(C1L[j].s);"
                  " if (CLOVF) ACTOK = false; else for (uint32_t j = 0; j < CN; j++) apend(CTAB[CL[j]].sig);";
         o << " const bool obs = S.observed;"
