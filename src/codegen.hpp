@@ -8387,6 +8387,43 @@ private:
             f(x.start, x.at, x.e, x.n, x.kind);
         }
     }
+    // A template's text: each number of nt in slot k moved by its merged
+    // distance (merged[slot[k]] >= 0: "+ D<m>", tables for array shapes,
+    // argument lists and, with lits, literals).
+    std::string evSubst(const std::string& nt, const std::vector<int>& slot, const std::vector<int>& merged, bool lits) {
+        std::string r;
+        r.reserve(nt.size() + nt.size() / 4);
+        size_t last = 0, k = 0;
+        evScan(nt, [&](size_t start, size_t, size_t e, long long n, int kind) {
+            const int m = merged[(size_t)slot[k]];
+            if (kind >= kEvStrKind && m >= 0) {
+                r.append(nt, last, start - last);
+                const std::string Dm = " + D" + std::to_string(m);
+                if (kind == kEvStrKind) { r += "SLIT[" + std::to_string(n) + Dm + "]"; usesSLIT_ = true; }
+                else if (kind == kEvHexKind) r += "(" + nt.substr(start, e - start) + " + (uint64_t)(int64_t)(" + Dm.substr(3) + "))";
+                else if (kind == kEvETKind) { r += "(*ETT[" + std::to_string(n) + Dm + "])"; usesETT_ = true; }
+                else { r += "WVL" + std::to_string(kind - kEvWVKind) + "[" + std::to_string(n) + Dm + "]"; usesWVL_.insert(kind - kEvWVKind); }
+                k++;
+                last = e;
+                return;
+            }
+            if (kind == 2 && m >= 0) {
+                r.append(nt, last, start - last);
+                r += "(*AST[" + std::to_string(n) + " + D" + std::to_string(m) + "])";
+            } else if (kind == kEvArgKind && m >= 0) {
+                r.append(nt, last, start - last);
+                r += "(*AAT[" + std::to_string(n) + " + D" + std::to_string(m) + "])";
+                usesAAT_ = true;
+            } else {
+                r.append(nt, last, e - last);
+                if (m >= 0) r += " + D" + std::to_string(m);
+            }
+            k++;
+            last = e;
+        }, lits);
+        r.append(nt, last, std::string::npos);
+        return r;
+    }
     const bool noShareArr_ = std::getenv("MSIM_NOSHAREARR") != nullptr;
     const bool noShareLit_ = std::getenv("MSIM_NOSHARELIT") != nullptr;   // coroutines: share only those with the same literals
     void shareEv(std::vector<EvUnit>& us, std::vector<std::string>& chunks) {
@@ -8484,37 +8521,7 @@ private:
             for (int k = 0; k < nd; k++) decl += (k ? ", D" : " const int D") + std::to_string(k) + " = D_[" + std::to_string(k) + "]";
             if (nd) decl += ";";
             const std::string& nt = norm[t.u];
-            std::string r;
-            r.reserve(nt.size() + nt.size() / 4);
-            size_t last = 0, k = 0;
-            evScan(nt, [&](size_t start, size_t, size_t e, long long n, int kind) {
-                const int m = merged[(size_t)t.slot[k]];
-                if (kind >= kEvStrKind && m >= 0) {
-                    r.append(nt, last, start - last);
-                    const std::string Dm = " + D" + std::to_string(m);
-                    if (kind == kEvStrKind) { r += "SLIT[" + std::to_string(n) + Dm + "]"; usesSLIT_ = true; }
-                    else if (kind == kEvHexKind) r += "(" + nt.substr(start, e - start) + " + (uint64_t)(int64_t)(" + Dm.substr(3) + "))";
-                    else if (kind == kEvETKind) { r += "(*ETT[" + std::to_string(n) + Dm + "])"; usesETT_ = true; }
-                    else { r += "WVL" + std::to_string(kind - kEvWVKind) + "[" + std::to_string(n) + Dm + "]"; usesWVL_.insert(kind - kEvWVKind); }
-                    k++;
-                    last = e;
-                    return;
-                }
-                if (kind == 2 && m >= 0) {
-                    r.append(nt, last, start - last);
-                    r += "(*AST[" + std::to_string(n) + " + D" + std::to_string(m) + "])";
-                } else if (kind == kEvArgKind && m >= 0) {
-                    r.append(nt, last, start - last);
-                    r += "(*AAT[" + std::to_string(n) + " + D" + std::to_string(m) + "])";
-                    usesAAT_ = true;
-                } else {
-                    r.append(nt, last, e - last);
-                    if (m >= 0) r += " + D" + std::to_string(m);
-                }
-                k++;
-                last = e;
-            }, us[t.u].co && !noShareLit_);
-            r.append(nt, last, std::string::npos);
+            std::string r = evSubst(nt, t.slot, merged, us[t.u].co && !noShareLit_);
             std::string out;
             out.reserve(r.size() + 4096);
             for (size_t i = 0; i < r.size();) {
@@ -8545,6 +8552,150 @@ private:
         if (std::getenv("MSIM_WHYSHARE"))
             std::fprintf(stderr, "shared event code: %zu of %zu bytes are calls to another instance's copy\n", evSaved_, evTotal_);
     }
+
+    // The flat subroutines of one process (emitProc) that differ only in
+    // signal numbers, array shapes, argument lists and literals share one
+    // function, as shareEv does for processes: OpenPiton's cmp_top monitors
+    // call one reset task per tile from one always block, 16 KB to 500 KB
+    // each, the same code on each tile's signals. The template takes its
+    // distances from a table; each subroutine stays a function of its own
+    // name that calls it. MSIM_NOSHAREFLAT=1: off.
+    static std::string fname0(int n, int q) { return "proc" + std::to_string(n) + "_s" + std::to_string(q); }
+    void shareFlat(int n, const std::vector<int>& qs, std::vector<std::string>& fs) {
+        static const bool off = std::getenv("MSIM_NOSHAREFLAT") != nullptr;
+        static const size_t minB = [] { const char* e = std::getenv("MSIM_SHAREFLATMIN"); return e ? (size_t)std::strtoull(e, nullptr, 10) : (size_t)4096; }();
+        if (off || fs.size() < 2) return;
+        auto idc = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+        struct Tpl { size_t k; std::vector<long long> num; std::vector<int> slot; int nslot = 0; std::vector<std::pair<size_t, std::vector<long long>>> mem; std::string nt; };
+        std::vector<Tpl> tpls;
+        std::unordered_map<std::string, std::vector<size_t>> byShape;
+        std::vector<std::vector<std::string>> calls(fs.size());   // each one's F_ table
+        constexpr int kTries = 16;
+        for (size_t k = 0; k < fs.size(); k++) {
+            const std::string& f = fs[k];
+            if (f.size() < minB) continue;
+            // The body without its first line (the name), labels p<q>_ as pT_.
+            size_t b = f.find('\n');
+            if (b == std::string::npos) continue;
+            // Calls of other flat subroutines (each tile's own) as F_[j](),
+            // j in order of first call: the template calls them through its
+            // member's table.
+            const std::string lab = "p" + std::to_string(qs[k]) + "_", sub = "proc" + std::to_string(n) + "_s";
+            std::string norm;
+            norm.reserve(f.size());
+            std::vector<std::string> callees;
+            for (size_t i = b + 1; i < f.size();) {
+                if (f.compare(i, lab.size(), lab) == 0 && !idc(f[i - 1])) { norm += "pT_"; i += lab.size(); continue; }
+                if (f.compare(i, sub.size(), sub) == 0 && !idc(f[i - 1])) {
+                    size_t e = i + sub.size();
+                    while (e < f.size() && std::isdigit((unsigned char)f[e])) e++;
+                    if (e > i + sub.size() && e < f.size() && f[e] == '(') {
+                        std::string nm = f.substr(i, e - i);
+                        size_t j = std::find(callees.begin(), callees.end(), nm) - callees.begin();
+                        if (j == callees.size()) callees.push_back(nm);
+                        norm += "F_[" + std::to_string(j) + "]";
+                        i = e;
+                        continue;
+                    }
+                }
+                norm += f[i++];
+            }
+            norm = tmpCanon(norm);
+            calls[k] = std::move(callees);
+            std::string shape;
+            std::vector<long long> num;
+            std::vector<int> kinds;
+            bool ok = true;
+            size_t last = 0;
+            evScan(norm, [&](size_t, size_t at, size_t e, long long v, int kind) {
+                if (kind != 0 && kind < kEvArgKind && (kind != 2 || noShareArr_)) ok = false;
+                shape += refPiece(norm.substr(last, at - last));
+                shape += kind == 2 ? '\x02' : kind >= kEvArgKind ? '\x03' : '\x01';
+                if (kind >= kEvArgKind) shape += std::to_string(kind) + '\x03';
+                num.push_back(v);
+                kinds.push_back(kind);
+                last = e;
+            }, !noShareLit_);
+            shape += refPiece(norm.substr(last));
+            if (std::getenv("MSIM_WHYFLAT")) std::fprintf(stderr, "flat %s: %zu bytes ok=%d refs=%zu shape=%zx\n", fname0(n, qs[k]).c_str(), f.size(), (int)ok, num.size(), std::hash<std::string>{}(shape));
+            if (!ok || num.empty()) continue;
+            auto& cand = byShape[shape];
+            bool placed = false;
+            for (size_t c = 0; c < cand.size() && c < (size_t)kTries && !placed; c++) {
+                Tpl& t = tpls[cand[c]];
+                std::vector<long long> D((size_t)t.nslot, 0);
+                std::vector<char> set((size_t)t.nslot, 0);
+                bool good = true;
+                for (size_t j = 0; j < num.size() && good; j++) {
+                    int sl = t.slot[j];
+                    long long d = (long long)((unsigned long long)num[j] - (unsigned long long)t.num[j]);
+                    if (d < INT32_MIN || d > INT32_MAX) good = false;
+                    else if (!set[(size_t)sl]) { set[(size_t)sl] = 1; D[(size_t)sl] = d; }
+                    else good = D[(size_t)sl] == d;
+                }
+                if (!good) continue;
+                t.mem.push_back({k, std::move(D)});
+                placed = true;
+            }
+            if (placed || cand.size() >= (size_t)kTries) continue;
+            Tpl t;
+            t.k = k;
+            t.num = num;
+            std::map<std::pair<int, long long>, int> slotOf;
+            for (size_t j = 0; j < num.size(); j++) {
+                auto [it, fresh] = slotOf.try_emplace({kinds[j], num[j]}, (int)slotOf.size());
+                t.slot.push_back(it->second);
+            }
+            t.nslot = (int)slotOf.size();
+            t.nt = std::move(norm);
+            cand.push_back(tpls.size());
+            tpls.push_back(std::move(t));
+        }
+        auto fname = [&](size_t k) { return "proc" + std::to_string(n) + "_s" + std::to_string(qs[k]); };
+        for (auto& t : tpls) {
+            if (t.mem.empty()) continue;
+            std::vector<int> merged((size_t)t.nslot, -1), rep;
+            std::map<std::vector<long long>, int> cols;
+            for (int sl = 0; sl < t.nslot; sl++) {
+                std::vector<long long> col;
+                bool zero = true;
+                for (auto& [u, d] : t.mem) { col.push_back(d[(size_t)sl]); zero &= d[(size_t)sl] == 0; }
+                if (zero) continue;
+                auto [it, fresh] = cols.try_emplace(col, (int)rep.size());
+                if (fresh) rep.push_back(sl);
+                merged[(size_t)sl] = it->second;
+            }
+            const int nd = (int)rep.size();
+            const std::string tn = "proc" + std::to_string(n) + "_t" + std::to_string(qs[t.k]);
+            const bool hasF = !calls[t.k].empty();
+            std::string tf = "static bool " + tn + "(const int* D_" + (hasF ? ", bool (*const* F_)()" : "") + ") {\n   ";
+            for (int m = 0; m < nd; m++) tf += (m ? ", D" : " const int D") + std::to_string(m) + " = D_[" + std::to_string(m) + "]";
+            tf += nd ? ";\n" : " (void)D_;\n";
+            tf += evSubst(t.nt, t.slot, merged, !noShareLit_);
+            tf += "\n";
+            std::string().swap(t.nt);
+            auto wrap = [&](size_t k, const std::vector<long long>* d) {
+                std::string w = "static bool " + fname(k) + "() {", fa;
+                if (hasF) {
+                    w += " static bool (*const f[])() = {";
+                    for (size_t j = 0; j < calls[k].size(); j++) w += (j ? ", " : "") + calls[k][j];
+                    w += "};";
+                    fa = ", f";
+                }
+                if (nd) {
+                    w += " static const int d[] = {";
+                    for (int m = 0; m < nd; m++) w += (m ? ", " : "") + std::to_string(d ? (*d)[(size_t)rep[(size_t)m]] : 0);
+                    w += "}; return " + tn + "(d" + fa + "); }\n\n";
+                } else
+                    w += " return " + tn + "(nullptr" + fa + "); }\n\n";
+                return w;
+            };
+            fs[t.k] = tf + wrap(t.k, nullptr);
+            for (auto& [k, d] : t.mem) fs[k] = wrap(k, &d);
+            flatShared_ += t.mem.size();
+        }
+    }
+    size_t flatShared_ = 0;
 
     // A combinational process: its leading Assign instructions as a function.
     void emitComb(std::ostream& o, int n, const Prog& p, const std::string& kind) {
@@ -9084,11 +9235,16 @@ private:
                 }
                 for (size_t q = 1; q < progs.size(); q++) if (!done[q]) flat[q] = 0;
             }
-            for (int q : order) {
-                std::string f = "static bool " + fname(q) + "() {\n" + resolve(bodies[(size_t)q], "return true;") + "}\n\n";
-                f = replaceAll(std::move(f), "co_return;", "return true;");
-                f = replaceAll(std::move(f), " goto ret;", " return false;");
-                flatSubs_.push_back(std::move(f));
+            {
+                std::vector<std::string> fs;
+                for (int q : order) {
+                    std::string f = "static bool " + fname(q) + "() {\n" + resolve(bodies[(size_t)q], "return true;") + "}\n\n";
+                    f = replaceAll(std::move(f), "co_return;", "return true;");
+                    f = replaceAll(std::move(f), " goto ret;", " return false;");
+                    fs.push_back(std::move(f));
+                }
+                shareFlat(n, order, fs);
+                for (auto& f : fs) flatSubs_.push_back(std::move(f));
             }
             for (size_t q = 0; q < progs.size(); q++)
                 if (!flat[q]) o << resolve(bodies[q], "co_return;");

@@ -19,6 +19,8 @@ set(CASES
   "examples/tasks.sv"
   "examples/autotask.sv"
   "examples/flatsub.sv"
+  "examples/flatshare.sv"
+  "-cfiles 3 examples/flatshare.sv"
   "examples/coseg.sv"
   "-no-cycle examples/coshare.sv"
   "-no-cycle -cfiles 3 examples/coshare.sv"
@@ -206,6 +208,10 @@ foreach(c IN LISTS CASES)
     set(ENV{MSIM_FLATSUBMIN} 0)   # outline the plain task bodies of a small process
     set(ENV{MSIM_COLDMIN} 1)      # and compile every process function at -O0
   endif()
+  if(c MATCHES "flatshare")
+    set(ENV{MSIM_FLATSUBMIN} 0)     # outline the tasks of a small process
+    set(ENV{MSIM_SHAREFLATMIN} 0)   # and share the same-shaped ones however small
+  endif()
   # The slang AST freed before codegen (msim.cpp; on its own only past
   # 4 GB, e.g. XiangShan): nothing after it may read the AST.
   set(ENV{MSIM_FREEAST} 1)
@@ -217,6 +223,7 @@ foreach(c IN LISTS CASES)
   unset(ENV{MSIM_EXECGB})
   unset(ENV{MSIM_FLATSUBMIN})
   unset(ENV{MSIM_COLDMIN})
+  unset(ENV{MSIM_SHAREFLATMIN})
   unset(ENV{MSIM_COPIECE})
   if(NOT r1 EQUAL 0 OR NOT r2 EQUAL 0)
     message(FATAL_ERROR "${c}: exit ${r1} (interpreter) / ${r2} (-compile)\n${err}")
@@ -270,6 +277,19 @@ foreach(c IN LISTS CASES)
     list(LENGTH cold nc)
     if(nc LESS 3)
       message(FATAL_ERROR "${c}: ${nc} process functions marked -O0 with MSIM_COLDMIN=1 (expected at least 3)")
+    endif()
+  endif()
+  if(c MATCHES "flatshare")
+    file(GLOB fsrc ${OUT}/c${n}/*.cpp)
+    set(gen "")
+    foreach(f ${fsrc})
+      file(READ ${f} t)
+      string(APPEND gen "${t}")
+    endforeach()
+    string(REGEX MATCHALL "return proc[0-9a-z_]+\\(d\\);" hits "${gen}")   # split builds name functions by hash
+    list(LENGTH hits nh)
+    if(NOT nh EQUAL 3)
+      message(FATAL_ERROR "${c}: ${nh} reset tasks call a shared template (expected 3)")
     endif()
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
