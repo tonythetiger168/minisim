@@ -8428,8 +8428,22 @@ private:
             if (kind >= kEvStrKind && m >= 0) {
                 r.append(nt, last, start - last);
                 const std::string Dm = " + D" + std::to_string(m);
-                if (kind == kEvStrKind) { r += "SLIT[" + std::to_string(n) + Dm + "]"; usesSLIT_ = true; }
-                else if (kind == kEvHexKind) r += "(" + nt.substr(start, e - start) + " + (uint64_t)(int64_t)(" + Dm.substr(3) + "))";
+                // val()'s literals inside captureless lambdas (a string
+                // cached in a static, a real) now read D<m>: capture it, and
+                // a string is no longer the same in every call.
+                auto capture = [&](const std::string& was, const std::string& now) {
+                    if (r.size() >= was.size() && r.compare(r.size() - was.size(), was.size(), was) == 0)
+                        r.replace(r.size() - was.size(), was.size(), now);
+                };
+                if (kind == kEvStrKind) {
+                    capture("([]{ static const Val v = [] { Val s = mkstr(", "([&]{ const Val v = [&] { Val s = mkstr(");
+                    r += "SLIT[" + std::to_string(n) + Dm + "]";
+                    usesSLIT_ = true;
+                }
+                else if (kind == kEvHexKind) {
+                    capture("([]{ Val v{", "([&]{ Val v{");
+                    r += "(" + nt.substr(start, e - start) + " + (uint64_t)(int64_t)(" + Dm.substr(3) + "))";
+                }
                 else if (kind == kEvETKind) { r += "(*ETT[" + std::to_string(n) + Dm + "])"; usesETT_ = true; }
                 else { r += "WVL" + std::to_string(kind - kEvWVKind) + "[" + std::to_string(n) + Dm + "]"; usesWVL_.insert(kind - kEvWVKind); }
                 k++;
