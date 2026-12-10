@@ -429,6 +429,12 @@ J
 "$MVPLAT" "$E/hello.elf" -harts 2 -disk "$E/hello.elf" -net user -vcon -dump-dtb board.dtb > dtb.out 2>&1; rc=$?
 if [ $rc = 0 ] && [ "$(od -An -tx1 -N4 board.dtb | tr -d ' ')" = d00dfeed ]; then ok "-dump-dtb writes a device tree blob"
 else bad "-dump-dtb (exit $rc)"; fi
+# /chosen/rng-seed gives Linux its first entropy (fixed bytes by default).
+"$MVPLAT" "$E/hello.elf" -rng-seed 00112233445566778899aabbccddeeff -dump-dtb seed.dtb > /dev/null 2>&1
+"$MVPLAT" "$E/hello.elf" -rng-seed none -dump-dtb noseed.dtb > /dev/null 2>&1
+if grep -q rng-seed board.dtb && od -An -tx1 seed.dtb | tr -d ' \n' | grep -q 00112233445566778899aabbccddeeff && ! grep -q rng-seed noseed.dtb \
+   && ! "$MVPLAT" "$E/hello.elf" -rng-seed 123 -q > /dev/null 2>&1; then ok "-rng-seed sets /chosen/rng-seed (hex, none; odd hex refused)"
+else bad "-rng-seed"; fi
 
 # AArch64 (tests/vplat/a64, built by its build.sh): the built-in arm board
 # is chosen from the ELF's machine.

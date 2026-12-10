@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <sstream>
 
 #include "parallel.hpp"
@@ -138,6 +139,8 @@ void usage() {
         "  -net dgram:LOCAL,REMOTE  a virtio-net interface on Unix datagram sockets: frames\n"
         "                     go to REMOTE, and come in on LOCAL (another platform's link)\n"
         "  -net-pcap FILE     write the first interface's frames to a pcap file\n"
+        "  -rng-seed HEX|random|none  RISC-V, AArch64: /chosen/rng-seed in the device tree,\n"
+        "                     entropy for the kernel's random numbers (default: 32 fixed bytes)\n"
         "  -nic user|dgram:LOCAL,REMOTE  x86-64: an Intel 82574L Ethernet adapter on PCI\n"
         "                     (drivers in Windows and Linux); repeatable, up to 4\n"
         "  -net-fwd [HOST:]PORT:GUESTPORT  x86-64: TCP connections to PORT on the host\n"
@@ -160,7 +163,8 @@ struct Options {
     std::string platform, elf, trace, input;
     std::string bios, biosVars, kernel, initrd, append, dtb, dumpDtb;
     std::vector<std::string> disks, nets;
-    std::vector<std::string> nics, netFwd;  // x86-64: Intel 82574L adapters (back ends); TCP ports forwarded to the guest
+    std::vector<std::string> nics, netFwd;
+    std::string rngSeed;  // -rng-seed: HEX, random, none (default: fixed bytes)  // x86-64: Intel 82574L adapters (back ends); TCP ports forwarded to the guest
     std::string netPcap;
     bool vcon = false;
     std::string mmu;
@@ -513,6 +517,37 @@ void build(Machine& m, const json::Value& pl, const fs::path& dir, const Options
     }
 }
 
+// The bytes of /chosen/rng-seed: entropy the kernel's random number
+// generator starts from, as other boot loaders and virtual platforms give
+// it (without it Linux spends its boot collecting timer jitter). By
+// default 32 fixed bytes, so a run is the same every time; -rng-seed takes
+// HEX (an even number of digits), "random" (from the host) or "none".
+std::vector<uint8_t> rngSeed(const Options& o) {
+    std::vector<uint8_t> v;
+    if (o.rngSeed == "none") return v;
+    if (o.rngSeed == "random") {
+        std::random_device rd;
+        for (int i = 0; i < 32; i++) v.push_back((uint8_t)rd());
+        return v;
+    }
+    if (!o.rngSeed.empty()) {
+        const std::string& h = o.rngSeed;
+        if (h.size() % 2 || h.size() > 1024 || h.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            throw std::runtime_error("-rng-seed wants hex digits (an even number), random or none, not '" + h + "'");
+        for (size_t i = 0; i < h.size(); i += 2) v.push_back((uint8_t)std::stoul(h.substr(i, 2), nullptr, 16));
+        return v;
+    }
+    uint64_t x = 0x6d76706c61740001ull;  // splitmix64 from a fixed start
+    for (int i = 0; i < 4; i++) {
+        uint64_t z = (x += 0x9e3779b97f4a7c15ull);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        z ^= z >> 31;
+        for (int k = 0; k < 8; k++) v.push_back((uint8_t)(z >> 8 * k));
+    }
+    return v;
+}
+
 std::vector<uint8_t> readFile(const std::string& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) throw std::runtime_error("cannot read " + path);
@@ -591,6 +626,7 @@ bool bootOs(Machine& m, const Options& o) {
     BootArgs args;
     args.bootargs = o.append;
     args.mmu = g_mmu;
+    args.rngSeed = rngSeed(o);
     std::vector<uint8_t> initrd;
     if (!o.initrd.empty()) {
         initrd = readFile(o.initrd);
@@ -732,6 +768,7 @@ int main(int argc, char** argv) {
         else if (s == "-no-reboot") o.noReboot = true;
         else if (s == "-net") o.nets.push_back(next("user or dgram:LOCAL,REMOTE"));
         else if (s == "-net-pcap") o.netPcap = next("a file");
+        else if (s == "-rng-seed") { o.rngSeed = next("HEX, random or none"); try { rngSeed(o); } catch (std::exception& e) { std::cerr << "mvplat: " << e.what() << "\n"; return 2; } }
         else if (s == "-nic") o.nics.push_back(next("user or dgram:LOCAL,REMOTE"));
         else if (s == "-net-fwd") o.netFwd.push_back(next("[HOST:]PORT:GUESTPORT"));
         else if (s == "-vcon") o.vcon = true;
