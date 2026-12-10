@@ -98,6 +98,7 @@ set(CASES
   "-x-assign 0 -x-initial 0 examples/twostore.sv"
   "examples/dirmark.sv"
   "-x-assign 0 -x-initial 0 examples/dirmark.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/dirmark.sv"
   "-x-assign 0 -x-initial 0 examples/procorder.sv"
   "-x-assign 0 -x-initial 0 examples/parpub.sv"
   "examples/manygroups.sv"
@@ -254,6 +255,18 @@ foreach(c IN LISTS CASES)
     list(LENGTH hits nh)
     if(NOT nh EQUAL 1 OR NOT gen MATCHES "SLIT|AAT\\[")
       message(FATAL_ERROR "${c}: ${nh} shared coroutines (expected 1, with its literals as slots)")
+    endif()
+  endif()
+  # -2state-only: a private signal is 8 bytes (its value), the output the same.
+  if(c MATCHES "-2state-only")
+    file(GLOB psrc ${OUT}/c${n}/*.cpp ${OUT}/c${n}/*.hpp)
+    set(gen "")
+    foreach(f ${psrc})
+      file(READ ${f} t)
+      string(APPEND gen "${t}")
+    endforeach()
+    if(NOT gen MATCHES "static_assert\\(sizeof\\(PSig\\) == 8\\)")
+      message(FATAL_ERROR "${c}: private signals are not 8 bytes")
     endif()
   endif()
   # Same-shaped monitors with their own string literals (firtool's
