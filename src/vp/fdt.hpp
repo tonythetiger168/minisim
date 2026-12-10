@@ -96,6 +96,7 @@ struct BootArgs {
     std::string bootargs;
     uint64_t initrdStart = 0, initrdEnd = 0;  // both 0: no initrd
     std::string mmu = "sv39";                 // RV64: the largest paging mode offered
+    std::vector<uint8_t> rngSeed;             // /chosen/rng-seed (none if empty)
 };
 
 inline std::string hexName(const std::string& node, uint64_t a) {
@@ -126,6 +127,7 @@ inline std::vector<uint8_t> makeDeviceTree(const Bus& bus, unsigned harts, bool 
     f.begin("chosen");
     if (!boot.bootargs.empty()) f.propStr("bootargs", {boot.bootargs});
     if (!stdoutPath.empty()) f.propStr("stdout-path", {stdoutPath});
+    if (!boot.rngSeed.empty()) f.prop("rng-seed", boot.rngSeed);
     if (boot.initrdEnd > boot.initrdStart) {
         f.propU64("linux,initrd-start", boot.initrdStart);
         f.propU64("linux,initrd-end", boot.initrdEnd);

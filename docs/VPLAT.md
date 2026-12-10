@@ -513,6 +513,7 @@ for it.
 | `-net user`, `-net dgram:LOCAL,REMOTE`, `-net-pcap FILE` | a virtio-net interface and its back end; record its frames (see "Networks") |
 | `-profile FILE` | profile (`-`: stdout) *(extension)* |
 | `-nic user\|dgram:LOCAL,REMOTE`, `-net-fwd [HOST:]PORT:GUESTPORT` | x86-64: an Intel 82574L Ethernet adapter; TCP ports forwarded to the guest (see "x86-64") |
+| `-rng-seed HEX\|random\|none` | RISC-V, AArch64: `/chosen/rng-seed` in the device tree, the entropy the kernel's random number generator starts from. Default: 32 fixed bytes, so runs repeat; without a seed Linux spends much of its boot collecting timer jitter (about half the instructions of an Ubuntu 6.8 boot to a shell) |
 | `-vnc [HOST:]PORT` | x86-64: a VNC server for the display, keyboard and mouse (see "x86-64") |
 | `-gdb PORT`, `-gdb-portfile FILE` | gdb server *(extension)* |
 | `-save FILE`, `-restore FILE` | checkpoints *(extension)* |

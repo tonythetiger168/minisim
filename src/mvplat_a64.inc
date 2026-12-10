@@ -207,7 +207,8 @@ void buildA64(A64Board& b, const json::Value& pl, const fs::path& dir, const Opt
 
 // The device tree Linux's arm64 kernel reads (the bindings in its
 // Documentation/devicetree, the shape of QEMU's virt board).
-std::vector<uint8_t> a64DeviceTree(A64Board& b, const std::string& bootargs, uint64_t initrdStart, uint64_t initrdEnd) {
+std::vector<uint8_t> a64DeviceTree(A64Board& b, const std::string& bootargs, uint64_t initrdStart, uint64_t initrdEnd,
+                                   const std::vector<uint8_t>& seed = {}) {
     a64::Machine& m = b.m;
     Fdt f;
     const uint32_t GIC = 1, CLK = 2;
@@ -325,6 +326,7 @@ std::vector<uint8_t> a64DeviceTree(A64Board& b, const std::string& bootargs, uin
     f.begin("chosen");
     if (!bootargs.empty()) f.propStr("bootargs", {bootargs});
     if (!stdoutPath.empty()) f.propStr("stdout-path", {stdoutPath});
+    if (!seed.empty()) f.prop("rng-seed", seed);
     if (initrdEnd) {
         f.propU64("linux,initrd-start", initrdStart);
         f.propU64("linux,initrd-end", initrdEnd);
@@ -366,7 +368,7 @@ int runA64(const Options& o, const std::string& text, const fs::path& dir) {
     uint64_t dtbAddr = 0;
     auto placeDtb = [&](uint64_t above) {
         // the device tree at the top of the first RAM, the initrd below it
-        std::vector<uint8_t> probe = a64DeviceTree(b, o.append, 1, initrd.empty() ? 0 : 1);
+        std::vector<uint8_t> probe = a64DeviceTree(b, o.append, 1, initrd.empty() ? 0 : 1, rngSeed(o));
         const uint64_t end = ram->base + std::min<uint64_t>(ram->size, 0x40000000ull);
         dtbAddr = (end - probe.size() - 64) & ~0xfffull;
         uint64_t is = 0, ie = 0;
@@ -376,7 +378,7 @@ int runA64(const Options& o, const std::string& text, const fs::path& dir) {
             pokeA64(m, is, initrd.data(), initrd.size());
             ie = is + initrd.size();
         }
-        std::vector<uint8_t> dtb = o.dtb.empty() ? a64DeviceTree(b, o.append, is, ie) : readFile(o.dtb);
+        std::vector<uint8_t> dtb = o.dtb.empty() ? a64DeviceTree(b, o.append, is, ie, rngSeed(o)) : readFile(o.dtb);
         if (!o.dumpDtb.empty()) {
             std::ofstream out(o.dumpDtb, std::ios::binary);
             out.write((const char*)dtb.data(), (std::streamsize)dtb.size());

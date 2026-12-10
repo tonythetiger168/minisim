@@ -7,6 +7,9 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Added
+- mvplat puts `/chosen/rng-seed` in the RISC-V and AArch64 device trees (`-rng-seed HEX|random|none`, default 32 fixed bytes). Linux no longer gathers its first entropy from timer jitter: an Ubuntu 6.8 RISC-V boot to a shell runs about half the instructions and is 1.4x to 1.7x faster than QEMU at 1, 2 and 4 harts.
+
 ## [0.1.0] - 2026-12-10
 
 First tagged release: everything merged to `main` up to 2026-12-10 (spec
