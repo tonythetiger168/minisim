@@ -653,6 +653,10 @@ public:
             size_t np = 0;
             for (size_t x = 0; x < priv_.size(); x++) if (priv_[x]) np = x + 1;
             o << SV << "PSig PA[" << std::max<size_t>(np, 1) << "];\n";
+            // Direct NBAs that changed a register (PDM, see directNba): actQ
+            // checks these instead of scanning every direct register.
+            o << SV << "uint8_t PDF[" << std::max<size_t>(np, 1) << "];\n" << SV << "uint32_t PDL[" << std::max<size_t>(np, 1) << "];\n" << SV << "uint32_t PDN;\n"
+                 "#define PDM(p) do { const uint32_t ix_ = (uint32_t)(&(p) - PA); if (!PDF[ix_]) { PDF[ix_] = 1; PDL[PDN++] = ix_; } } while (0)\n";
             for (size_t x = 0; x < priv_.size(); x++)
                 if (priv_[x]) o << SV << "PSig& P" << x << " = PA[" << x << "];\n";
             // A variable known before time 0 (CodegenSig::init: -x-initial 0, an
@@ -2145,6 +2149,8 @@ private:
     int fxWDepth_ = 0;
     bool actOn_ = false;   // the cycle domain's 2-state pass runs by activity (actQ)
     std::vector<int> actTid_;   // actOn_: signal -> its tracked index, or -1
+    std::vector<char> directSig_;   // emitCycle: registers stored at their NBA (directNba); their stores mark PDL
+    const bool noDirMark_ = std::getenv("MSIM_NODIRMARK") != nullptr;   // scan them in actQ instead
     std::vector<int> actExt_;   // actOn_: the outside signals; a change wakes actExt, which lists it (apend)
     size_t fxWCalls_ = 0;   // fxW calls in this top-level expression
     // The nodes of e's tree, each use of a shared subexpression counted, up to cap.
@@ -6200,6 +6206,8 @@ private:
                 if (wproc[sg] >= 0 && !bad[sg] && isPriv((int)sg) && sigW_[sg] <= 64 && !clock_[sg] && !sigNet_[sg] &&
                     (!selfRd[sg] || (!noSnap && plain[wproc[sg]]))) {
                     direct[sg] = 1;
+                    if (directSig_.size() < ns) directSig_.resize(ns, 0);
+                    directSig_[sg] = 1;
                     nd++;
                     if (selfRd[sg]) { snap_[wproc[sg]].push_back((int)sg); nsnap++; }
                     if (combRead[sg]) { dAhead_ = true; nc++; }
@@ -6269,15 +6277,25 @@ private:
                             const std::string slow = pw(i.sig, "@V@") + " if (P" + std::to_string(i.sig) + ".x | P" + std::to_string(i.sig) + ".z) pclean = false;";
                             auto at = [&](const std::string& v) { std::string t = slow; t.replace(t.find("@V@"), 3, snapRen(v)); return t; };
                             renamed = sn != nullptr;
+                            // Mark a change (PDM): actQ looks only at the marked ones.
+                            const std::string PS = "P" + std::to_string(i.sig);
+                            auto mk = [&](const std::string& st) {
+                                if (noDirMark_) return st;
+                                return "{ const PSig o_ = " + PS + "; " + st + " if (o_.v != " + PS + ".v || o_.x != " + PS + ".x || o_.z != " + PS + ".z) PDM(" + PS + "); }";
+                            };
                             if (i.hi < 0 && split(i.e, g, u, sl)) {
                                 g = snapRen(g);
                                 u = snapRen(u);
-                                fns2 << " " << pwv2(i.sig, u, !scratch(i.sig) && !deadSig[i.sig]) << "\n";
-                                if (g.empty()) fns << " " << pwv(i.sig, u) << "\n";
-                                else fns << " if (__builtin_expect(" << g << ", 1)) " << pwv(i.sig, u) << " else " << cold(at(sl)) << "\n";
+                                const bool sc = !scratch(i.sig) && !deadSig[i.sig];
+                                if (noDirMark_) fns2 << " " << pwv2(i.sig, u, sc) << "\n";
+                                else if (sc && !noPwv2_)   // 2-state: x and z are 0 (see pwv2)
+                                    fns2 << " { const uint64_t n_ = (" << u << ") & " << M(sigW_[i.sig]) << "; if (" << PS << ".v != n_) { " << PS << ".v = n_; PDM(" << PS << "); } }\n";
+                                else fns2 << " " << mk(pwv(i.sig, u)) << "\n";
+                                if (g.empty()) fns << " " << mk(pwv(i.sig, u)) << "\n";
+                                else fns << " " << mk("if (__builtin_expect(" + g + ", 1)) " + pwv(i.sig, u) + " else " + cold(at(sl))) << "\n";
                             } else {
-                                fns << " " << at(fast(i.e)) << "\n";
-                                fns2 << " " << at(fast(i.e)) << "\n";
+                                fns << " " << mk(at(fast(i.e))) << "\n";
+                                fns2 << " " << mk(at(fast(i.e))) << "\n";
                             }
                             break;
                         }
@@ -7355,6 +7373,7 @@ private:
             std::string src;
             size_t nsrc = 0, next = 0;
             std::vector<std::pair<int, int>> srcP;   // (signal, t) of the scanned private signals
+            std::vector<int> dirT;   // t of the direct registers: checked when their store marked them
             std::string ext;
             actExt_.clear();
             // A clock (or the source of its copies) changes every cycle: checking it
@@ -7382,7 +7401,8 @@ private:
                     // changes it, which wakes actExt (S.addComb below).
                     ext += (next ? "," : "") + std::to_string(t); next++; actExt_.push_back(sg);
                 } else if (scanAll || (other && !privSlot)) {
-                    if (isPriv(sg)) srcP.push_back({sg, (int)t});
+                    if (!scanAll && !noDirMark_ && (size_t)sg < directSig_.size() && directSig_[sg]) dirT.push_back((int)t);   // marked at its store (PDM)
+                    else if (isPriv(sg)) srcP.push_back({sg, (int)t});
                     else { src += (nsrc ? "," : "") + std::to_string(t); nsrc++; }
                 }
             }
@@ -7412,6 +7432,12 @@ private:
             for (size_t i = 0; i < srcP.size(); i++) o << (i ? (i % 32 ? "," : ",\n") : "") << srcP[i].second;
             if (srcP.empty()) o << "0";
             o << "};\nstatic const uint32_t ASPN = " << srcP.size() << ";\n";
+            size_t npa = 0;   // PA's length (see the private signals)
+            for (size_t x = 0; x < priv_.size(); x++) if (priv_[x]) npa = x + 1;
+            o << "static const uint32_t ADL[] = {";
+            for (size_t i = 0; i < dirT.size(); i++) o << (i ? (i % 32 ? "," : ",\n") : "") << dirT[i];
+            if (dirT.empty()) o << "0";
+            o << "};\nstatic const uint32_t ADLN = " << dirT.size() << ";\nstatic int32_t PAT[" << std::max<size_t>(npa, 1) << "];\n";
             o << "static const uint32_t AEXL[] = {" << (next ? ext : "0") << "};\nstatic const uint32_t AEXN = " << next << ";\n";
             std::string co, cr;
             size_t nco = 0;
@@ -7448,13 +7474,16 @@ private:
                  "static bool actQ() {\n"
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
                  "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) { ASH[t].p = AT[t].p;"
-                 " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; } return true; }();\n"
+                 " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; }"
+                 " for (auto& x : PAT) x = -1; for (uint32_t i = 0; i < ADLN; i++) PAT[AT[ADL[i]].p - PA] = (int32_t)ADL[i]; return true; }();\n"
                  "    (void)ahInit;\n"
                  "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
                  "    for (uint32_t i = 0; i < AALWN; i++) CD[AALW[i]] = 1;\n"
                  "    for (uint32_t i = 0; i < ASPN; i++) if (achk(ASP[i])) { amark(ASP[i]); AQST(AQ_src++;) }\n"
                  "    for (uint32_t i = 0; i < ASRCN; i++) if (achk(ASRC[i])) { amark(ASRC[i]); AQST(AQ_src++;) }\n"
-                 "    if (!ACTOK) for (uint32_t i = 0; i < AEXN; i++) if (achk(AEXL[i])) amark(AEXL[i]);\n"
+                 "    if (!ACTOK) for (uint32_t i = 0; i < AEXN; i++) if (achk(AEXL[i])) amark(AEXL[i]);\n"                 "    if (!ACTOK) for (uint32_t i = 0; i < ADLN; i++) if (achk(ADL[i])) amark(ADL[i]);\n"
+                 "    for (uint32_t i = 0; i < PDN; i++) { const uint32_t ix = PDL[i]; PDF[ix] = 0; const int32_t t = PAT[ix]; if (t >= 0 && achk((uint32_t)t)) { amark((uint32_t)t); AQST(AQ_src++;) } }\n"
+                 "    PDN = 0;\n"
                  "    for (uint32_t i = 0; i < APN; i++) { const uint32_t t = APL[i]; APF[t] = 0; if (achk(t)) amark(t); }\n"
                  "    APN = 0;\n"
                  "    for (uint32_t c = 0; c < ACN; c++) {\n"
