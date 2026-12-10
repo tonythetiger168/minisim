@@ -74,6 +74,8 @@
 //   -no-static-seq   run NBA-only always @(edge) blocks as ordinary processes
 //   -no-partition    apply every NBA on the main thread (no partition tasks)
 //   -no-2state       -compile without the 2-state fast path (codegen.hpp fast())
+//   -2state-only     -compile as a 2-state simulator: private signals keep
+//                    their value only (8 bytes), X and Z there read as 0
 //   -no-cycle        -compile without the cycle domain (codegen.hpp cycleDomain())
 //   -noassert, -nosva  leave concurrent assertions, assumptions and covers
 //                    out (xrun -noassert, vsim -nosva); immediate ones stay
@@ -3264,7 +3266,7 @@ static int runCompiled(const LowerResult& lowered, const std::string& dir, const
         if (optAuto) {
             size_t total = 0;
             for (auto& f : files) total += f.second.size();
-            if (total > (48u << 20)) opt = "-O1";
+            if (total > (48u << 20) && !g_codegenPure2) opt = "-O1";   // -2state-only: for run speed, -O2
         }
         std::string cflags = " -std=c++20 " + opt + " -I" + shq(inc) + fstC;
         cflags += pgoFlags(dir, false);
@@ -4390,6 +4392,7 @@ static int msimMain(int argc, char** argv) {
         if (a == "-no-static-seq") { staticSeq = false; continue; }
         if (a == "-no-partition") { staticPart = false; continue; }
         if (a == "-no-2state") { twoState = false; continue; }
+        if (a == "-2state-only") { g_codegenPure2 = true; continue; }
         if (a == "-x-assign" || a == "-x-initial" || a == "-x-assign=0" || a == "-x-initial=0") {   // Verilator's names
             bool init = a.rfind("-x-initial", 0) == 0;
             std::string v = a.find('=') != std::string::npos ? "0" : next("0 or keep");

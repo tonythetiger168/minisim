@@ -137,6 +137,9 @@ struct CodegenMix {
     std::vector<std::pair<int, std::string>> procs;
 };
 
+// msim -2state-only: compiled private signals hold their value only (as
+// Verilator does): X and Z there read as 0.
+inline bool g_codegenPure2 = false;
 class Codegen {
 public:
     // The cycle domain rewrites expressions of the design's processes in
@@ -415,7 +418,15 @@ public:
              "#endif\n"
              "static inline bool UPD(uint64_t& a, uint64_t b) { bool c = a != b; a = b; return c; }\n"
              "static inline bool UPDV(Val& a, const Val& b) { if (a == b && a.w == b.w) return false; a = b; return true; }\n"
-             "struct PSig { uint64_t v, x, z; };\n"
+          << (pure2State ?
+             // -2state-only: a private signal is its value alone (8 bytes, not
+             // 24); its x and z read as 0 and drop what is written to them.
+             "template <int> struct Z0 { constexpr Z0() = default; constexpr Z0(uint64_t) {} constexpr operator uint64_t() const { return 0; }\n"
+             "    constexpr Z0& operator=(uint64_t) { return *this; } constexpr Z0& operator&=(uint64_t) { return *this; }\n"
+             "    constexpr Z0& operator|=(uint64_t) { return *this; } constexpr Z0& operator^=(uint64_t) { return *this; } };\n"
+             "struct PSig { uint64_t v; [[no_unique_address]] Z0<0> x; [[no_unique_address]] Z0<1> z; };\n"
+             "static_assert(sizeof(PSig) == 8);\n"
+             : "struct PSig { uint64_t v, x, z; };\n") <<
              "static inline Val PR(const PSig& p, int w, bool sg) { return Val{p.v & ~p.x, p.x, w, p.z, sg}; }\n"
              "static inline void PW(PSig& p, int w, const Val& a) { uint64_t m = mask(w); p.v = a.v & m; p.x = a.x & m; p.z = a.z & m; }\n"
              "static inline Val cat1(const Val& r, const Val& p) {\n"
@@ -1485,6 +1496,7 @@ public:
 
 public:
     bool twoState = true;  // emit the 2-state fast path (see fast())
+    bool pure2State = g_codegenPure2;   // -2state-only: private signals without x/z
     bool cycle = true;     // emit the cycle domain (see cycleDomain())
     bool privates = true;  // ...with its private signals in static variables (no VCD planned)
     // msim -compile -cov: count executions in CV[2k] and taken jumps in
