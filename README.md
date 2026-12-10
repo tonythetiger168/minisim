@@ -38,6 +38,9 @@ portable stimulus, virtual prototypes and IP encryption — are a separate paid
 product and are not in this repository. What they are, and why the line falls
 where it does, is in [docs/LICENSING.md](docs/LICENSING.md).
 
+Each tool has its own README with a quick start, the main options and its
+status: see [docs/tools/](docs/tools/README.md).
+
 ## Layout
 
 | File | Role |

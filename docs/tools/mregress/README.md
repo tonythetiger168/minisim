@@ -1,0 +1,72 @@
+# mregress — regression runner
+
+`mregress` runs a test list in parallel, with seeds, and writes
+`results.json`, `junit.xml` (for CI) and `report.html`, with failures grouped
+by their first error line. It drives `msim` by default and can run the same
+list on other installed simulators (`-sim iverilog`, and commercial ones) to
+compare results.
+
+Free tool, Apache-2.0. Version 0.1.0 (`mregress -version`). Python 3,
+standard library only.
+
+## Install
+
+`cmake --install` puts it on the path as `mregress`; from a source tree run
+`python3 tools/mregress.py`.
+
+## Quick start
+
+```sh
+mregress tests.list -j 8 -seeds 3              # every logical CPU by default
+mregress tests.list -rerun                     # repeat only the failures
+mregress tests.list -compile                   # each test through msim -compile, seeds share a build
+mregress tests.list -cov -plan uart.mplan      # collect coverage, then score a plan (mplan)
+mregress tests.list -farm slurm                # on a farm: lsf, slurm, sge, ssh:hosts, cmd:TEMPLATE
+mregress -spec tests/spec -sim iverilog        # the clause-by-clause spec suite on another simulator
+```
+
+## Test lists
+
+One test per line, `name: <simulator arguments>`, with optional settings:
+
+```
+%sim msim                         # default simulator (-sim wins)
+%common +define+FAST              # arguments for every test
+-f more.list                      # include another list
+adder: rtl/adder.sv tb/adder_tb.sv -top adder_tb @seeds=4 @timeout=60
+smoke: tb.sv @expect=inline @pass=TEST PASSED
+```
+
+Settings: `@seeds=N`, `@seed=S`, `@timeout=SEC`, `@expect=inline|<file>`,
+`@pass=<regex>`, `@fail=<regex>`, `@skip=<sim>`, `@exit=N`, `@xfail=<reason>`.
+A run fails on a non-zero exit, a UVM_ERROR / UVM_FATAL count above zero, a
+simulator error line, `$fatal`, or a failed `@pass` / `@expect` check. An
+`@xfail` test that passes fails the regression, so stale markers get removed.
+
+## Main options
+
+| Option | Meaning |
+|---|---|
+| `-j N` | Runs in flight (default: every logical CPU; each msim run gets a share of the physical cores as `-threads`) |
+| `-seeds N`, `-seed S` | Seeds per test, or one fixed seed |
+| `-o DIR` | Output directory (default `regress.d`), one run directory per test and seed with `cmd.sh` and `sim.log` |
+| `-filter REGEX` | Only matching tests |
+| `-rerun` | Only the tests that failed last time |
+| `-compile` | Run with `msim -compile` |
+| `-cov`, `-plan FILE` | Coverage per run, merged; then `mplan report` |
+| `-farm KIND`, `-farm-opts=...`, `-farm-cpus N`, `-farm-retries N` | Send runs to LSF, Slurm, Grid Engine, ssh hosts or a custom launcher |
+| `-spec DIR`, `-chapters`, `-md FILE` | Run the `tests/spec` suite and print a per-chapter table |
+
+## Exit status
+
+`0` all passed, `1` some failed, `2` bad usage.
+
+## Status and known gaps
+
+- Farm dispatch is tested in CI against a one-node Slurm; it has not been run on a large production LSF or Slurm cluster.
+
+## More
+
+- Source: `tools/mregress.py`; example list: `tests/regress/smoke.list`
+- Tests: `tests/regress/`, `tests/mregress*.cmake`
+- Works with [mplan](../mplan/README.md), [mcov](../mcov/README.md) and [mbug](../mbug/README.md)

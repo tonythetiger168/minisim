@@ -25,6 +25,7 @@ description: Checklist for adding a new tool (m<name>) to minisim or extending o
 | Build + tests | `cmake/tools/m<tool>.cmake` - a new file, not a line in `CMakeLists.txt`; every `*.cmake` there is included automatically |
 | Test driver | `tests/m<tool>.cmake` or a Python runner, data in `tests/<tool>/` |
 | User doc | `docs/<TOOL>.md` |
+| Tool README | `docs/tools/m<tool>/README.md` (what it does, build, quick start, main options, status and gaps) and a row in `docs/tools/README.md` |
 | Product row | `docs/PRODUCT.md` and the tools table in `README.md` |
 
 Start the cmake file with `include_guard(GLOBAL)`. It may test

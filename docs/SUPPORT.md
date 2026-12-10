@@ -179,5 +179,6 @@ fake Messages API (skipped when the `anthropic` package is not installed).
 - **Tickets.** `escalate` writes a file; connect it to the issue tracker
   (`mbug` already speaks GitHub Issues, Jira and Redmine).
 - **Streaming.** Answers arrive whole; a long answer should stream.
-- **Manuals for the smaller products.** `mwave` and `mdft` checks have only
-  README sections; their agents are as good as those sections.
+- **Manuals for the smaller products.** `mwave` and `mdft` have a tool
+  README (`docs/tools/`) and README sections but no full manual; their agents
+  are as good as those pages.

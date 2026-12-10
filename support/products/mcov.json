@@ -3,6 +3,7 @@
   "title": "mcov coverage",
   "summary": "Coverage from msim -cov merged across a regression: line, branch, toggle, condition and FSM coverage, covergroups and assertion statistics; text, HTML and LCOV reports and gates.",
   "docs": [
+    "docs/tools/mcov/README.md",
     "README.md#Coverage: ",
     "README.md#Regressions",
     "README.md#Simulating your own design",
