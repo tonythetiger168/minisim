@@ -95,6 +95,8 @@ set(CASES
   "examples/onebitclk.sv"
   "examples/twostore.sv"
   "-x-assign 0 -x-initial 0 examples/twostore.sv"
+  "examples/dirmark.sv"
+  "-x-assign 0 -x-initial 0 examples/dirmark.sv"
   "-x-assign 0 -x-initial 0 examples/procorder.sv"
   "-x-assign 0 -x-initial 0 examples/parpub.sv"
   "examples/manygroups.sv"
@@ -294,11 +296,24 @@ foreach(c IN LISTS CASES)
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
       message(FATAL_ERROR "${c}: -compile with the activity pass differs\n--- interpreter\n${want}--- activity\n${gota}\n${erra}")
+    endif()
+    # Registers stored at their NBA mark their changes (PDM): actQ checks
+    # those instead of scanning every one each pass.
+    if(c MATCHES "dirmark")
+      file(GLOB asrc ${OUT}/c${n}a/*.cpp)
+      set(agen "")
+      foreach(f ${asrc})
+        file(READ ${f} t)
+        string(APPEND agen "${t}")
+      endforeach()
+      if(NOT agen MATCHES "ADLN = [1-9]")
+        message(FATAL_ERROR "${c}: no direct register is checked by its change mark")
+      endif()
     endif()
     file(REMOVE_RECURSE ${OUT}/c${n}a)
   endif()
@@ -393,8 +408,8 @@ foreach(c IN LISTS CASES)
       file(READ ${f} t)
       string(APPEND gen "${t}")
     endforeach()
-    if(NOT gen MATCHES "{ P[0-9]+\\.v = [^;]*; }")
-      message(FATAL_ERROR "${c}: no 2-state clocked write stores the value word alone")
+    if(NOT gen MATCHES "if \\(P[0-9]+\\.v != n_\\) { P[0-9]+\\.v = n_; PDM\\(P[0-9]+\\); }")
+      message(FATAL_ERROR "${c}: no 2-state clocked write stores the value word alone (and marks a change)")
     endif()
     # ... and the commit list stores value words alone while pclean holds.
     if(NOT gen MATCHES "if \\(C0TWO\\)")
