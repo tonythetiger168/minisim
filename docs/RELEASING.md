@@ -21,7 +21,9 @@ The one place the number lives is `project(minisim VERSION x.y.z)` in
 
 ## Cutting a release
 
-1. On `main`, set `project(minisim VERSION x.y.z)` in `CMakeLists.txt`.
+1. On `main`, set `project(minisim VERSION x.y.z)` in `CMakeLists.txt`, and
+   `VERSION = "x.y.z"` in the Python tools (`tools/*.py`; the `tool_versions`
+   test checks they match).
 2. In `CHANGELOG.md`, rename `## [x.y.z] - unreleased` to
    `## [x.y.z] - YYYY-MM-DD`, and leave an empty `## [Unreleased]` above it.
 3. Merge that as a PR, then tag the merge commit and push the tag:
