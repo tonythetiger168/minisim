@@ -24,6 +24,7 @@ set(CASES
   "examples/coseg.sv"
   "-no-cycle examples/coshare.sv"
   "-no-cycle -cfiles 3 examples/coshare.sv"
+  "-no-cycle examples/costrlit.sv"
   "examples/nbatemp.sv"
   "examples/tmppart.sv"
   "examples/breakcont.sv"
@@ -253,6 +254,14 @@ foreach(c IN LISTS CASES)
     list(LENGTH hits nh)
     if(NOT nh EQUAL 1 OR NOT gen MATCHES "SLIT|AAT\\[")
       message(FATAL_ERROR "${c}: ${nh} shared coroutines (expected 1, with its literals as slots)")
+    endif()
+  endif()
+  # Same-shaped monitors with their own string literals (firtool's
+  # filename = "Foo.scala"): one shared coroutine, the literal a slot.
+  if(c MATCHES "costrlit")
+    file(READ ${OUT}/c${n}/design.cpp gen)
+    if(NOT gen MATCHES "mkstr\\(SLIT\\[")
+      message(FATAL_ERROR "${c}: the string literals are not shared slots")
     endif()
   endif()
   if(c MATCHES "coseg")
