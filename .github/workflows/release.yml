@@ -94,5 +94,12 @@ jobs:
           # Release notes: the CHANGELOG section for this version.
           v=${GITHUB_REF_NAME#v}
           awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {p=1; next} /^## \[/ {p=0} p' CHANGELOG.md > notes.md
+          # A release body holds at most 125,000 characters (0.1.0's section is
+          # about 160 KB): cut at a line and point to the full changelog.
+          if [ "$(wc -c < notes.md)" -gt 120000 ]; then
+            head -c 120000 notes.md | sed '$d' > notes.cut
+            printf '\n\n... (cut: the full list is in [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md))\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> notes.cut
+            mv notes.cut notes.md
+          fi
           gh release create "$GITHUB_REF_NAME" --title "minisim $v" --notes-file notes.md \
             build/minisim-*.tar.gz build/minisim_*.deb

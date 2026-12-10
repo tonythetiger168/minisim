@@ -87,3 +87,7 @@ add_test(NAME test_gates
          COMMAND ${CMAKE_COMMAND} -DFILE=${CMAKE_BINARY_DIR}/skipped-tests.txt
                  -P ${CMAKE_SOURCE_DIR}/tests/gates.cmake)
 set_tests_properties(test_gates PROPERTIES LABELS "meta")
+add_test(NAME tool_versions
+         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DVER=${PROJECT_VERSION}
+                 -P ${CMAKE_SOURCE_DIR}/tests/tool_versions.cmake)
+set_tests_properties(tool_versions PROPERTIES LABELS "meta")

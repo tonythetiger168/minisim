@@ -7,6 +7,12 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-10
+
+First tagged release: everything merged to `main` up to 2026-12-10 (spec
+rounds, the tool family, compiled mode). Linux x86_64 packages (`.tar.gz`,
+`.deb`); install and first run in `docs/RELEASING.md`.
+
 ### Changed
 - msim `-cov_scope` files and `-xprop=<file>` configurations have their own notation: `include|exclude tree|instance|module|file <name> [metrics=...]` and `mode merge`, `on|off tree|instance|module <names>`. VCS `-cm_hier` lines, Xcelium covfile commands and VCS xprop configurations (`merge = tmerge;`, `{xpropOn}`) are read only in the vendor build (`-DMINISIM_VENDOR_COMPAT=ON`); the default build names the notation to write instead.
 - The shared Tcl interpreter no longer ignores the Synopsys shell words
@@ -2243,10 +2249,6 @@ Spec references are IEEE 1800-2023 clauses.
 - CI recipes: `ci/Jenkinsfile`, a declarative Jenkins pipeline (JUnit, HTML
   reports, LCOV coverage, `-rerun` on failure), and `ci/README.md` on the
   files mregress and mcov write for a CI job.
-
-## [0.1.0] - unreleased
-
-First tagged release: everything merged up to spec round 5.
 
 ### Added
 - `mdft`, design-for-test checks and a scan chain plan: `DFT001` a gated or
