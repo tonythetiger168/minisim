@@ -664,9 +664,29 @@ install(PROGRAMS tools/mplan.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME mplan
 install(PROGRAMS tools/mplan_serve.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME mplan_serve)
 # The Python interface to mdebug -script (import mdebug_api).
 install(FILES tools/mdebug_api.py DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/python)
-install(FILES src/minisim.cpp src/prog.hpp src/expr.hpp src/exec.inc src/dpiconv.hpp src/svdpi_bits.inc
-              src/upf_rt.inc src/upf.hpp src/upf_impl.inc src/upf_vct.hpp src/tcl.hpp   # msim -compile -upf
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/include)
+# The kernel sources msim -compile builds against: these files and every
+# src/ file they #include, followed at configure time. A fixed list missed
+# cpu.hpp and others that minisim.cpp gained later, and the installed
+# package's msim -compile failed (Release smoke test, 2026-12-10).
+set(_kernel_srcs minisim.cpp prog.hpp expr.hpp exec.inc dpiconv.hpp svdpi_bits.inc
+                 upf_rt.inc upf.hpp upf_impl.inc upf_vct.hpp tcl.hpp)   # the last five: msim -compile -upf
+set(_kernel_todo ${_kernel_srcs})
+set(_kernel_srcs "")
+while(_kernel_todo)
+  list(POP_FRONT _kernel_todo _f)
+  if(_f IN_LIST _kernel_srcs OR NOT EXISTS ${CMAKE_SOURCE_DIR}/src/${_f})
+    continue()   # fstapi.h: installed from libfst below
+  endif()
+  list(APPEND _kernel_srcs ${_f})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/${_f})
+  file(STRINGS ${CMAKE_SOURCE_DIR}/src/${_f} _incs REGEX "^[ \t]*#[ \t]*include[ \t]+\"")
+  foreach(_i ${_incs})
+    string(REGEX REPLACE "^[ \t]*#[ \t]*include[ \t]+\"([^\"]+)\".*" "\\1" _i "${_i}")
+    list(APPEND _kernel_todo ${_i})
+  endforeach()
+endwhile()
+list(TRANSFORM _kernel_srcs PREPEND src/)
+install(FILES ${_kernel_srcs} DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/include)
 if(MINISIM_WITH_SLANG AND MINISIM_WITH_FST)
   # msim -compile with an FST waveform builds these into simv.
   install(FILES ${FST_SRC}/fstapi.c ${FST_SRC}/fstapi.h ${FST_SRC}/fastlz.c ${FST_SRC}/fastlz.h
