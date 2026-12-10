@@ -15,8 +15,11 @@ if(NOT rc EQUAL 0)
 endif()
 
 # Everything the package promises must be there before a consumer is tried.
-foreach(want lib/cmake/minisimCore/minisimCoreConfig.cmake
-             lib/cmake/minisimCore/minisimCoreTargets.cmake
+if(NOT LIBDIR)
+  set(LIBDIR lib)
+endif()
+foreach(want ${LIBDIR}/cmake/minisimCore/minisimCoreConfig.cmake
+             ${LIBDIR}/cmake/minisimCore/minisimCoreTargets.cmake
              include/minisim/lintir.hpp include/minisim/prog.hpp
              include/minisim/parallel.hpp include/minisim/lower.hpp
              include/minisim/version.hpp

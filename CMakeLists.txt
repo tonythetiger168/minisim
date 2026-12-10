@@ -642,6 +642,8 @@ if(MINISIM_WITH_SLANG)
   add_test(NAME core_lib
            COMMAND ${CMAKE_COMMAND} -DBUILD=${CMAKE_BINARY_DIR} -DSRC=${CMAKE_SOURCE_DIR}
                    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/core_lib
+                   # lib/x86_64-linux-gnu with a /usr prefix on Debian (the release build)
+                   -DLIBDIR=${CMAKE_INSTALL_LIBDIR}
                    -DSLANG_LIBRARY=$<TARGET_FILE:slang::slang>
                    # A list would be split into separate arguments on its
                    # semicolons, so it is joined and split again in the script.
