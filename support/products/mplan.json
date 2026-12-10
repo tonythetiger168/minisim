@@ -3,6 +3,7 @@
   "title": "mplan verification planning",
   "summary": "Maps features to tests, coverage and assertions; scores per feature, history and trend, failure triage, HTML report and CI gates.",
   "docs": [
+    "docs/tools/mplan/README.md",
     "README.md#Verification planning",
     "docs/MPLAN.md",
     "README.md#Regressions",

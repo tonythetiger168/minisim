@@ -3,6 +3,7 @@
   "title": "mwave waveforms (VCD and FST)",
   "summary": "Waveform output from msim for GTKWave and Surfer: hierarchical VCD and compressed FST, memories with -vcd-arrays.",
   "docs": [
+    "docs/tools/mwave/README.md",
     "README.md#Features",
     "README.md#Simulating your own design",
     "README.md#Known limits",

@@ -3,6 +3,7 @@
   "title": "msim SystemVerilog simulator",
   "summary": "Compiles, elaborates and simulates Verilog / SystemVerilog (IEEE 1800-2023) in one step with an irun / vcs -R style command line: interpreter by default, -compile to native C++, multi-core, VCD and FST waveforms, UVM, DPI-C, VPI, X-propagation and UPF low-power simulation.",
   "docs": [
+    "docs/tools/msim/README.md",
     "README.md#Features",
     "README.md#Install",
     "README.md#Build and run",

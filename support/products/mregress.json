@@ -3,6 +3,7 @@
   "title": "mregress regression runner",
   "summary": "Runs test lists with seeds in parallel on msim, VCS, Xcelium, Questa or Icarus, groups failures, writes results.json, JUnit and HTML, reruns failures.",
   "docs": [
+    "docs/tools/mregress/README.md",
     "README.md#Regressions",
     "README.md#Coverage: ",
     "README.md#Bug reports",

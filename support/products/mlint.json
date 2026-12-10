@@ -3,6 +3,7 @@
   "title": "mlint lint and clock-domain checks",
   "summary": "Lint and CDC / RDC checks on the elaborated design: about 80 rules with severities, configuration files, waivers, JSON report, multi-core.",
   "docs": [
+    "docs/tools/mlint/README.md",
     "README.md#Lint and clock-domain checks",
     "docs/LINT.md",
     "docs/CDC.md",

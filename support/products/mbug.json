@@ -3,6 +3,7 @@
   "title": "mbug bug filing",
   "summary": "Turns each distinct mregress, mlint or mdft failure into one issue in GitHub Issues, Redmine or Jira, deduplicated by signature.",
   "docs": [
+    "docs/tools/mbug/README.md",
     "README.md#Bug reports",
     "README.md#Regressions",
     "ci/README.md",

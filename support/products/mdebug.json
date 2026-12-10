@@ -3,6 +3,7 @@
   "title": "mdebug source-level debug",
   "summary": "Drivers and loads of a signal with their conditions, fan-in cones, the active driver at a time in a waveform traced back through time, and a one-file viewer.",
   "docs": [
+    "docs/tools/mdebug/README.md",
     "README.md#Source-level debug",
     "docs/DEBUG.md",
     "README.md#Simulating your own design",
