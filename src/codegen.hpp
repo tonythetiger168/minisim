@@ -7591,11 +7591,22 @@ private:
             for (size_t t = 0; t < tsig.size(); t++) {
                 const int sg = tsig[t];
                 const size_t r0 = nr;
-                for (int c : readers[t]) { rd += (nr ? "," : "") + std::to_string(c); nr++; }
+                if (cdBits) {   // per word of CDW: the readers' bits, one OR each (AWM)
+                    std::map<int, uint64_t> wm;
+                    for (int c : readers[t]) wm[c >> 6] |= 1ULL << (c & 63);
+                    for (auto& [k, m] : wm) {
+                        char b[48];
+                        std::snprintf(b, sizeof b, "{0x%llxULL,%d}", (unsigned long long)m, k);
+                        rd += (nr ? "," : "") + std::string(b);
+                        nr++;
+                    }
+                } else
+                    for (int c : readers[t]) { rd += (nr ? "," : "") + std::to_string(c); nr++; }
                 o << (t ? ",\n" : "\n") << "{" << (isPriv(sg) ? "&P" + std::to_string(sg) : std::string("nullptr")) << ", " << sg << ", " << sigW_[sg]
                   << ", " << r0 << ", " << nr << "}";
             }
-            o << "};\nstatic const uint32_t ARD[] = {" << (nr ? rd : "0") << "};\n";
+            if (cdBits) o << "};\nstruct AWm { uint64_t m; uint32_t w; };\nstatic const AWm AWM[] = {" << (nr ? rd : "{0,0}") << "};\n";
+            else o << "};\nstatic const uint32_t ARD[] = {" << (nr ? rd : "0") << "};\n";
             // Each tracked signal's shadow, with its PSig pointer beside it (copied
             // from AT once): a private signal's check touches one line, not four.
             o << "struct ASh { PSig* p; const Val* q; uint64_t v, x, z; };\nstatic ASh ASH[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
@@ -7723,7 +7734,8 @@ private:
                              : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
                  "    return achkSlow(t);\n"
                  "}\n"
-                 "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) cdset(ARD[r]); }\n"
+                 + (cdBits ? "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CDW[AWM[r].w] |= AWM[r].m; }\n"
+                           : "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) cdset(ARD[r]); }\n")
                  << qw
                  // The 2-state pass by activity. False: a statement bailed (cdirty), the 4-state pass follows.
                  << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AQ_pass, AQ_full, AQ_run, AQ_bail, AQ_src;\n"
