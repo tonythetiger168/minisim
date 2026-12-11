@@ -1773,6 +1773,7 @@ private:
     // the next pass keeps these in S.sigs (noPriv).
 public:
     std::set<int> noPriv, privHits_;
+    std::vector<char> outW_;   // written by a process outside the domain (privateSigs)
 private:
     // An array whose elements are private (privateSigs: read in place):
     // anything that reads it through S.sigs trips them all into S.sigs.
@@ -5184,6 +5185,22 @@ static std::string actStatDef(bool hasCN) {
                 if (pr.combRank >= 0 && pr.prog)
                     for (auto& in : pr.prog->code) { ae(in.e); ae(in.bidx); ae(in.de); for (auto& a : in.aidx) ae(a); }
         }
+        // What a process outside the domain writes (a whole signal, or any
+        // element of an array it writes at a run-time index).
+        outW_.assign(ns, 0);
+        {
+            std::unordered_set<const Prog*> seen;
+            std::function<void(const Prog*)> ow = [&](const Prog* p) {
+                if (!p || !seen.insert(p).second) return;
+                for (auto& in : p->code) {
+                    if (in.sig >= 0 && (size_t)in.sig < ns) outW_[in.sig] = 1;
+                    if (in.arr) for (int64_t k = 0; k < in.arr->count; k++) if (in.arr->base + k >= 0 && (size_t)(in.arr->base + k) < ns) outW_[(size_t)(in.arr->base + k)] = 1;
+                    ow(in.callee);
+                    for (auto* b : in.branches) ow(b);
+                }
+            };
+            for (size_t i = 0; i < procs.size(); i++) if (!mine[i]) ow(procs[i].prog);
+        }
         int refP = -1;
         std::function<void(const E&)> refs = [&](const E& e) {
             if (!e) return;
@@ -5393,6 +5410,69 @@ static std::string actStatDef(bool hasCN) {
     // feeding a clock gate) run the whole cone, rarely.
     std::vector<int> coneClkIns_;
     bool coneK_ = false;
+    // The signals a comb process (of Assign, Jmp, JmpIfNot, WaitEdge) may read
+    // before it has surely written them, of those it writes whole: a
+    // forward pass over its code with "surely written" sets met at joins.
+    // false: some other instruction (all of them count as read first).
+    static bool readsBeforeWrite(const Prog& cp, std::unordered_set<int>& early) {
+        std::vector<int> W;
+        std::unordered_map<int, int> wi;
+        for (auto& in : cp.code) {
+            if (in.k != IK::Assign && in.k != IK::Jmp && in.k != IK::JmpIfNot && in.k != IK::WaitEdge) return false;
+            if (in.k == IK::Assign && in.sig >= 0 && !wi.count(in.sig)) { wi[in.sig] = (int)W.size(); W.push_back(in.sig); }
+        }
+        const size_t nw = W.size(), nwd = (nw + 63) / 64, n = cp.code.size();
+        if (!nw) return true;
+        auto reads = [&](const E& e, auto&& out) {
+            std::function<void(const E&)> f = [&](const E& x) {
+                if (!x) return;
+                if (x->op == Op::Ref && x->sig >= 0) out(x->sig);
+                if (x->arr) for (int64_t k = 0; k < x->arr->count; k++) out((int)(x->arr->base + k));
+                for (auto& k : x->kids) f(k);
+                if (x->at) f(x->at);
+            };
+            f(e);
+        };
+        // in[pc]: surely written on entry (all ones until reached: the meet is an AND).
+        std::vector<std::vector<uint64_t>> in(n + 1, std::vector<uint64_t>(nwd, ~0ULL));
+        std::vector<char> seen(n + 1, 0);
+        std::fill(in[0].begin(), in[0].end(), 0);
+        seen[0] = 1;
+        std::vector<size_t> work{0};
+        auto flow = [&](size_t to, const std::vector<uint64_t>& v) {
+            if (to > n) return;
+            bool ch = !seen[to];
+            seen[to] = 1;
+            for (size_t w = 0; w < nwd; w++) { uint64_t a = in[to][w] & v[w]; if (a != in[to][w]) { in[to][w] = a; ch = true; } }
+            if (ch) work.push_back(to);
+        };
+        while (!work.empty()) {
+            size_t pc = work.back();
+            work.pop_back();
+            if (pc >= n) continue;
+            const Instr& ins = cp.code[pc];
+            std::vector<uint64_t> v = in[pc];
+            if (ins.k == IK::Assign && ins.sig >= 0 && ins.hi < 0 && !ins.bidx && ins.aidx.empty()) { int b = wi[ins.sig]; v[(size_t)b / 64] |= 1ULL << (b % 64); }
+            if (ins.k == IK::WaitEdge) flow(pc + 1, std::vector<uint64_t>(nwd, 0));   // a new activation: nothing written yet
+            else if (ins.k == IK::Jmp) flow(ins.target, v);
+            else if (ins.k == IK::JmpIfNot) { flow(ins.target, v); flow(pc + 1, v); if (ins.xt != Instr::NOX) flow(ins.xt, v); }
+            else flow(pc + 1, v);
+        }
+        for (size_t pc = 0; pc < n; pc++) {
+            if (!seen[pc]) continue;
+            const Instr& ins = cp.code[pc];
+            auto chk = [&](int sg) {
+                auto it = wi.find(sg);
+                if (it == wi.end()) return;
+                if (!(in[pc][(size_t)it->second / 64] >> (it->second % 64) & 1)) early.insert(sg);
+            };
+            reads(ins.e, chk);
+            reads(ins.bidx, chk);
+            for (auto& a : ins.aidx) reads(a, chk);
+            if (ins.k == IK::Assign && ins.sig >= 0 && (ins.hi >= 0 || ins.bidx || !ins.aidx.empty())) chk(ins.sig);   // a part write keeps the rest
+        }
+        return true;
+    }
     std::string cold(const std::string& stmt) {
         return "[&]() __attribute__((noinline, cold)) { COLD(" + std::to_string(colds_++) + ") " + stmt + " }();";
     }
@@ -7334,19 +7414,37 @@ private:
             std::vector<std::vector<int>> callOuts(NC);
             std::vector<char> written;
             std::vector<int> always;   // calls that read an array through its shape: run on every pass
+            // An output only its own call reads, and there only in units after
+            // one that writes it, is seen fresh by every reader: no check
+            // after the call (Rocket: 3686 of 9182 call outputs, mostly the
+            // temporaries of a call's own case statements). MSIM_NOSELFOUT=1: off.
+            static const bool noSelfOut = std::getenv("MSIM_NOSELFOUT") != nullptr;
+            std::vector<std::unordered_set<int>> selfOk(NC);
             for (size_t c = 0; c < NC; c++) {
                 std::set<int> ins, outs;
                 bool arr = false;
+                std::unordered_set<int> wrote, early;   // written by an earlier unit; read where none was
                 for (size_t j : qUnits[c]) {
-                    for (int x : procs[unitProc[j]].combIns) ins.insert(x);
+                    std::set<int> uin;
+                    for (int x : procs[unitProc[j]].combIns) uin.insert(x);
                     // What the text reads (wire substitution and inlining
                     // leave combIns short of it).
                     refScan(combStmtsQ[j], [&](size_t, size_t, size_t, long long n, int kind) {
-                        if (kind <= 1) { if (n >= 0 && n < (long long)sigW_.size()) ins.insert((int)n); }
+                        if (kind <= 1) { if (n >= 0 && n < (long long)sigW_.size()) uin.insert((int)n); }
                         else if (kind == 2) arr = true;
                     });
-                    for (auto* in : unitIns[j]) if (in->sig >= 0) outs.insert(in->sig);
+                    // Read before this call wrote it: in an earlier unit none
+                    // wrote, or in a unit that writes it but may read it first.
+                    std::unordered_set<int> own, ownEarly;
+                    for (auto* in : unitIns[j]) if (in->sig >= 0) own.insert(in->sig);
+                    const bool known = readsBeforeWrite(*procs[unitProc[j]].prog, ownEarly);
+                    for (int x : uin) {
+                        ins.insert(x);
+                        if (!wrote.count(x) && (!own.count(x) || !known || ownEarly.count(x))) early.insert(x);
+                    }
+                    for (int x : own) { outs.insert(x); wrote.insert(x); }
                 }
+                if (!noSelfOut) for (int x : outs) if (!early.count(x)) selfOk[c].insert(x);
                 if (arr) always.push_back((int)c);
                 for (int x : ins) {
                     int t = track(x);
@@ -7359,11 +7457,19 @@ private:
             readers.resize(tsig.size());
             actTid_ = tid;
             written.assign(tsig.size(), 0);
+            size_t nSelf = 0;
             for (size_t c = 0; c < NC; c++) {
                 std::vector<int> keep;
-                for (int x : callOuts[c]) if (x < (int)tid.size() && tid[x] >= 0) { keep.push_back(tid[x]); written[tid[x]] = 1; }
+                for (int x : callOuts[c]) if (x < (int)tid.size() && tid[x] >= 0) {
+                    const int t = tid[x];
+                    written[t] = 1;
+                    const auto& rd = readers[t];
+                    if (selfOk[c].count(x) && std::all_of(rd.begin(), rd.end(), [&](int r) { return r == (int)c; })) { nSelf++; continue; }
+                    keep.push_back(t);
+                }
                 callOuts[c] = std::move(keep);
             }
+            if (std::getenv("MSIM_ACTSTAT")) std::fprintf(stderr, "act: %zu call outputs read only after their call wrote them: not checked\n", nSelf);
             for (size_t c = 0; c < NC; c++) o << "static void QW" << c << "() { " << callsQ[c] << "; }\n";
             o << "static void (*const QF[])() = {";
             for (size_t c = 0; c < NC; c++) o << (c ? ", " : "") << "QW" << c;
@@ -7401,6 +7507,7 @@ private:
             std::vector<char> slotSig(sigW_.size(), 0);
             for (auto& sl : slots) if (sl.sig >= 0 && (size_t)sl.sig < slotSig.size()) slotSig[sl.sig] = 1;
             static const bool scanAll = std::getenv("MSIM_ACTSCANALL") != nullptr;
+            static const bool scanWide = std::getenv("MSIM_ACTSCANWIDE") != nullptr;
             // A private register is written only by the domain's commit,
             // which lists what it wrote (apend): not scanned.
             for (size_t t = 0; t < tsig.size(); t++) {
@@ -7408,6 +7515,16 @@ private:
                 const bool privSlot = slotSig[sg] && isPriv(sg) && !sigNet_[sg];
                 // A private net a call drives has no other driver (private: the domain alone writes it).
                 const bool other = !written[t] || slotSig[sg] || (sigNet_[sg] && !isPriv(sg));
+                // A wide public register only the domain's commit writes (a slot,
+                // no call, no process outside the domain): the commit lists it
+                // (apend). Scanning it compared every limb on every pass (Rocket:
+                // 140 TLMonitor registers of up to 4111 bits). A wake on each
+                // write (actExt) costs more than the scan. MSIM_ACTSCANWIDE=1: scanned.
+                // Likewise a wide public net only calls drive: each call's
+                // outputs are checked after it runs (ACO).
+                const bool wideSlot = !isPriv(sg) && sigW_[sg] > 64 && !scanWide &&
+                                      ((slotSig[sg] && !written[t] && !sigNet_[sg]) || (written[t] && !slotSig[sg]));
+                if (wideSlot && (size_t)sg < outW_.size() && !outW_[sg]) continue;
                 if (!scanAll && other && !privSlot && !written[t] && !slotSig[sg] && !isPriv(sg) && !clkSig[sg]) {
                     // A public signal no call or commit writes: something outside
                     // changes it, which wakes actExt (S.addComb below).
@@ -7468,13 +7585,15 @@ private:
                  // Woken by one outside signal (ctx: its number), before combAll.
                  "static void actExt(const void* c) { apend((long)(intptr_t)c); }\n"
                  // A tracked signal against its shadow: true (and the shadow updated) when it changed.
+                 << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AK_n[4];\nstatic uint64_t AK_c[4];\nstatic void AK_print() { std::fprintf(stderr, \"achk: priv %llu (%llu chg), val %llu (%llu), at %llu (%llu), wide %llu (%llu)\\n\", (unsigned long long)AK_n[0], (unsigned long long)AK_c[0], (unsigned long long)AK_n[1], (unsigned long long)AK_c[1], (unsigned long long)AK_n[2], (unsigned long long)AK_c[2], (unsigned long long)AK_n[3], (unsigned long long)AK_c[3]); }\n" : "") <<
                  "static inline bool achk(uint32_t t) {\n"
                  "    ASh& h = ASH[t];\n"
-                 "    if (h.p) { const PSig& q = *h.p; if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
-                 "    if (h.q && h.q->hi.empty()) { const Val& q = *h.q; if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (h.p) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (h.q && h.q->hi.empty()) { const Val& q = *h.q; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[1]++; AK_c[1] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
                  "    const ATr& a = AT[t];\n"
                  "    const Val& q = S.sigs[a.s].val;\n"
-                 "    if (a.w <= 64 && q.hi.empty()) { if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (a.w <= 64 && q.hi.empty()) { " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[2]++; AK_c[2] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[3]++;" : "") + "\n"
                  "    if (q == ASW[t] && q.w == ASW[t].w && q.real == ASW[t].real && q.str == ASW[t].str) return false;\n"
                  "    ASW[t] = q; return true;\n"
                  "}\n"
@@ -7487,7 +7606,7 @@ private:
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
                  "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) { ASH[t].p = AT[t].p;"
                  " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; }"
-                 " for (auto& x : PAT) x = -1; for (uint32_t i = 0; i < ADLN; i++) PAT[AT[ADL[i]].p - PA] = (int32_t)ADL[i]; return true; }();\n"
+                 " for (auto& x : PAT) x = -1;" << (std::getenv("MSIM_ACTSTAT") ? " std::atexit(AK_print);" : "") << " for (uint32_t i = 0; i < ADLN; i++) PAT[AT[ADL[i]].p - PA] = (int32_t)ADL[i]; return true; }();\n"
                  "    (void)ahInit;\n"
                  "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
                  "    for (uint32_t i = 0; i < AALWN; i++) CD[AALW[i]] = 1;\n"
