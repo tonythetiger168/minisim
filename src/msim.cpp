@@ -75,7 +75,8 @@
 //   -no-partition    apply every NBA on the main thread (no partition tasks)
 //   -no-2state       -compile without the 2-state fast path (codegen.hpp fast())
 //   -2state-only     -compile as a 2-state simulator: private signals keep
-//                    their value only (8 bytes), X and Z there read as 0
+//                    their value only (8 bytes), X and Z there read as 0,
+//                    and the domain reads others' X and Z as value bits
 //   -no-cycle        -compile without the cycle domain (codegen.hpp cycleDomain())
 //   -noassert, -nosva  leave concurrent assertions, assumptions and covers
 //                    out (xrun -noassert, vsim -nosva); immediate ones stay

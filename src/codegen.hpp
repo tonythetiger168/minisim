@@ -6915,7 +6915,12 @@ private:
         // A table and a loop: one expression of 4000 terms (16 Ibex cores)
         // took the compiler 12 GB and 80 s.
         o << "static bool twoNow() {\n";
-        if (two) {
+        // -2state-only: the domain reads X and Z in S.sigs as their value
+        // bits too (as a 2-state simulator), so the 2-state pass always runs
+        // (Rocket: 8% of the run checked 280 signals for x every cycle).
+        if (two && pure2State && !std::getenv("MSIM_PURE2XCHK"))
+            o << "    return pclean;\n";
+        else if (two) {
             // The x words of the narrow signals by address (taken again whenever S.sigs moves:
             // a frame makes signals), then the wide ones limb by limb:
             // a loop over Val and its limbs cost about 14 instructions a
