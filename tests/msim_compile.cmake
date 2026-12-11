@@ -107,6 +107,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/actchain.sv"
   "examples/widefw.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/widefw.sv"
+  "examples/widepart.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/widepart.sv"
   "-x-assign 0 -x-initial 0 examples/procorder.sv"
   "-x-assign 0 -x-initial 0 examples/parpub.sv"
   "examples/manygroups.sv"
@@ -330,7 +332,7 @@ foreach(c IN LISTS CASES)
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
@@ -373,6 +375,19 @@ foreach(c IN LISTS CASES)
       endforeach()
       if(NOT agen MATCHES "S\\.fw\\([0-9]+, S\\.sigs\\[a_\\]\\.val\\)" OR NOT agen MATCHES "FWSF\\([0-9]+, " OR NOT agen MATCHES "FWW\\([0-9]+, ")
         message(FATAL_ERROR "${c}: a wide comb write builds a Val (expected the in-place element read, FWSF and FWW)")
+      endif()
+    endif()
+    # -2state-only: a wide part of a wider signal reads its words in place
+    # (shifted at an odd offset), not through the whole 16387-bit value.
+    if(c MATCHES "-2state-only.*widepart")
+      file(GLOB asrc ${OUT}/c${n}a/*.cpp)
+      set(agen "")
+      foreach(f ${asrc})
+        file(READ ${f} t)
+        string(APPEND agen "${t}")
+      endforeach()
+      if(NOT agen MATCHES "\\(limbV\\(S\\.sigs\\[[0-9]+\\]\\.val, 0\\) >> 7\\) \\| \\(limbV\\(S\\.sigs\\[[0-9]+\\]\\.val, 1\\) << 57\\)")
+        message(FATAL_ERROR "${c}: a wide slice of a wide signal is not read from its words")
       endif()
     endif()
     # A wide register only the commit writes is not scanned each pass;

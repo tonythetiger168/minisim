@@ -2277,6 +2277,7 @@ private:
         out = r;
         return true;
     }
+    const bool noSliceRef_ = std::getenv("MSIM_NOSLICEREF") != nullptr;   // MSIM_NOSLICEREF=1: a wide part of a signal goes through the whole signal's words
     bool fxW(const E& e, std::string& out, int& w, bool& sg, std::vector<int>& refs) {
         if (!e || fxWFail_.count(e.get())) return false;
         // Calls per top-level expression: a narrow expression over a chain of
@@ -2348,6 +2349,31 @@ private:
                 std::string K;
                 int kw = 0;
                 bool ks = false;
+                // A part of a wide S.sigs signal: its words read from the limbs
+                // in place, whatever the signal's width (BOOM's TileLink
+                // monitors: [4159:0] of a 16387-bit source table, past fxWords).
+                if (const E& r = e->kids[0]; w > 64 && w <= 16384 && e->lo >= 0 && r && r->op == Op::Ref && !r->at && r->sig >= 0 &&
+                                             r->sig < (int)sigW_.size() && !isRel(r->sig) && !isPriv(r->sig) && sigW_[r->sig] > 64 &&
+                                             e->hi < sigW_[r->sig] && !noSliceRef_) {
+                    const int nl = (sigW_[r->sig] + 63) / 64, nw = (w + 63) / 64;
+                    const std::string val = "S.sigs[" + std::to_string(r->sig) + "].val";
+                    std::string a, xs;
+                    for (int j = 0; j < nw; j++) {
+                        const int b = e->lo + 64 * j, l = b >> 6, sh = b & 63;
+                        std::string wd = "limbV(" + val + ", " + tw(l) + ")";
+                        if (sh) {
+                            wd = "(" + wd + " >> " + tw(sh) + ")";
+                            if (l + 1 < nl) wd = "(" + wd + " | (limbV(" + val + ", " + tw(l + 1) + ") << " + tw(64 - sh) + "))";
+                        }
+                        if (j == nw - 1 && (w & 63)) wd = "(" + wd + " & " + hex(mask(w & 63)) + ")";
+                        a += (j ? ", " : "") + wd;
+                    }
+                    for (int l = e->lo >> 6; l <= (e->hi >> 6); l++) xs += (xs.empty() ? "" : " | ") + std::string("limbX(") + val + ", " + tw(l) + ")";
+                    fxXg_.push_back(xs);
+                    out = wvT(w) + "{{" + a + "}}";
+                    sg = false;
+                    return true;
+                }
                 if (w <= 64 || e->lo < 0 || !fxW(e->kids[0], K, kw, ks, refs) || e->hi >= kw) return false;
                 out = "wvSlice<" + tw((w + 63) / 64) + ", " + tw((kw + 63) / 64) + ">(" + K + ", " + tw(e->lo) + ", " + tw(w) + ")";
                 sg = false;
