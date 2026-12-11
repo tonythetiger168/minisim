@@ -733,6 +733,8 @@ struct ProcCtl {
     const Prog** pp = nullptr;
     size_t* ppc = nullptr;
     FrameP* pfr = nullptr;
+    FrameP* pfr0 = nullptr;   // the coroutine's first frame and the frame its last call returned from (gc)
+    FrameP* plast = nullptr;
     const Prog* entry = nullptr;
     FrameP fr0;
     uint64_t gen = 0;
@@ -756,6 +758,10 @@ inline void procEnd(ProcCtl& c) {
     if (c.join) c.join->branchEnded();
     if (auto p = c.parent.lock())
         if (p->waitingFork && p->kidsDone()) { p->waitingFork = false; S.active.push_back(p->h); }
+    // gc: an ended process needs neither its first frame nor a restart
+    // point; a process object (process::self()) keeps its ProcCtl, and these
+    // would keep the frames, and the objects their `this` names, alive.
+    if (gc::on) { c.fr0.reset(); c.restart.reset(); }
 }
 inline void procKill(const shared_ptr<ProcCtl>& c) {
     if (c->ended) return;
@@ -768,6 +774,17 @@ inline void procKill(const shared_ptr<ProcCtl>& c) {
     }
     S.dead.insert(c->h.address());
     procEnd(*c);
+    // gc: a killed process may never be resumed (what it waits for
+    // never comes), and its coroutine then keeps its frames, and the objects
+    // their `this` names, to the end of the run. Resumed, it ends at once at
+    // the top of its loop (ctl->killed) without reading them, so let go of
+    // them now. Not the running process: it is still in its instruction.
+    if (gc::on && c.get() != g_ctl && !c->restart) {
+        if (c->pfr) c->pfr->reset();
+        if (c->pfr0) c->pfr0->reset();
+        if (c->plast) c->plast->reset();
+        if (c->rets) c->rets->clear();
+    }
 }
 struct WaitFork {
     shared_ptr<ProcCtl> c;
@@ -1558,7 +1575,7 @@ static Val upfWrite(const Prog* e, int sig, int hi, int lo, const Val& v) { retu
 
 inline Task exec(const Prog* entry, shared_ptr<ProcCtl> ctl, FrameP fr) {
     const Prog* p = entry;
-    const FrameP fr0 = fr;
+    FrameP fr0 = fr;
     size_t pc = 0;
     vector<RetFrame> rets;
     FrameP lastRet;   // the frame the last call returned from (mode kRelRet)
@@ -1580,7 +1597,7 @@ inline Task exec(const Prog* entry, shared_ptr<ProcCtl> ctl, FrameP fr) {
         ctl->restart.reset();
     } else
         for (auto& [slot, v] : ctl->init) slot->k = v;
-    ctl->rets = &rets; ctl->pp = &p; ctl->ppc = &pc; ctl->pfr = &fr;
+    ctl->rets = &rets; ctl->pp = &p; ctl->ppc = &pc; ctl->pfr = &fr; ctl->pfr0 = &fr0; ctl->plast = &lastRet;
     // A program thread runs in the reactive region set (24.3.1): it starts
     // there, and goes back there after every wait.
 #define TO_REACTIVE if (__builtin_expect(ctl->reactive, 0) && S.region != R_REACTIVE) co_await ToReactive{}

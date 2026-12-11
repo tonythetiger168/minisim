@@ -8,7 +8,7 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Added
-- msim reclaims class objects nothing refers to any more (8.7), always, with no option, in the interpreter and with `-compile`. The collector is conservative and runs between time slots once about a million signals' worth of objects were made since the last run (or half of all signals, if more). A run that makes many short-lived objects (UVM sequence items with arrays) stays flat in memory instead of growing: 200k objects with an `int d[256]` property peak at 0.35 GB instead of 9.7 GB (`8.7-gc-reclaim`).
+- msim reclaims class objects nothing refers to any more (8.7), always, with no option, in the interpreter and with `-compile`. The collector is conservative and runs between time slots once about a million signals' worth of objects were made since the last run (or half of all signals, if more). A run that makes many short-lived objects (UVM sequence items with arrays) stays flat in memory instead of growing: 200k objects with an `int d[256]` property peak at 0.35 GB instead of 9.7 GB (`8.7-gc-reclaim`). Ended processes' coroutines are freed and a killed process drops its frames; inside an object only the slots whose type can hold a handle are read, and a process whose wait was fired or killed no longer keeps the object it waited on: SoC-tb's phone_soc_mesh_cov_test grows about 8 MB/min instead of 260.
 - mvplat puts `/chosen/rng-seed` in the RISC-V and AArch64 device trees (`-rng-seed HEX|random|none`, default 32 fixed bytes). Linux no longer gathers its first entropy from timer jitter: an Ubuntu 6.8 RISC-V boot to a shell runs about half the instructions and is 1.4x to 1.7x faster than QEMU at 1, 2 and 4 harts.
 
 ### Fixed
