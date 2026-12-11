@@ -3249,7 +3249,7 @@ struct Lowerer {
         return first;
     }
     // The shape of a fixed-size array of integral elements, or null.
-    static std::shared_ptr<ArrShape> fixedShape(const slang::ast::Type& t0) {
+    static std::shared_ptr<ArrShape> fixedShape(const slang::ast::Type& t0, int64_t cap = 4096) {
         using namespace slang::ast;
         const Type* t = &t0.getCanonicalType();
         if (t->kind != SymbolKind::FixedSizeUnpackedArrayType) return nullptr;
@@ -3261,7 +3261,7 @@ struct Lowerer {
             total *= (int64_t)ft.range.width();
             t = &ft.elementType.getCanonicalType();
         }
-        if (!t->isIntegral() || total > 4096) return nullptr;
+        if (!t->isIntegral() || total > cap) return nullptr;
         a->count = (int)total;
         a->elemW = (int)t->getBitWidth();
         a->sgn = t->isSigned();
@@ -3269,16 +3269,18 @@ struct Lowerer {
         return a;
     }
     // v.a or v.cb.a (25.9, 14.3): a fixed-size array member through a virtual
-    // interface, as one indirect id per element; null for anything else.
+    // interface, of any size; null for anything else. Its elements are
+    // consecutive signals, so one indirect id to the first one is the base:
+    // element k is R(base) + k (ArrRead, an indexed write). Every user of
+    // the shape indexes it that way, never as base + k, since isInd(base).
     std::shared_ptr<const ArrShape> vifArr(const slang::ast::Expression& x) {
         using namespace slang::ast;
         if (!vifAccess(x)) return nullptr;
         const auto& m = x.as<MemberAccessExpression>();
         if (!m.member.isValue()) return nullptr;
-        auto a = fixedShape(m.member.as<ValueSymbol>().getType());
+        auto a = fixedShape(m.member.as<ValueSymbol>().getType(), INT32_MAX);
         if (!a) return nullptr;
-        if (a->count > 256) unsupported("an array of more than 256 elements through a virtual interface");
-        a->base = vifSlot(m, a->count, true);
+        a->base = vifSlot(m, 1, true);
         return a;
     }
     // new / new(args) (8.7): allocate, then run the constructor on it.
@@ -9165,28 +9167,63 @@ struct Lowerer {
     // block makes new ones (6.21), and only this fork's processes go on using
     // them, so a copy taken when the fork starts behaves the same: a fork in
     // a loop body sees each pass's value, not the last one.
-    std::vector<const slang::ast::VariableSymbol*> forkOwnVars(std::span<const slang::ast::Statement* const> list, size_t k) const {
+    //
+    // list[k] is the fork itself, or (nested) a statement with forks inside
+    // it (if (c) fork ... join_none, begin fork ... end, a loop). For the
+    // nested case a variable is copied only when nothing in list[k] writes
+    // it: then every fork in it sees the value it has when it starts either
+    // way. Automatics of a static process (no frames: they are signals) are
+    // copied the same way.
+    std::vector<const slang::ast::VariableSymbol*> forkOwnVars(std::span<const slang::ast::Statement* const> list, size_t k,
+                                                              bool nested = false) const {
         using namespace slang::ast;
         std::vector<const VariableSymbol*> out;
-        if (frames.empty()) return out;
         std::set<const Symbol*> cand;
         for (size_t j = 0; j < k; j++)
             if (list[j]->kind == StatementKind::VariableDeclaration) {
                 const auto& v = list[j]->as<VariableDeclStatement>().symbol;
-                auto it = localMap().find(&v);
                 // Only a one-slot variable is copied; an event (two slots), an
                 // array or a container stays shared with the block.
                 const Type& vt = v.getType().getCanonicalType();
                 bool oneSlot = !vt.isEvent() && !vt.isUnpackedArray() && !isDynType(vt) && !vt.isUnpackedStruct() &&
-                               !vt.isUnpackedUnion();
-                if (oneSlot && v.lifetime == VariableLifetime::Automatic && it != localMap().end() &&
-                    std::find(frames.begin(), frames.end(), it->second.lay) != frames.end())
-                    cand.insert(&v);
+                               !vt.isUnpackedUnion() && !vt.isString() && !vt.isFloating() && vt.isIntegral() && bitsOf(vt) <= 64;
+                if (!oneSlot || v.lifetime != VariableLifetime::Automatic || forkOwn.count(&v)) continue;
+                if (auto it = localMap().find(&v); it != localMap().end()) {
+                    if (std::find(frames.begin(), frames.end(), it->second.lay) != frames.end()) cand.insert(&v);
+                } else if (frames.empty() && curClass == nullptr) {
+                    if (auto sit = sigmap.find(&v); sit != sigmap.end() && !isRel(sit->second)) cand.insert(&v);
+                }
             }
         if (cand.empty()) return out;
         struct Uses : ASTVisitor<Uses, VisitFlags::Statements | VisitFlags::Expressions> {
-            const std::set<const Symbol*>* c; std::set<const Symbol*> hit;
-            void handle(const NamedValueExpression& n) { if (c->count(&n.symbol)) hit.insert(&n.symbol); }
+            const std::set<const Symbol*>* c; std::set<const Symbol*> hit, wr; bool inFork = false;
+            std::set<const Symbol*> forkHit;
+            void handle(const NamedValueExpression& n) { if (c->count(&n.symbol)) { hit.insert(&n.symbol); if (inFork) forkHit.insert(&n.symbol); } }
+            void handle(const AssignmentExpression& a) {
+                if (const Symbol* sy = a.left().getSymbolReference(); sy && c->count(sy)) wr.insert(sy);
+                visitDefault(a);
+            }
+            void handle(const UnaryExpression& u) {   // i++, --i
+                if (const Symbol* sy = u.operand().getSymbolReference(); sy && c->count(sy)) wr.insert(sy);
+                visitDefault(u);
+            }
+            void handle(const CallExpression& call) {   // an output / inout / ref argument
+                if (!call.isSystemCall())
+                    if (const auto* sub = std::get_if<const SubroutineSymbol*>(&call.subroutine); sub && *sub) {
+                        auto fs = (*sub)->getArguments();
+                        auto as = call.arguments();
+                        for (size_t q = 0; q < as.size() && q < fs.size(); q++)
+                            if (fs[q]->direction != ArgumentDirection::In)
+                                if (const Symbol* sy = as[q]->getSymbolReference(); sy && c->count(sy)) wr.insert(sy);
+                    }
+                visitDefault(call);
+            }
+            void handle(const BlockStatement& b) {
+                bool f = b.blockKind != StatementBlockKind::Sequential, was = inFork;
+                if (f) inFork = true;
+                visitDefault(b);
+                inFork = was;
+            }
         };
         Uses later; later.c = &cand;
         for (size_t j = k + 1; j < list.size(); j++) list[j]->visit(later);
@@ -9195,10 +9232,14 @@ struct Lowerer {
         for (size_t j = 0; j < k; j++)
             if (list[j]->kind == StatementKind::VariableDeclaration) {
                 const auto* v = &list[j]->as<VariableDeclStatement>().symbol;
-                if (cand.count(v) && in.hit.count(v) && !later.hit.count(v)) out.push_back(v);
+                if (!cand.count(v) || later.hit.count(v)) continue;
+                if (!nested ? in.hit.count(v) : (in.forkHit.count(v) && !in.wr.count(v))) out.push_back(v);
             }
         return out;
     }
+    // The nested kind (forkOwnVars(..., true)): copied at every fork lowered
+    // while the statement that holds them is.
+    std::vector<const slang::ast::VariableSymbol*> forkCopyNested;
     const slang::ast::Expression* to2State = nullptr;   // the conversion being lowered without its x/z clearing
     // with {...}: an element of the caller's array or container, by an index
     // the caller knows (addrs[i]), read into a signal before the call.
@@ -11754,12 +11795,18 @@ struct Lowerer {
                 if ((!loops.empty() && loops.back().xpBrk >= 0) || (!xp.dis.empty() && !xp.clean)) { xpList(s.as<StatementList>().list, 0); break; }   // -xprop
                 {
                     auto list = s.as<StatementList>().list;
+                    bool anyDecl = false;   // an automatic before list[k] that a fork inside it may need its own copy of
                     for (size_t k = 0; k < list.size(); k++) {
                         const Statement* st = list[k];
+                        size_t nestedAt = forkCopyNested.size();
                         if (st->kind == StatementKind::Block && st->as<BlockStatement>().blockKind != StatementBlockKind::Sequential)
                             forkCopy = forkOwnVars(list, k);
+                        else if (anyDecl && st->kind != StatementKind::VariableDeclaration && hasFork(*st))
+                            for (auto* v : forkOwnVars(list, k, true)) forkCopyNested.push_back(v);
                         stmt(*st);
                         forkCopy.clear();
+                        forkCopyNested.resize(nestedAt);
+                        if (st->kind == StatementKind::VariableDeclaration) anyDecl = true;
                     }
                 }
                 break;
@@ -11810,12 +11857,22 @@ struct Lowerer {
                 // Block automatics before the fork that only it goes on
                 // using: a copy for its processes (forkOwnVars).
                 std::vector<std::pair<const slang::ast::Symbol*, int>> own;
-                for (const auto* v : std::exchange(forkCopy, {})) {
-                    const LocalSlot& ls = localMap().at(v);
-                    if (!flay) flay = newLayout("fork");
-                    int off = flay->add(ls.lay->w[(size_t)ls.off], ls.lay->init[(size_t)ls.off]);
-                    f.init.push_back({off, ref(relIn(ls.lay, ls.off), v->getType().isSigned())});
-                    own.push_back({v, off});
+                {
+                    auto copies = std::exchange(forkCopy, {});
+                    for (auto* v : forkCopyNested)
+                        if (std::find(copies.begin(), copies.end(), v) == copies.end()) copies.push_back(v);
+                    for (const auto* v : copies) {
+                        if (!flay) flay = newLayout("fork");
+                        int off;
+                        if (auto it = localMap().find(v); it != localMap().end()) {
+                            const LocalSlot& ls = it->second;
+                            off = flay->add(ls.lay->w[(size_t)ls.off], ls.lay->init[(size_t)ls.off]);
+                        } else {   // an automatic of a static process: a signal
+                            off = flay->add(storeW(v->getType()), initOf(v->getType()));
+                        }
+                        f.init.push_back({off, ref(sigAt(v), v->getType().isSigned())});
+                        own.push_back({v, off});
+                    }
                 }
                 f.lay = flay;
                 auto branch = [&](const Statement& st) {
