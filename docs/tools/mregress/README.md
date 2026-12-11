@@ -6,7 +6,7 @@ by their first error line. It drives `msim` by default and can run the same
 list on other installed simulators (`-sim iverilog`, and commercial ones) to
 compare results.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mregress -version`). Python 3,
+Free tool, Apache-2.0. Version 0.1.1 (`mregress -version`). Python 3,
 standard library only.
 
 ## Install

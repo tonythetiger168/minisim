@@ -82,7 +82,7 @@ import time
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 # Lines that mean a failure even when the simulator exits 0.
 ERROR_PATTERNS = [
