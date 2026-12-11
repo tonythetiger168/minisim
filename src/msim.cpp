@@ -370,6 +370,25 @@ static void mergePartialDrivers(LowerResult& lowered) {
     std::vector<char> bad(ns, 0);
     for (auto& [s, k] : lowered.netKinds)
         if ((size_t)s < ns) bad[(size_t)s] = 1;   // wand, trireg, ...: not set on S yet
+    // A one-bit port whose outside net is not always strong (a tri0's pull,
+    // a weak driver, a switch) passes that strength on through a driver of
+    // its own (portStr, linked after this): that driver must stay. Marked as
+    // main() does when it links them, through chains of such ports.
+    if (!lowered.portStr.empty()) {
+        std::vector<char> weak(ns, 0);
+        for (auto& [s, k] : lowered.netKinds) if (k != NR_WIRE && (size_t)s < ns) weak[(size_t)s] = 1;
+        for (auto& m : lowered.mos) if ((size_t)m.out < ns) weak[(size_t)m.out] = 1;
+        for (auto& t : lowered.trans) { if ((size_t)t.a < ns) weak[(size_t)t.a] = 1; if ((size_t)t.b < ns) weak[(size_t)t.b] = 1; }
+        for (auto& lp : lowered.procs)
+            for (auto& i : lp.prog.code)
+                if (i.drv >= 0 && i.sig >= 0 && (size_t)i.sig < ns && (i.s0 != STR_STRONG || i.s1 != STR_STRONG)) weak[(size_t)i.sig] = 1;
+        for (bool more = true; more;) {
+            more = false;
+            for (auto& m : lowered.portStr)
+                if ((size_t)m.src < ns && (size_t)m.out < ns && weak[(size_t)m.src] && !weak[(size_t)m.out]) { weak[(size_t)m.out] = 1; more = true; }
+        }
+        for (auto& m : lowered.portStr) if ((size_t)m.out < ns && weak[(size_t)m.src]) bad[(size_t)m.out] = 1;
+    }
     for (auto& lp : lowered.procs)
         for (auto& i : lp.prog.code)
             if (i.k == IK::Force) return;   // release goes back to the drivers (10.6.2)
@@ -912,7 +931,18 @@ static void unrollSeqLoops(LowerResult& lowered, bool comb = false, bool subsOnl
                i.dly.empty() && !i.tmp && i.gate < 0 && !i.udp;
     };
     // The value of e when signal `var` holds `v` and nothing else is read.
-    auto constEval = [](const E& e, int var, const Val* v, Val& out) {
+    // Only constants, signal reads and plain operators: a read the Reader
+    // does not see (a queue's size(), a dynamic array element, a system
+    // function) is not a constant (for (i = 0; i < q.size(); i++)).
+    std::function<bool(const E&)> plainTree = [&](const E& e) -> bool {
+        if (!e) return true;
+        if (e->op != Op::Const && e->op != Op::Ref && !(e->op >= Op::Not && e->op <= Op::Mux) && e->op != Op::Pow) return false;
+        if (e->arr || e->at) return false;
+        for (auto& k : e->kids) if (!plainTree(k)) return false;
+        return true;
+    };
+    auto constEval = [&plainTree](const E& e, int var, const Val* v, Val& out) {
+        if (!plainTree(e)) return false;
         bool other = false;
         Reader rd = [&](int s) -> Val {
             if (v && s == var) return *v;
