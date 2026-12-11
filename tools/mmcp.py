@@ -2,8 +2,8 @@
 """mmcp: the minisim engines as Model Context Protocol (MCP) tools.
 
 Any agent that speaks MCP (Claude Code, Claude Desktop, Cursor, an agent on
-DeepSeek, Qwen or a local model through an MCP client) can drive msim, mlint,
-mcov, mdebug, mregress and mplan through this server. Every tool answers with
+DeepSeek, Qwen or a local model through an MCP client) can drive msim, mlint, mdft,
+mcov, mdebug, mregress, mplan, mvplat and mbug through this server. Every tool answers with
 one JSON object, so the agent reads results instead of scraping logs.
 
     mmcp                               # serve MCP on stdin / stdout (the usual way)
@@ -258,7 +258,7 @@ def sources(srv, a):
 
 
 def t_info(srv, a):
-    progs = ["msim", "mlint", "mdebug", "mcov", "mregress", "mplan"]
+    progs = ["msim", "mlint", "mdft", "mdebug", "mcov", "mregress", "mplan", "mvplat", "mbug"]
     found = {p: srv.rel(srv.find(p)) if srv.find(p) and srv.find(p).startswith(srv.root) else srv.find(p) for p in progs}
     ver = None
     if found["msim"]:
@@ -653,12 +653,139 @@ def _register_builtin(srv):
                  "plan": S, "results": {"type": "string", "description": "mregress output directory"},
                  "cov": {"type": "array", "items": S}, "args": EXTRA, "timeout": TIMEOUT, "out": S}},
              t_mplan, needs=["mplan"])
+    srv.tool("mdft_check",
+             "Check RTL for scan readiness with mdft (free DFT checks): gated or unreachable clocks, logic-built async "
+             "set/reset, latches, both clock edges, combinational loops, divided clocks. Findings with file, line and rule.",
+             {"type": "object", "required": ["files"], "properties": {
+                 "files": FILES, "top": TOP, "disable": {"type": "array", "items": S, "description": "rules to leave out"},
+                 "max_findings": {"type": "integer"}, "args": EXTRA, "timeout": TIMEOUT}},
+             t_mdft, needs=["mdft"])
+    srv.tool("mvplat_run",
+             "Run software on the mvplat virtual platform (RISC-V, AArch64, x86-64 instruction-set simulators with devices): "
+             "a bare-metal ELF or an OS boot (bios, kernel, initrd). Returns the console output, the exit status and "
+             "optionally a commit trace.",
+             {"type": "object", "properties": {
+                 "program": {"type": "string", "description": "ELF to run"}, "platform": {"type": "string", "description": "platform JSON"},
+                 "harts": {"type": "integer"}, "max_cycles": {"type": "integer", "description": "stop after this many cycles"},
+                 "mhz": {"type": "number"}, "input": {"type": "string", "description": "characters typed on the first UART"},
+                 "trace": {"type": "boolean", "description": "write a commit log"},
+                 "bios": S, "kernel": S, "initrd": S, "dtb": S, "append": {"type": "string", "description": "kernel command line"},
+                 "args": EXTRA, "timeout": TIMEOUT, "out": S}},
+             t_mvplat, needs=["mvplat"])
+    srv.tool("mbug_plan",
+             "Plan the bug reports mbug would file for an mregress results.json (kind regress) or an mlint / mdft log "
+             "(kind lint): one issue per failure signature, with title, labels and body. Never files anything; the "
+             "user runs mbug to file.",
+             {"type": "object", "required": ["kind", "input"], "properties": {
+                 "kind": {"type": "string", "enum": ["regress", "lint"]}, "input": S,
+                 "tool": {"type": "string", "enum": ["mlint", "mdft"]}, "group": {"type": "string", "enum": ["rule", "finding"]},
+                 "tracker": {"type": "string", "enum": ["github", "redmine", "jira"]}, "project": S,
+                 "timeout": TIMEOUT, "out": S}},
+             t_mbug, needs=["mbug"])
     srv.tool("read_file",
              "Read part of a text file (a log, a report, a source) under the root, by line range or regex grep; a directory lists its entries.",
              {"type": "object", "required": ["path"], "properties": {
                  "path": S, "start": {"type": "integer"}, "count": {"type": "integer"},
                  "grep": {"type": "string", "description": "regex; return matching lines with numbers"}}},
              t_read)
+
+
+DFT_RX = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<sev>error|warning|info|note):\s*\[(?P<rule>[A-Z]+\d+)\]\s*(?P<text>.*)$")
+
+
+def t_mdft(srv, a):
+    mdft = srv.need("mdft")
+    argv = [mdft] + sources(srv, a)
+    for r in srv.args_list(a, "disable"):
+        argv += ["-disable", r]
+    argv += srv.args_list(a, "args")
+    rc, out, err, timed_out, secs = srv.run(argv, a.get("timeout"))
+    findings, by_rule = [], {}
+    for line in (out + "\n" + err).splitlines():
+        m = DFT_RX.match(line.strip())
+        if m:
+            f = {"file": srv.shown(m.group("file")), "line": int(m.group("line")), "rule": m.group("rule"),
+                 "severity": m.group("sev"), "text": m.group("text")}
+            findings.append(f)
+            by_rule[f["rule"]] = by_rule.get(f["rule"], 0) + 1
+    summary = [l.strip() for l in out.splitlines() if l.startswith("mdft:") or l.startswith("  ")]
+    r = {"ok": rc == 0 and not timed_out, "exit_status": rc, "timed_out": timed_out, "seconds": round(secs, 3),
+         "count": len(findings), "by_rule": by_rule, "findings": findings[:int(a.get("max_findings", 200))],
+         "summary": summary[:40]}
+    if rc != 0 and not findings:
+        r["errors"] = error_lines(out + err)
+        r["log_tail"] = clip(tail(out + err))
+    return r
+
+
+def t_mvplat(srv, a):
+    mvplat = srv.need("mvplat")
+    d = srv.workdir("mvplat", a.get("out"))
+    argv = [mvplat]
+    if a.get("platform"):
+        argv += ["-platform", srv.path(a["platform"])]
+    for k, flag in (("harts", "-harts"), ("max_cycles", "-max-cycles"), ("mhz", "-mhz")):
+        if a.get(k) is not None:
+            argv += [flag, str(a[k])]
+    if a.get("input"):
+        argv += ["-input", str(a["input"])]
+    trace = None
+    if a.get("trace"):
+        trace = os.path.join(d, "commits.log")
+        argv += ["-trace", trace]
+    for k in ("bios", "kernel", "initrd", "dtb"):
+        if a.get(k):
+            argv += ["-" + k, srv.path(a[k])]
+    if a.get("append"):
+        argv += ["-append", str(a["append"])]
+    argv += srv.args_list(a, "args")
+    if a.get("program"):
+        argv.append(srv.path(a["program"]))
+    if len(argv) == 1:
+        raise ToolError("give program (an ELF) or kernel")
+    rc, out, err, timed_out, secs = srv.run(argv, a.get("timeout"), cwd=d)
+    log = write_log(d, "console.log", out, err)
+    status = "timeout" if timed_out else {0: "exited", 4: "max_cycles"}.get(rc, "error")
+    r = {"status": status, "exit_status": rc, "timed_out": timed_out, "seconds": round(secs, 3),
+         "console": clip(tail(out, 200)), "log": srv.rel(log)}
+    if err.strip():
+        r["stderr_tail"] = clip(tail(err))
+    if trace:
+        r["trace"] = srv.rel(trace) if os.path.exists(trace) else None
+    r["command"] = [srv.shown(x) for x in argv]
+    return r
+
+
+def t_mbug(srv, a):
+    """What mbug would file, never filed: -dry-run always (filing goes outside the project)."""
+    mbug = srv.need("mbug")
+    d = srv.workdir("mbug", a.get("out"))
+    plan = os.path.join(d, "plan.json")
+    kind = a.get("kind")
+    if kind == "regress":
+        argv = [mbug, "regress", srv.path(a["input"])]
+    elif kind == "lint":
+        argv = [mbug, "lint", srv.path(a["input"]), "-tool", str(a.get("tool") or "mlint")]
+        if a.get("group"):
+            argv += ["-group", str(a["group"])]
+    else:
+        raise ToolError("kind must be regress or lint")
+    for k, flag in (("tracker", "-tracker"), ("project", "-project")):
+        if a.get(k):
+            argv += [flag, str(a[k])]
+    argv += ["-dry-run", "-o", plan]
+    rc, out, err, timed_out, secs = srv.run(argv, a.get("timeout"), cwd=d)
+    try:
+        with open(plan, encoding="utf-8") as f:
+            rep = json.load(f)
+    except (OSError, ValueError):
+        rep = None
+    r = {"filed": False, "exit_status": rc, "plan": rep, "plan_file": srv.rel(plan) if rep is not None else None,
+         "output": clip(tail(out + err, 80)),
+         "to_file": "run the same mbug command without -dry-run yourself; this tool never files"}
+    if rep is None and rc != 0:
+        r["error"] = "mbug failed"
+    return r
 
 
 # -- MCP over stdio -----------------------------------------------------------

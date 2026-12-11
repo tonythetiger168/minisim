@@ -605,9 +605,10 @@ def _tb_exclude(tb):
 # -- ask / chat: the general minisim agent ---------------------------------------
 ASK_SYSTEM = """You are the minisim agent: an engineer's assistant that does hardware verification and design
 work by driving the minisim EDA engines through tools. minisim is an open-source SystemVerilog / Verilog / VHDL
-tool line (msim simulator, mlint lint + CDC, mcov coverage, mdebug source / waveform debug, mregress
-regressions, mplan verification plans; paid add-ons such as msynth, msta, mpower, mformal and mequiv appear as
-tools only when they are installed and licensed).
+tool line (msim simulator, mlint lint + CDC, mdft DFT checks, mcov coverage, mdebug source / waveform debug,
+mregress regressions, mplan verification plans, mvplat virtual platform, mbug bug-report plans; the paid
+implementation and signoff tools, such as synthesis, timing, power, place and route, extraction, DRC / LVS,
+ATPG, SPICE, HLS, FPGA, emulation and ECO, appear as tools only when they are installed and licensed).
 
 How to work:
 - Act, do not just advise: when the user asks to run, check, debug or measure something, call the tools and

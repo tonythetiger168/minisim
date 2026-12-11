@@ -43,6 +43,9 @@ If the minisim programs are not on `PATH` or next to `mmcp`, add
 | `mdebug_query` | `mdebug -script -` | one JSON answer per command: `drivers`, `loads`, `value`, `changes`, `active`, `trace`, `fsm`, `assert`, `uncovered`, `power`, `scopes`, `signals`, `end` (docs/DEBUG.md, "Scripts and other programs") |
 | `mregress_run` | `mregress` | pass / fail counts and the failures grouped by first error line, each with its log |
 | `mplan_report` | `mplan` | `report`: each feature's score and the metrics below goal; `check`: the plan's problems; `triage`: failure buckets |
+| `mdft_check` | `mdft` | every DFT finding (`file`, `line`, `rule` DFT001 to DFT006, `severity`, `text`), counts by rule, the clock-domain summary |
+| `mvplat_run` | `mvplat` | `status` (`exited`, `max_cycles`, `timeout`, `error`), the console output, the exit status, with `trace` the commit log; a bare-metal ELF or an OS boot (`bios`, `kernel`, `initrd`, `append`) |
+| `mbug_plan` | `mbug -dry-run` | the issues `mbug` would file for an mregress run or an mlint / mdft log, one per failure signature; it never files (filing posts outside the project, so the user runs `mbug` for that) |
 | `read_file` | | a range of lines of a log or report, or the lines matching a regex |
 
 A typical loop: `msim_run` with `coverage` → `mcov_report` with
