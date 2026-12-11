@@ -103,6 +103,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/actwide.sv"
   "examples/conerst.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/conerst.sv"
+  "examples/actchain.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/actchain.sv"
   "-x-assign 0 -x-initial 0 examples/procorder.sv"
   "-x-assign 0 -x-initial 0 examples/parpub.sv"
   "examples/manygroups.sv"
@@ -326,7 +328,7 @@ foreach(c IN LISTS CASES)
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
@@ -343,6 +345,19 @@ foreach(c IN LISTS CASES)
       endforeach()
       if(NOT agen MATCHES "ADLN = [1-9]")
         message(FATAL_ERROR "${c}: no direct register is checked by its change mark")
+      endif()
+    endif()
+    # -2state-only: each call's wrapper checks its private outputs inline,
+    # marking the later stages and not its own call.
+    if(c MATCHES "-2state-only.*actchain")
+      file(GLOB asrc ${OUT}/c${n}a/*.cpp)
+      set(agen "")
+      foreach(f ${asrc})
+        file(READ ${f} t)
+        string(APPEND agen "${t}")
+      endforeach()
+      if(NOT agen MATCHES "QW0\\(\\) \\{ [^}]*const uint64_t v = P[0-9]+\\.v; if \\(v != h\\.v\\) \\{ h\\.v = v; CD\\[1\\] = 1;")
+        message(FATAL_ERROR "${c}: no inline output check in the call wrappers")
       endif()
     endif()
     # A wide register only the commit writes is not scanned each pass;
