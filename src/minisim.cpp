@@ -1433,6 +1433,9 @@ struct Sim {
             uint64_t ix = in.x & m, cx = g.val.x & m;
             if ((in.v & m & ~ix) == (g.val.v & m & ~cx) && ix == cx && (in.z & m) == (g.val.z & m) && in.real == g.val.real && in.str == g.val.str) return;
         }
+        // A wide write that keeps the value (set()'s own first test), before
+        // set() copies the Val: most comb passes rewrite what is there.
+        if (g.w > 64 && !(g.fl & (SF_HELD | SF_PART | SF_PATHV)) && tlPart == nullptr && sameAsMasked(in, g.val, g.w)) return;
         bool waveOnly = !mon.on && !g.fl;
         if (!quiet[s] || !waiters[s].empty() || (observed && !waveOnly)) {
 #ifdef MSIM_FWSTAT

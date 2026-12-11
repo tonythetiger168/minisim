@@ -105,6 +105,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/conerst.sv"
   "examples/actchain.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/actchain.sv"
+  "examples/widefw.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/widefw.sv"
   "-x-assign 0 -x-initial 0 examples/procorder.sv"
   "-x-assign 0 -x-initial 0 examples/parpub.sv"
   "examples/manygroups.sv"
@@ -328,7 +330,7 @@ foreach(c IN LISTS CASES)
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
@@ -356,8 +358,21 @@ foreach(c IN LISTS CASES)
         file(READ ${f} t)
         string(APPEND agen "${t}")
       endforeach()
-      if(NOT agen MATCHES "QW0\\(\\) \\{ [^}]*const uint64_t v = P[0-9]+\\.v; if \\(v != h\\.v\\) \\{ h\\.v = v; CD\\[1\\] = 1;")
+      if(NOT agen MATCHES "QW0\\(\\) \\{ [^}]*const uint64_t v = P[0-9]+\\.v; if \\(v != h\\.v\\) \\{ h\\.v = v; CDW\\[0\\] \\|= 0x[0-9a-f]*[26ae]ULL;")
         message(FATAL_ERROR "${c}: no inline output check in the call wrappers")
+      endif()
+    endif()
+    # -2state-only: wide comb writes compare words in place (a memory read
+    # port from its element, a shifted field, a wide xor).
+    if(c MATCHES "-2state-only.*widefw")
+      file(GLOB asrc ${OUT}/c${n}a/*.cpp)
+      set(agen "")
+      foreach(f ${asrc})
+        file(READ ${f} t)
+        string(APPEND agen "${t}")
+      endforeach()
+      if(NOT agen MATCHES "S\\.fw\\([0-9]+, S\\.sigs\\[a_\\]\\.val\\)" OR NOT agen MATCHES "FWSF\\([0-9]+, " OR NOT agen MATCHES "FWW\\([0-9]+, ")
+        message(FATAL_ERROR "${c}: a wide comb write builds a Val (expected the in-place element read, FWSF and FWW)")
       endif()
     endif()
     # A wide register only the commit writes is not scanned each pass;
