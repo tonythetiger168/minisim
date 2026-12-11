@@ -505,6 +505,37 @@ public:
              "    if (s < 0) return a.twoState || g_oobZero ? make(0, 0, a.elemW, 0, a.sgn) : xfill(a.elemW, a.sgn);\n"
              "    Val r = S.get(s); r.sgn = a.sgn; return r;\n"
              "}\n"
+             "// A wide signal written from words (2-state): nothing to do when it holds them.\n"
+             "template <int N> static inline void FWW(int s, const WV<N>& a, int w) {\n"
+             "    const Val& c = S.sigs[s].val;\n"
+             "    if (N > 1 && c.hi.size() == (size_t)(N - 1) && c.v == a.w[0] && !c.x && !c.z && !c.real && !c.str) {\n"
+             "        bool same = true;\n"
+             "        for (int i = 1; i < N && same; i++) {\n"
+             "            const uint64_t m = i == N - 1 ? limbMask(w, i) : ~0ULL;\n"
+             "            same = c.hi[i - 1].v == (a.w[i] & m) && !c.hi[i - 1].x && !c.hi[i - 1].z;\n"
+             "        }\n"
+             "        if (same) return;\n"
+             "    }\n"
+             "    S.fw(s, wvVal(a, w, false));\n"
+             "}\n"
+             "// The same for vShlField(x, xw, n, w): x at bit n, zeros elsewhere.\n"
+             "static inline void FWSF(int s, uint64_t x, int xw, uint64_t n, int w) {\n"
+             "    const Val& c = S.sigs[s].val;\n"
+             "    const int nl = limbCount(w);\n"
+             "    if (nl > 1 && c.hi.size() == (size_t)(nl - 1) && !c.real && !c.str) {\n"
+             "        if (xw < 64) x &= (1ULL << xw) - 1;\n"
+             "        int wi = -1, sh = 0;\n"
+             "        if (n < (uint64_t)w && x) { wi = (int)(n >> 6); sh = (int)(n & 63); }\n"
+             "        bool same = true;\n"
+             "        for (int l = 0; l < nl && same; l++) {\n"
+             "            uint64_t e = l == wi ? x << sh : (l == wi + 1 && wi >= 0 && sh && sh + xw > 64) ? x >> (64 - sh) : 0;\n"
+             "            e &= limbMask(w, l);\n"
+             "            same = l == 0 ? (c.v == e && !c.x && !c.z) : (c.hi[l - 1].v == e && !c.hi[l - 1].x && !c.hi[l - 1].z);\n"
+             "        }\n"
+             "        if (same) return;\n"
+             "    }\n"
+             "    S.fw(s, vShlField(x, xw, n, w));\n"
+             "}\n"
              "// The same for an array whose elements are private (PA, from the first one's slot).\n"
              "static inline Val APRV(const ArrShape& a, std::initializer_list<Val> ix, const PSig* p0) {\n"
              "    int s = AOFF(a, ix);\n"
@@ -3048,11 +3079,19 @@ private:
             if (seen.insert(v[i]).second) { if (o != i) v[o] = std::move(v[i]); o++; }
         v.resize(o);
     }
+    // The last fast() of a wide value made from words (wfKind_ 1: vShlField,
+    // 2: wvVal), its arguments, guard and slow form: a store of it to a wide
+    // signal compares the words in place (FWSF / FWW) and builds the Val only
+    // for a change.
+    int wfKind_ = 0, wfW_ = 0;
+    std::string wfArgs_, wfG_, wfSlow_;
+    const bool noWideFw_ = std::getenv("MSIM_NOWIDEFW") != nullptr;
     std::vector<std::string> fxOor_;   // fx: conditions under which the 2-state value does not hold
     std::vector<std::string> fxXg_;    // fx: X words to test besides those of the refs (limbs of wide signals)
     bool dynOk_ = false;
     std::string fast(const E& e) {
         std::string slow = ex(e);
+        wfKind_ = 0;
         if (!twoState) return slow;
         std::string f;
         FastInfo fi{};
@@ -3072,9 +3111,15 @@ private:
                 // {0, x} << n of any width (TileLink monitors' 16 Kbit source tables): x placed at bit n
                 f = "vShlField(" + X + ", " + std::to_string(xw) + ", " + N + ", " + std::to_string(vw) + ")";
                 w = vw;
+                wfKind_ = 1;
+                wfArgs_ = X + ", " + std::to_string(xw) + ", " + N + ", " + std::to_string(vw);
             } else if (!fxW(e, f, w, sg, refs)) return slow;
-            else
+            else {
+                wfKind_ = 2;
+                wfArgs_ = f + ", " + std::to_string(w);
                 f = "wvVal(" + f + ", " + std::to_string(w) + ", " + (sg ? "true" : "false") + ")";
+            }
+            wfW_ = w;
             fi = {-1, sg};
         }
         std::sort(refs.begin(), refs.end());
@@ -3087,6 +3132,8 @@ private:
         if (!g.empty()) g = "(" + g + ") == 0";
         for (auto& c : fxOor_) g += (g.empty() ? "" : " && ") + ("!(" + c + ")");
         std::string val = fi.w < 0 ? f : "Val{" + f + ", 0, " + std::to_string(fi.w) + ", 0, " + (fi.sgn ? "true" : "false") + "}";
+        wfG_ = g;
+        wfSlow_ = slow;
         if (g.empty()) return val;
         return "(" + g + " ? " + val + " : " + slow + ")";
     }
@@ -5556,6 +5603,8 @@ static std::string actStatDef(bool hasCN) {
             return " if (__builtin_expect(" + g + ", 1)) " + fastW + " else " + cold(slowW) + "\n";
         }
         std::string val = fast(i.e);
+        const int wfK = wfKind_, wfW = wfW_;
+        const std::string wfA = wfArgs_, wfG = wfG_, wfS = wfSlow_;
         if (i.drv >= 0 && i.hi >= 0) return assign(i, val);
         if (i.drv >= 0)
             o << " S.fwd(" << i.sig << ", " << i.drv << ", " << val << ", " << (int)i.s0 << ", " << (int)i.s1 << ");\n";
@@ -5578,10 +5627,25 @@ static std::string actStatDef(bool hasCN) {
             }
             else
                 o << " " << slowW << "\n";
+        } else if (i.e->op == Op::ArrRead && i.e->arr && !i.e->arr->dynElem && !privArr(i.e->arr.get()) && sigW_[i.sig] > 64 &&
+                   i.e->arr->elemW == sigW_[i.sig] && !noWideRef_) {
+            // A wide signal that copies an array element (a memory's read
+            // port): the element's value in place, not a Val copy of it.
+            std::string ix;
+            for (size_t k = 0; k < i.e->kids.size(); k++) ix += (k ? ", " : "") + ex(i.e->kids[k]);
+            hitArr(i.e->arr.get());
+            const std::string A = arrName(i.e->arr.get());
+            o << " { const int a_ = AOFF(" << A << ", {" << ix << "}); if (__builtin_expect(a_ >= 0, 1)) S.fw(" << i.sig
+              << ", S.sigs[a_].val); else S.fw(" << i.sig << ", " << val << "); }\n";
+        } else if (wfK && wfW == sigW_[i.sig] && wfW > 64 && !noWideFw_) {
+            const std::string F = wfK == 1 ? "FWSF(" : "FWW(";
+            if (wfG.empty()) o << " " << F << i.sig << ", " << wfA << ");\n";
+            else o << " if (__builtin_expect(" << wfG << ", 1)) " << F << i.sig << ", " << wfA << "); else S.fw(" << i.sig << ", " << wfS << ");\n";
         } else
             o << " S.fw(" << i.sig << ", " << val << ");\n";
         return o.str();
     }
+    const bool noWideRef_ = std::getenv("MSIM_NOWIDEREF") != nullptr;   // MSIM_NOWIDEREF=1: wide array reads copy a Val (as before)
 
     // dsN: one domain process, its NBAs into slots F<k>/H<k>. dseq runs them
     // all (in parallel) and leaves one marker NBA; fcommit writes the slots in
@@ -7475,7 +7539,16 @@ private:
                 callOuts[c] = std::move(keep);
             }
             if (std::getenv("MSIM_ACTSTAT")) std::fprintf(stderr, "act: %zu call outputs read only after their call wrote them: not checked\n", nSelf);
-            o << "static uint8_t CD[" << NC << "];\nstatic const uint32_t ACN = " << NC << ";\n";
+            // Call-dirty flags: one bit per call (MSIM_CDBYTE=1: one byte), so
+            // actQ finds the next call to run with a count of trailing zeros
+            // and a wrapper marks the readers in one word with one OR.
+            const bool cdBits = !std::getenv("MSIM_CDBYTE");
+            o << "static const uint32_t ACN = " << NC << ";\n";
+            if (cdBits)
+                o << "static uint64_t CDW[" << (NC + 63) / 64 << "];\nstatic const uint32_t ACW = " << (NC + 63) / 64 << ";\n"
+                  << "static inline void cdset(uint32_t r) { CDW[r >> 6] |= 1ULL << (r & 63); }\n";
+            else
+                o << "static uint8_t CD[" << NC << "];\nstatic inline void cdset(uint32_t r) { CD[r] = 1; }\n";
             // Each call's wrapper checks what it wrote right after it (below,
             // after achk): a private output of -2state-only against its shadow
             // with its readers named, no table walk (MSIM_NOINLCHK=1: actQ
@@ -7492,7 +7565,17 @@ private:
                         if (pure2State && isPriv(sg) && rd.size() <= 8) {
                             qw += " { ASh& h = ASH[" + std::to_string(t) + "]; const uint64_t v = P" + std::to_string(sg) + ".v; if (v != h.v) { h.v = v;";
                             // Not its own call when that writes it before any read (selfOk).
-                            for (int r : rd) if (r != (int)c || !selfOk[c].count(sg)) qw += " CD[" + std::to_string(r) + "] = 1;";
+                            std::map<int, uint64_t> wm;
+                            for (int r : rd)
+                                if (r != (int)c || !selfOk[c].count(sg)) {
+                                    if (cdBits) wm[r >> 6] |= 1ULL << (r & 63);
+                                    else qw += " CD[" + std::to_string(r) + "] = 1;";
+                                }
+                            for (auto& [k, m] : wm) {
+                                char b[32];
+                                std::snprintf(b, sizeof b, "0x%llxULL", (unsigned long long)m);
+                                qw += " CDW[" + std::to_string(k) + "] |= " + b + ";";
+                            }
                             qw += " } }";
                         } else qw += " if (achk(" + std::to_string(t) + ")) amark(" + std::to_string(t) + ");";
                     }
@@ -7640,7 +7723,7 @@ private:
                              : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
                  "    return achkSlow(t);\n"
                  "}\n"
-                 "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CD[ARD[r]] = 1; }\n"
+                 "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) cdset(ARD[r]); }\n"
                  << qw
                  // The 2-state pass by activity. False: a statement bailed (cdirty), the 4-state pass follows.
                  << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AQ_pass, AQ_full, AQ_run, AQ_bail, AQ_src;\n"
@@ -7652,8 +7735,9 @@ private:
                  " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; }"
                  " for (auto& x : PAT) x = -1;" << (std::getenv("MSIM_ACTSTAT") ? " std::atexit(AK_print);" : "") << " for (uint32_t i = 0; i < ADLN; i++) PAT[AT[ADL[i]].p - PA] = (int32_t)ADL[i]; return true; }();\n"
                  "    (void)ahInit;\n"
-                 "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n"
-                 "    for (uint32_t i = 0; i < AALWN; i++) CD[AALW[i]] = 1;\n"
+                 << (cdBits ? "    if (!ACTOK) { std::memset(CDW, 0xff, sizeof CDW); if (ACN & 63) CDW[ACW - 1] = (1ULL << (ACN & 63)) - 1; }\n"
+                            : "    if (!ACTOK) std::memset(CD, 1, sizeof CD);\n") <<
+                 "    for (uint32_t i = 0; i < AALWN; i++) cdset(AALW[i]);\n"
                  "    for (uint32_t i = 0; i < ASPN; i++) if (achk(ASP[i])) { amark(ASP[i]); AQST(AQ_src++;) }\n"
                  "    for (uint32_t i = 0; i < ASRCN; i++) if (achk(ASRC[i])) { amark(ASRC[i]); AQST(AQ_src++;) }\n"
                  "    if (!ACTOK) for (uint32_t i = 0; i < AEXN; i++) if (achk(AEXL[i])) amark(AEXL[i]);\n"                 "    if (!ACTOK) for (uint32_t i = 0; i < ADLN; i++) if (achk(ADL[i])) amark(ADL[i]);\n"
@@ -7661,13 +7745,25 @@ private:
                  "    PDN = 0;\n"
                  "    for (uint32_t i = 0; i < APN; i++) { const uint32_t t = APL[i]; APF[t] = 0; if (achk(t)) amark(t); }\n"
                  "    APN = 0;\n"
-                 "    for (uint32_t c = 0; c < ACN; c++) {\n"
+                 << (cdBits ?
+                 // In call order; a call marked behind the one running waits for the next pass, as with bytes.
+                 "    for (uint32_t w = 0; w < ACW; w++) {\n"
+                 "      uint64_t lim = ~0ULL;\n"
+                 "      for (;;) {\n"
+                 "        const uint64_t m = CDW[w] & lim;\n"
+                 "        if (!m) break;\n"
+                 "        const uint32_t b = (uint32_t)__builtin_ctzll(m);\n"
+                 "        CDW[w] &= ~(1ULL << b);\n"
+                 "        lim = b == 63 ? 0 : ~0ULL << (b + 1);\n"
+                 "        const uint32_t c = w * 64 + b;\n"
+                 : "    for (uint32_t c = 0; c < ACN; c++) {\n"
                  "        if (!CD[c]) continue;\n"
-                 "        CD[c] = 0;\n"
+                 "        CD[c] = 0;\n") <<
                  "        AQST(AQ_run++;)\n"
                  "        QF[c]();\n"
                  "        if (cdirty) { ACTOK = false; AQST(AQ_bail++;) return false; }\n" <<
                  (inlChk ? "" : "        for (uint32_t k = ACR[c]; k < ACR[c + 1]; k++) if (achk(ACO[k])) amark(ACO[k]);\n") <<
+                 (cdBits ? "      }\n" : "") <<
                  "    }\n"
                  "    ACTOK = true;\n"
                  << (std::getenv("MSIM_ACTDBG") ?

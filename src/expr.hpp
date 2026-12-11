@@ -507,6 +507,15 @@ inline void copyBits(Val& dst, int dstBit, const Val& src, int srcBit, int n) {
 // write that leaves the value as it was: most of them in a large design).
 inline bool sameAsMasked(const Val& nv, const Val& cur, int w) {
     const int n = w <= 64 ? 1 : limbCount(w);
+    if (n > 1 && (int)nv.hi.size() == n - 1 && (int)cur.hi.size() == n - 1) {   // the usual wide case: both sized to w
+        if (nv.v != cur.v || nv.x != cur.x || nv.z != cur.z) return false;
+        const Limb* a = nv.hi.begin();
+        const Limb* b = cur.hi.begin();
+        for (int i = 0; i < n - 2; i++)
+            if (a[i].v != b[i].v || a[i].x != b[i].x || a[i].z != b[i].z) return false;
+        const uint64_t m = limbMask(w, n - 1);
+        return (a[n - 2].v & m) == b[n - 2].v && (a[n - 2].x & m) == b[n - 2].x && (a[n - 2].z & m) == b[n - 2].z;
+    }
     for (int i = 0; i < n; i++) {
         const uint64_t m = limbMask(w, i);
         if ((limbV(nv, i) & m) != limbV(cur, i) || (limbX(nv, i) & m) != limbX(cur, i) || (limbZ(nv, i) & m) != limbZ(cur, i)) return false;
