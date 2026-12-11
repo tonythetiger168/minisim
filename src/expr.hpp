@@ -2909,6 +2909,12 @@ struct FrameLayout {
     std::vector<Val> init;           // its value when the frame is allocated
     std::vector<std::pair<int, DynObj>> dyn;   // container slots and their empty shape
     std::vector<int> noCopy;         // slots a shallow copy leaves at their initial value
+    // msim -gc: a class layout's slots that can hold a class handle (a handle,
+    // an unpacked struct with one, a container of them). gcTyped: set for class
+    // layouts; the collector then reads only these slots of an object.
+    std::vector<char> gcRef;
+    bool gcTyped = false;
+    void gcMark(size_t from, size_t to) { if (gcRef.size() < to) gcRef.resize(to, 0); for (size_t k = from; k < to; k++) gcRef[k] = 1; }
     std::string name;                // for messages
     mutable std::vector<int> pool;   // first signal of each free frame
     int add(int width, Val v) { w.push_back(width); init.push_back(v); return (int)w.size() - 1; }
@@ -3016,8 +3022,12 @@ struct Frame {
     Frame(const Frame&) = delete;
     ~Frame() {
         if (gcPrev) { gcPrev->gcNext = gcNext; if (gcNext) gcNext->gcPrev = gcPrev; }
-        if (lay && !lay->w.empty() && !g_framesDead) lay->pool.push_back(base);
+        if (lay && !lay->w.empty() && !g_framesDead) {
+            lay->pool.push_back(base);
+            if (g_gcFrames) gcPooledLayouts().insert(lay);   // msim -gc: a pooled frame's slots are stale, not roots
+        }
     }
+    static std::unordered_set<const FrameLayout*>& gcPooledLayouts() { static std::unordered_set<const FrameLayout*> s; return s; }
 };
 inline Frame& frameList() { static Frame* h = new Frame(Frame::Sentinel{}); return *h; }   // never destroyed: frames may outlive statics at exit
 inline void (*g_gcStep)() = nullptr;   // msim -gc: run between time slots (gc.inc)

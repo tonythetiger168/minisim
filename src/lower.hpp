@@ -441,6 +441,29 @@ inline void gcHandleBits(const slang::ast::Type& t0, int64_t lo) {
         for (int64_t k = 0; k < n; k++) gcHandleBits(a.elementType, lo + k * ew);
     }
 }
+// msim -gc: can a value of type t hold a class handle (in itself, a member,
+// an element or an associative array key)? A mailbox's untyped message can.
+inline bool gcMayHoldHandle(const slang::ast::Type& t0, int depth = 0) {
+    using namespace slang::ast;
+    const auto& t = t0.getCanonicalType();
+    if (depth > 32) return true;
+    if (t.isClass() || t.isUntypedType() || t.isNull()) return true;
+    if (t.isUnpackedStruct() || t.isUnpackedUnion()) {
+        for (const auto& f : t.as<Scope>().membersOfType<FieldSymbol>())
+            if (gcMayHoldHandle(f.getType(), depth + 1)) return true;
+        return false;
+    }
+    if (t.isAssociativeArray()) {
+        const auto& a = t.as<AssociativeArrayType>();
+        if (!a.indexType || gcMayHoldHandle(*a.indexType, depth + 1)) return true;
+        return gcMayHoldHandle(a.elementType, depth + 1);
+    }
+    if (t.isUnpackedArray()) return gcMayHoldHandle(*t.getArrayElementType(), depth + 1);
+    if (t.isString() || t.isFloating() || t.isIntegral() || t.isEvent() || t.isCHandle() || t.isVirtualInterface() ||
+        t.kind == SymbolKind::CovergroupType)
+        return false;
+    return true;   // anything else: as if it could
+}
 inline void gcNoteHandles(const slang::ast::Type& t) {
     static std::unordered_set<const slang::ast::Type*> seen;
     if (!seen.insert(&t).second) return;
@@ -15504,8 +15527,9 @@ inline ClassInfo* buildClass(const slang::ast::ClassType& ct,
         ci->lay->add(32, make((uint64_t)ci->id, 0, 32));
     }
     classRt().back().lay = ci->lay;
+    ci->lay->gcTyped = true;   // msim -gc reads only the slots marked in gcRef
     switch (ci->builtin = builtinClassKind(ct)) {
-        case 1: case 4: ci->bslot = ci->lay->add(64, make(0, 0, 64)); break;
+        case 1: case 4: ci->bslot = ci->lay->add(64, make(0, 0, 64)); ci->lay->gcMark((size_t)ci->bslot, (size_t)ci->bslot + 1); break;
         case 2:
             ci->bslot = ci->lay->add(32, make(0, 0, 32, 0, true));
             ci->bslot2 = ci->lay->add(32, make(0, 0, 32));
@@ -15517,6 +15541,7 @@ inline ClassInfo* buildClass(const slang::ast::ClassType& ct,
             Lowerer::elemInto(o, t);
             ci->bslot = ci->lay->add(64, make(0, 0, 64));
             ci->lay->dyn.push_back({ci->bslot, std::move(o)});
+            if (gcMayHoldHandle(t)) ci->lay->gcMark((size_t)ci->bslot, (size_t)ci->bslot + 1);
             ci->bslot2 = ci->lay->add(32, make(0, 0, 32, 0, true));
             ci->bslot3 = ci->lay->add(32, make(0, 0, 32));
             break;
@@ -15527,7 +15552,9 @@ inline ClassInfo* buildClass(const slang::ast::ClassType& ct,
         if (m.kind == SymbolKind::ClassProperty) {
             const auto& p = m.as<ClassPropertySymbol>();
             if (p.lifetime == VariableLifetime::Static) continue;
+            size_t slots0 = ci->lay->w.size();
             propMap()[&p] = Lowerer::declSlot(p.getType(), ci->lay);
+            if (gcMayHoldHandle(p.getType())) ci->lay->gcMark(slots0, ci->lay->w.size());
             // An embedded covergroup's handle is null in a shallow copy (8.12, 19.4).
             if (const Type& pt = p.getType().getCanonicalType(); pt.kind == SymbolKind::CovergroupType &&
                 pt.as<CovergroupType>().getParentScope() == static_cast<const Scope*>(&ct))

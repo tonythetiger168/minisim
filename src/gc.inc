@@ -1,12 +1,15 @@
 // Class objects that nothing refers to any more (8.7: "the memory of an object
 // that is no longer referenced is reclaimed"). msim -gc turns this on.
 //
-// A handle is the first signal of its object (newObject), and nothing types
-// the signals that hold one, so the collector is conservative: any 64-bit
-// value that names a signal of an object, or that signal + 1 (a ref slot's
-// address, 13.5.2), keeps the object. It runs between time slots, when no
-// process is in the middle of an instruction, and marks from:
-//   - every signal that is not a slot of an object (statics, frames, temps),
+// A handle is the first signal of its object (newObject). Inside an object
+// only the slots whose type can hold a handle are read (FrameLayout::gcRef);
+// elsewhere nothing types the signals, so there the collector is
+// conservative: any 64-bit value that names a signal of an object, or that
+// signal + 1 (a ref slot's address, 13.5.2), keeps the object. It runs
+// between time slots, when no process is in the middle of an instruction,
+// and marks from:
+//   - every signal that is not a slot of an object or of a pooled (free)
+//     frame (statics, live frames, temps),
 //   - containers whose id is not an object slot (dynStore),
 //   - pending NBAs, $strobe / $monitor arguments, deferred assertion captures,
 //   - the `this` of every live frame (Frame::self, kept in frameList),
@@ -16,6 +19,11 @@
 // a handle member can sit at (g_gcResMask, set when such types are laid out).
 // An unreachable object's containers and random state are dropped, and its
 // signals go back to a pool for the next object of the same class.
+// With -gc the coroutines of ended processes are destroyed too (reap), and a
+// killed process lets go of its frames at once (procKill): both would
+// otherwise keep frames, and the objects their `this` names, to the end.
+// Debug: MSIM_GC_CLASSES=1 lists live objects by class at each run;
+// MSIM_GC_WHY=<class> prints what keeps three objects of that class alive.
 #ifndef MINISIM_GC_INC
 #define MINISIM_GC_INC
 namespace gc {
@@ -25,6 +33,7 @@ inline std::unordered_map<const FrameLayout*, std::vector<int>>& pool() { static
 inline bool on = false;
 inline size_t sinceLast = 0, threshold = 20000, minThreshold = 20000, runs = 0, freedTotal = 0;
 inline bool verbose = false;
+inline size_t reapAt = 1024, reaped = 0;   // reap(): S.all size that runs it next; coroutines destroyed so far
 
 // A new object of layout L: its signals, from the pool when one is free.
 inline int alloc(const FrameLayout& L) {
@@ -41,10 +50,13 @@ struct Marker {
     std::vector<std::pair<int, Obj>> v;   // objects by base, sorted
     std::vector<char> mark;
     std::vector<int> work;
+    std::vector<int64_t> from;   // MSIM_GC_WHY: what marked each object (>= 0: a root signal; < 0: -1 - the object index)
+    int64_t cur = -1;            // the root signal or (-2 - k) the object being scanned
     int lo = 0, hi = -1;                  // first and one past the last object signal
     void build() {
         v.assign(objs().begin(), objs().end());
         mark.assign(v.size(), 0);
+        from.assign(v.size(), INT64_MIN);
         if (!v.empty()) { lo = v.front().first; hi = v.back().first + v.back().second.n; }
     }
     // Index of the object signal s is in, or -1.
@@ -60,7 +72,7 @@ struct Marker {
         if (u == 0 || u > (uint64_t)hi) return;
         int k = find((int64_t)u);
         if (k < 0) k = find((int64_t)u - 1);
-        if (k >= 0 && !mark[(size_t)k]) { mark[(size_t)k] = 1; work.push_back(k); }
+        if (k >= 0 && !mark[(size_t)k]) { mark[(size_t)k] = 1; work.push_back(k); from[(size_t)k] = cur; }
     }
     static uint64_t limb(const Val& x, size_t i, bool unk) {
         if (i == 0) return unk ? x.x : x.v;
@@ -111,16 +123,26 @@ inline void collect() {
     std::vector<char> inObj(S.sigs.size(), 0);
     for (auto& [b, o] : m.v)
         for (int k = 0; k < o.n && (size_t)(b + k) < inObj.size(); k++) inObj[(size_t)(b + k)] = 1;
-    for (size_t s = 0; s < S.sigs.size(); s++) if (!inObj[s]) m.val(S.sigs[s].val);
-    for (auto& [id, d] : dynStore()) if ((size_t)id >= inObj.size() || !inObj[(size_t)id]) m.dyn(d);
+    // The slots of a frame in its layout's pool belong to no running call:
+    // what they still hold is stale (2 marks them skipped).
+    for (const FrameLayout* L : Frame::gcPooledLayouts())
+        for (int b : L->pool)
+            for (size_t k = 0; k < L->w.size() && (size_t)b + k < inObj.size(); k++)
+                if (!inObj[(size_t)b + k]) inObj[(size_t)b + k] = 2;
+    for (size_t s = 0; s < S.sigs.size(); s++) if (!inObj[s]) { m.cur = (int64_t)s; m.val(S.sigs[s].val); }
+    for (auto& [id, d] : dynStore()) if ((size_t)id >= inObj.size() || !inObj[(size_t)id]) { m.cur = id; m.dyn(d); }
+    m.cur = INT64_MIN + 1;   // phases below: INT64_MIN + 1.. (MSIM_GC_WHY)
     for (auto* q : {&S.nbaq, &S.nbaRun, &S.reNbaq}) for (auto& n : *q) { m.val(n.v); m.word((uint64_t)n.s); }
     for (auto& [t, q] : S.laterNba) for (auto& n : q) { m.val(n.v); m.word((uint64_t)n.s); }
     for (auto& p : S.postq) for (auto& e : p.args) m.expr(e);
     for (auto& f : S.fmons) for (auto& e : f.args) m.expr(e);
     for (auto& e : S.mon.args) m.expr(e);
     for (auto* q : {&S.defObs, &S.defFin}) for (auto& r : *q) for (auto& [x, v] : r.caps) m.val(v);
+    m.cur = INT64_MIN + 2;
     for (Frame* f = frameList().gcNext; f; f = f->gcNext) m.word((uint64_t)f->self);   // live frames' `this`
+    m.cur = INT64_MIN + 3;
     if (extraRoots) extraRoots(m);
+    m.cur = INT64_MIN + 4;
     for (size_t k = 0; k < m.v.size(); k++) {   // an object a process waits on
         auto& [b, o] = m.v[k];
         for (int j = 0; j < o.n; j++)
@@ -134,9 +156,13 @@ inline void collect() {
         int k = m.work.back();
         m.work.pop_back();
         auto& [b, o] = m.v[(size_t)k];
-        for (int j = 0; j < o.n; j++) m.val(S.sigs[(size_t)(b + j)].val);
-        for (auto& [off, sh] : o.lay->dyn)
-            if (auto it = dynStore().find(b + off); it != dynStore().end()) m.dyn(it->second);
+        m.cur = -2 - k;
+        const FrameLayout& L = *o.lay;
+        auto ref = [&](int j) { return !L.gcTyped || ((size_t)j < L.gcRef.size() && L.gcRef[(size_t)j]); };
+        for (int j = 0; j < o.n; j++) if (ref(j)) m.val(S.sigs[(size_t)(b + j)].val);
+        for (auto& [off, sh] : L.dyn)
+            if (ref(off))
+                if (auto it = dynStore().find(b + off); it != dynStore().end()) m.dyn(it->second);
     }
     // Sweep.
     size_t freed = 0;
@@ -152,12 +178,61 @@ inline void collect() {
     }
     runs++;
     freedTotal += freed;
+    if (const char* why = std::getenv("MSIM_GC_WHY")) {   // debug: the chain that keeps one object of class `why`
+        auto cls = [&](size_t k) { return classRt()[(size_t)S.sigs[(size_t)m.v[k].first].val.v].name; };
+        int shown = 0;
+        for (size_t k = 0; k < m.v.size() && shown < 3; k++) {
+            if (!m.mark[k] || cls(k) != why) continue;
+            shown++;
+            std::cerr << "  why " << why << " @" << m.v[k].first << ":";
+            for (size_t at = k, n = 0; n < 40; n++) {
+                int64_t f = m.from[at];
+                if (f < INT64_MIN + 8) {
+                    static const char* ph[] = {"a waiter", "an NBA / $strobe / $monitor / deferred report", "a live frame's this", "VPI", "?"};
+                    std::cerr << " <- " << ph[std::min<int64_t>(f - INT64_MIN, 4)];
+                    break;
+                }
+                if (f >= 0) { std::cerr << " <- sig " << f << " '" << ((size_t)f < S.sigs.size() ? S.sigs[(size_t)f].name : "?") << "'"; break; }
+                at = (size_t)(-2 - f);
+                std::cerr << " <- " << cls(at) << " @" << m.v[at].first;
+            }
+            std::cerr << "\n";
+        }
+    }
+    if (std::getenv("MSIM_GC_CLASSES")) {   // debug: live objects by class
+        std::map<std::string, int> by;
+        for (size_t k = 0; k < m.v.size(); k++) if (m.mark[k]) by[classRt()[(size_t)S.sigs[(size_t)m.v[k].first].val.v].name]++;
+        std::vector<std::pair<int, std::string>> t;
+        for (auto& [n, c] : by) t.push_back({c, n});
+        std::sort(t.rbegin(), t.rend());
+        for (size_t i = 0; i < t.size() && i < 12; i++) std::cerr << "  " << t[i].first << " " << t[i].second << "\n";
+    }
     if (verbose)
-        std::cerr << "msim: -gc: at time " << S.now << ": " << m.v.size() << " objects, " << freed << " freed\n";
+        std::cerr << "msim: -gc: at time " << S.now << ": " << m.v.size() << " objects, " << freed << " freed ("
+                  << S.sigs.size() << " signals, " << dynStore().size() << " containers, " << strPool().text.size() << " strings, "
+                  << S.all.size() << " processes, " << reaped << " ended ones freed)\n";
+}
+// The coroutines of processes that have ended: kept in S.all until the end of
+// the run, with their locals (frames, call stack). Between time slots no queue
+// holds one, so they are destroyed here (and forgotten by S.dead, whose
+// addresses a new coroutine may reuse).
+inline void reap() {
+    size_t n0 = S.all.size();
+    std::erase_if(S.all, [](Handle h) {
+        if (!h.done()) return false;
+        if (!S.dead.empty()) S.dead.erase(h.address());
+        h.destroy();
+        return true;
+    });
+    reaped += n0 - S.all.size();
+    reapAt = std::max<size_t>(1024, 2 * S.all.size());
 }
 // Between time slots: collect once enough objects were made since the last time.
 inline void step() {
-    if (!on || sinceLast < threshold) return;
+    if (!on) return;
+    if (S.all.size() >= reapAt) reap();
+    if (sinceLast < threshold) return;
+    reap();
     collect();
     size_t live = objs().size();
     threshold = minThreshold ? std::max<size_t>(minThreshold, live) : 0;   // 0: every time slot (a stress test)   // at most about twice the live objects in memory
