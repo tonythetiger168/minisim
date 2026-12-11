@@ -7586,16 +7586,31 @@ private:
                  "static void actExt(const void* c) { apend((long)(intptr_t)c); }\n"
                  // A tracked signal against its shadow: true (and the shadow updated) when it changed.
                  << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AK_n[4];\nstatic uint64_t AK_c[4];\nstatic void AK_print() { std::fprintf(stderr, \"achk: priv %llu (%llu chg), val %llu (%llu), at %llu (%llu), wide %llu (%llu)\\n\", (unsigned long long)AK_n[0], (unsigned long long)AK_c[0], (unsigned long long)AK_n[1], (unsigned long long)AK_c[1], (unsigned long long)AK_n[2], (unsigned long long)AK_c[2], (unsigned long long)AK_n[3], (unsigned long long)AK_c[3]); }\n" : "") <<
-                 "static inline bool achk(uint32_t t) {\n"
+                 // The private one inline; the rest out of line, so the common
+                 // path saves no registers (Rocket: a billion checks).
+                 "static __attribute__((noinline)) bool achkSlow(uint32_t t) {\n"
                  "    ASh& h = ASH[t];\n"
-                 "    if (h.p) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (h.p) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"   // x and z are always 0
+                                : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
                  "    if (h.q && h.q->hi.empty()) { const Val& q = *h.q; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[1]++; AK_c[1] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
                  "    const ATr& a = AT[t];\n"
                  "    const Val& q = S.sigs[a.s].val;\n"
                  "    if (a.w <= 64 && q.hi.empty()) { " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[2]++; AK_c[2] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
                  "    " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[3]++;" : "") + "\n"
-                 "    if (q == ASW[t] && q.w == ASW[t].w && q.real == ASW[t].real && q.str == ASW[t].str) return false;\n"
+                 // Same limb count (the usual case): one memcmp of the limbs.
+                 "    const Val& sw = ASW[t];\n"
+                 "    if (q.hi.size() == sw.hi.size()) {\n"
+                 "        if (q.v == sw.v && q.x == sw.x && q.z == sw.z && q.w == sw.w && q.real == sw.real && q.str == sw.str &&\n"
+                 "            (q.hi.empty() || std::memcmp(q.hi.begin(), sw.hi.begin(), q.hi.size() * sizeof(Limb)) == 0)) return false;\n"
+                 "    } else if (q == sw && q.w == sw.w && q.real == sw.real && q.str == sw.str) return false;\n"
                  "    ASW[t] = q; return true;\n"
+                 "}\n"
+                 "static inline bool achk(uint32_t t) {\n"
+                 "    ASh& h = ASH[t];\n"
+                 "    if (__builtin_expect(h.p != nullptr, 1)) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") +
+                 (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"
+                             : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
+                 "    return achkSlow(t);\n"
                  "}\n"
                  "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CD[ARD[r]] = 1; }\n"
                  // The 2-state pass by activity. False: a statement bailed (cdirty), the 4-state pass follows.
