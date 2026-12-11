@@ -344,6 +344,10 @@ foreach(c IN LISTS CASES)
       if(NOT agen MATCHES "ADLN = [1-9]")
         message(FATAL_ERROR "${c}: no direct register is checked by its change mark")
       endif()
+      # -2state-only: each call's wrapper checks its private outputs inline.
+      if(c MATCHES "-2state-only" AND NOT agen MATCHES "const uint64_t v = P[0-9]+\\.v; if \\(v != h\\.v\\) \\{ h\\.v = v; CD\\[")
+        message(FATAL_ERROR "${c}: no inline output check in the call wrappers")
+      endif()
     endif()
     # A wide register only the commit writes is not scanned each pass;
     # the one the initial block also writes is.

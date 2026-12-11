@@ -7475,10 +7475,32 @@ private:
                 callOuts[c] = std::move(keep);
             }
             if (std::getenv("MSIM_ACTSTAT")) std::fprintf(stderr, "act: %zu call outputs read only after their call wrote them: not checked\n", nSelf);
-            for (size_t c = 0; c < NC; c++) o << "static void QW" << c << "() { " << callsQ[c] << "; }\n";
-            o << "static void (*const QF[])() = {";
-            for (size_t c = 0; c < NC; c++) o << (c ? ", " : "") << "QW" << c;
-            o << "};\nstatic uint8_t CD[" << NC << "];\nstatic const uint32_t ACN = " << NC << ";\n";
+            o << "static uint8_t CD[" << NC << "];\nstatic const uint32_t ACN = " << NC << ";\n";
+            // Each call's wrapper checks what it wrote right after it (below,
+            // after achk): a private output of -2state-only against its shadow
+            // with its readers named, no table walk (MSIM_NOINLCHK=1: actQ
+            // walks ACO as before).
+            const bool inlChk = !std::getenv("MSIM_NOINLCHK");
+            std::string qw;
+            for (size_t c = 0; c < NC; c++) {
+                qw += "static void QW" + std::to_string(c) + "() { " + callsQ[c] + ";";
+                if (inlChk && !callOuts[c].empty()) {
+                    qw += " if (cdirty) return;";
+                    for (int t : callOuts[c]) {
+                        const int sg = tsig[t];
+                        const auto& rd = readers[t];
+                        if (pure2State && isPriv(sg) && rd.size() <= 8) {
+                            qw += " { ASh& h = ASH[" + std::to_string(t) + "]; const uint64_t v = P" + std::to_string(sg) + ".v; if (v != h.v) { h.v = v;";
+                            for (int r : rd) qw += " CD[" + std::to_string(r) + "] = 1;";
+                            qw += " } }";
+                        } else qw += " if (achk(" + std::to_string(t) + ")) amark(" + std::to_string(t) + ");";
+                    }
+                }
+                qw += " }\n";
+            }
+            qw += "static void (*const QF[])() = {";
+            for (size_t c = 0; c < NC; c++) qw += (c ? ", QW" : "QW") + std::to_string(c);
+            qw += "};\n";
             o << "struct ATr { PSig* p; int32_t s; int32_t w; uint32_t r0, r1; };\nstatic const ATr AT[] = {";
             std::string rd;
             size_t nr = 0;
@@ -7618,6 +7640,7 @@ private:
                  "    return achkSlow(t);\n"
                  "}\n"
                  "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CD[ARD[r]] = 1; }\n"
+                 << qw
                  // The 2-state pass by activity. False: a statement bailed (cdirty), the 4-state pass follows.
                  << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AQ_pass, AQ_full, AQ_run, AQ_bail, AQ_src;\n"
                     "static void AQ_print() { std::fprintf(stderr, \"actQ: %llu passes, %llu full, %llu calls run of %llu, %llu bailed, %llu source changes\\n\", (unsigned long long)AQ_pass, (unsigned long long)AQ_full, (unsigned long long)AQ_run, (unsigned long long)(AQ_pass * ACN), (unsigned long long)AQ_bail, (unsigned long long)AQ_src); }\n"
@@ -7642,8 +7665,8 @@ private:
                  "        CD[c] = 0;\n"
                  "        AQST(AQ_run++;)\n"
                  "        QF[c]();\n"
-                 "        if (cdirty) { ACTOK = false; AQST(AQ_bail++;) return false; }\n"
-                 "        for (uint32_t k = ACR[c]; k < ACR[c + 1]; k++) if (achk(ACO[k])) amark(ACO[k]);\n"
+                 "        if (cdirty) { ACTOK = false; AQST(AQ_bail++;) return false; }\n" <<
+                 (inlChk ? "" : "        for (uint32_t k = ACR[c]; k < ACR[c + 1]; k++) if (achk(ACO[k])) amark(ACO[k]);\n") <<
                  "    }\n"
                  "    ACTOK = true;\n"
                  << (std::getenv("MSIM_ACTDBG") ?
