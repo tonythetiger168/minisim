@@ -877,7 +877,7 @@ boundaries.
 ### AI agents: `mmcp`
 
 `mmcp` is an MCP server: an AI agent (Claude Code, Cursor, VS Code, or an
-agent on another model) calls msim, mlint, mcov, mdebug, mregress and mplan
+agent on another model) calls msim, mlint, mdft, mcov, mdebug, mregress, mplan, mvplat and mbug
 as tools and reads JSON back. See docs/MCP.md.
 
 ```sh
