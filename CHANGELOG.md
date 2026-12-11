@@ -7,6 +7,9 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Fixed
+- msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
+
 ## [0.1.1] - 2026-12-11
 
 Compiled mode gets a 2-state backend and a cheaper activity pass, plus the
