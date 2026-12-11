@@ -3249,7 +3249,7 @@ struct Lowerer {
         return first;
     }
     // The shape of a fixed-size array of integral elements, or null.
-    static std::shared_ptr<ArrShape> fixedShape(const slang::ast::Type& t0) {
+    static std::shared_ptr<ArrShape> fixedShape(const slang::ast::Type& t0, int64_t cap = 4096) {
         using namespace slang::ast;
         const Type* t = &t0.getCanonicalType();
         if (t->kind != SymbolKind::FixedSizeUnpackedArrayType) return nullptr;
@@ -3261,7 +3261,7 @@ struct Lowerer {
             total *= (int64_t)ft.range.width();
             t = &ft.elementType.getCanonicalType();
         }
-        if (!t->isIntegral() || total > 4096) return nullptr;
+        if (!t->isIntegral() || total > cap) return nullptr;
         a->count = (int)total;
         a->elemW = (int)t->getBitWidth();
         a->sgn = t->isSigned();
@@ -3269,16 +3269,18 @@ struct Lowerer {
         return a;
     }
     // v.a or v.cb.a (25.9, 14.3): a fixed-size array member through a virtual
-    // interface, as one indirect id per element; null for anything else.
+    // interface, of any size; null for anything else. Its elements are
+    // consecutive signals, so one indirect id to the first one is the base:
+    // element k is R(base) + k (ArrRead, an indexed write). Every user of
+    // the shape indexes it that way, never as base + k, since isInd(base).
     std::shared_ptr<const ArrShape> vifArr(const slang::ast::Expression& x) {
         using namespace slang::ast;
         if (!vifAccess(x)) return nullptr;
         const auto& m = x.as<MemberAccessExpression>();
         if (!m.member.isValue()) return nullptr;
-        auto a = fixedShape(m.member.as<ValueSymbol>().getType());
+        auto a = fixedShape(m.member.as<ValueSymbol>().getType(), INT32_MAX);
         if (!a) return nullptr;
-        if (a->count > 256) unsupported("an array of more than 256 elements through a virtual interface");
-        a->base = vifSlot(m, a->count, true);
+        a->base = vifSlot(m, 1, true);
         return a;
     }
     // new / new(args) (8.7): allocate, then run the constructor on it.
