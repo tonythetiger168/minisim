@@ -6,7 +6,7 @@ an agent on another model through an MCP client) can run msim, mlint, mcov,
 mdebug, mregress and mplan through it and read each result as one JSON
 object instead of scraping logs.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mmcp -version`). Python 3, standard
+Free tool, Apache-2.0. Version 0.1.1 (`mmcp -version`). Python 3, standard
 library only.
 
 ## Install

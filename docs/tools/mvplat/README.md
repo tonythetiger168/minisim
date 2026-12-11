@@ -6,7 +6,7 @@ and a memory map of peripheral models, described in a JSON file; the software
 is the same ELF, kernel or disk image the real board boots. The exit code is
 the program's own, so a software test is a CI job like any other.
 
-Free engine, Apache-2.0. Version 0.1.0 (`mvplat -version`).
+Free engine, Apache-2.0. Version 0.1.1 (`mvplat -version`).
 
 ## Build
 
