@@ -8,6 +8,7 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Fixed
+- A `fork ... join_none` in a loop body nested under an `if` or `begin`-`end` (in a class task), or in a module's `initial` block, saw the automatic variable of the loop's last pass instead of its own (9.3.2, 6.21, `9.3.2-fork-loop-automatic-nested`).
 - An unpacked array member of any size can be read and written through a virtual interface (25.9); arrays of more than 256 elements were refused (`25.9-vif-large-array`).
 - A `for` or `while` loop in a clocked process whose bound is `q.size()` (or another run-time read) runs once per element; it was unrolled as if the bound were a constant and never ran (12.7.1, `12.7.1-clocked-loop-queue-size`).
 - A tri0 / tri1 net (or any net with a non-strong driver) connected to a one-bit input port: the child's port net read z while the net was 0 from its pull (6.6.5, 23.3.3.7, `6.6.5-tri0-input-port`).
