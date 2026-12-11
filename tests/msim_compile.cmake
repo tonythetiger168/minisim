@@ -109,6 +109,9 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/widefw.sv"
   "examples/widepart.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/widepart.sv"
+  "examples/seqassert.sv"
+  "-x-assign 0 -x-initial 0 examples/seqassert.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/procorder.sv"
   "-x-assign 0 -x-initial 0 examples/parpub.sv"
   "examples/manygroups.sv"
@@ -281,6 +284,19 @@ foreach(c IN LISTS CASES)
     # The clock's own cone runs on its edges, the reset's large cone apart.
     if(c MATCHES "conerst" AND NOT gen MATCHES "addComb\\(combConeK, nullptr, \\{0\\}\\)")
       message(FATAL_ERROR "${c}: the clock cone is not split from the reset's")
+    endif()
+  endif()
+  # Clocked blocks with immediate assertions run in the cycle domain:
+  # the condition compiled, no coroutine calling runAssert.
+  if(c MATCHES "seqassert")
+    file(GLOB asrc ${OUT}/c${n}/*.cpp)
+    set(gen "")
+    foreach(f ${asrc})
+      file(READ ${f} t)
+      string(APPEND gen "${t}")
+    endforeach()
+    if(NOT gen MATCHES "runAssertOk\\(AI" OR gen MATCHES "runAssert\\(AI")
+      message(FATAL_ERROR "${c}: an asserting clocked block is not in the cycle domain")
     endif()
   endif()
   # Same-shaped monitors with their own string literals (firtool's

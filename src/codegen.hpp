@@ -6365,6 +6365,7 @@ private:
                     if (i.k == IK::Jmp) { if (i.target > pc) join(i.target); }
                     else {
                         if (i.k == IK::JmpIfNot) { join(i.target); if (i.xt != Instr::NOX) join(i.xt); }
+                        if (i.k == IK::Assert) { join(i.target); join((size_t)i.hi); }
                         join(pc + 1);
                     }
                 }
@@ -6594,6 +6595,23 @@ private:
                         t += " S.printSys(" + quote(i.fmt) + ", A" + std::to_string(sysArgs_.size() - 1) + (i.nonl ? ", false" : "") + ");\n";
                         fns << t;
                         fns2 << t;
+                        break;
+                    }
+                    case IK::Assert: {   // a simple immediate assertion (seqShape sys): the condition here, the rest in the kernel
+                        asrts_.push_back(&i);
+                        const std::string A_ = "AI" + std::to_string(asrts_.size() - 1);
+                        auto at = [&](const std::string& ok) {
+                            return " { size_t r = runAssertOk(" + A_ + ", " + ok + ", 10); if (r == 1) goto " + L(i.target) + "; if (r == 2) goto " +
+                                   L((size_t)i.hi) + "; }\n";
+                        };
+                        std::string g, u, sl;
+                        if (split(i.e, g, u, sl)) {
+                            fns << at(g.empty() ? "(" + u + ") != 0" : "__builtin_expect(" + g + ", 1) ? (" + u + ") != 0 : truth(" + sl + ") == 1");
+                            fns2 << at("(" + u + ") != 0");
+                        } else {
+                            fns << at("truth(" + sl + ") == 1");
+                            fns2 << at("truth(" + sl + ") == 1");
+                        }
                         break;
                     }
                     case IK::Finish: {   // $fatal: its exit status
@@ -7258,7 +7276,7 @@ private:
         // NBAs to array elements chosen at run time go to a list per group
         // (GS[g].gnb), handed to the kernel in group order after the parallel pass.
         bool sysTask = false;   // $display / $finish in a clocked process: their order is the process order
-        for (int n : dom) for (auto& in : procs[n].prog->code) sysTask |= in.k == IK::Display || in.k == IK::Finish;
+        for (int n : dom) for (auto& in : procs[n].prog->code) sysTask |= in.k == IK::Display || in.k == IK::Finish || in.k == IK::Assert;
         bool par = allPriv && nIsl >= 32 && !serialOnly && !multi && !sysTask;
         if (std::getenv("MSIM_WHYPAR")) {
             std::fprintf(stderr, "parallel domain: %s (all private %d, islands %d, serial %d, groups %d, dynamic array NBA %d, system task %d)\n",
