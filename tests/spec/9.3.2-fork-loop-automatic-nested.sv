@@ -2,6 +2,7 @@
 // variables, and a fork ... join_none started in that pass sees that pass's
 // variable, also when the fork is nested under an if or a begin-end, in a
 // class task and in a module's initial block.
+//! icarus-skip: Icarus 13 has no classes
 module top;
   string proto[4] = '{"chi", "axi4", "chi", "axi4"};
   task automatic w(string tag, int mi); #1 $display("%s mi=%0d", tag, mi); endtask
