@@ -410,6 +410,42 @@ inline int tagIndexOf(const slang::ast::Type& t0, const slang::ast::Symbol& f) {
     }
     return -1;
 }
+inline int uWidth(const slang::ast::Type& t0);
+inline bool isHandleType(const slang::ast::Type& t);
+// gc.inc: the bit offsets, mod 64, of the class handles inside a
+// value of unpacked struct or union type t, into g_gcResMask. Members are laid
+// out last first from bit 0 (uField), arrays inside with the left element highest.
+inline void gcHandleBits(const slang::ast::Type& t0, int64_t lo) {
+    using namespace slang::ast;
+    const auto& t = t0.getCanonicalType();
+    if (g_gcResMask == ~0ull) return;
+    if (t.isClass()) { g_gcResMask |= 1ull << (lo & 63); return; }
+    if (t.isUnpackedStruct() || t.isUnpackedUnion()) {
+        bool u = t.isUnpackedUnion();
+        std::vector<const FieldSymbol*> fs;
+        for (const auto& f : t.as<Scope>().membersOfType<FieldSymbol>()) fs.push_back(&f);
+        int64_t at = lo;
+        for (size_t k = fs.size(); k-- > 0;) {   // the last member is lowest
+            const Type& ft = fs[k]->getType().getCanonicalType();
+            bool cont = ft.isQueue() || ft.isAssociativeArray() || ft.kind == SymbolKind::DynamicArrayType;
+            if (!cont) gcHandleBits(ft, at);
+            if (!u) { int fw = cont ? 64 : uWidth(ft); if (fw <= 0) return; at += fw; }
+        }
+        return;
+    }
+    if (t.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const auto& a = t.as<FixedSizeUnpackedArrayType>();
+        int ew = uWidth(a.elementType);
+        if (ew <= 0) return;
+        int64_t n = std::min<int64_t>((int64_t)a.range.width(), 64);   // the offsets repeat every 64 elements at most
+        for (int64_t k = 0; k < n; k++) gcHandleBits(a.elementType, lo + k * ew);
+    }
+}
+inline void gcNoteHandles(const slang::ast::Type& t) {
+    static std::unordered_set<const slang::ast::Type*> seen;
+    if (!seen.insert(&t).second) return;
+    gcHandleBits(t, 0);
+}
 inline int uWidth(const slang::ast::Type& t0) {
     using namespace slang::ast;
     const auto& t = t0.getCanonicalType();
@@ -421,6 +457,7 @@ inline int uWidth(const slang::ast::Type& t0) {
             if (fw <= 0) return -1;
             w = std::max(w, fw);
         }
+        gcNoteHandles(t);
         return w + tagBitsOf(t);
     }
     if (t.isUnpackedStruct() || t.isUnpackedUnion()) {
@@ -434,6 +471,7 @@ inline int uWidth(const slang::ast::Type& t0) {
             if (fw <= 0) return -1;
             w = u ? std::max(w, fw) : w + fw;
         }
+        gcNoteHandles(t);
         return w;
     }
     if (t.kind == SymbolKind::FixedSizeUnpackedArrayType) {   // a struct member that is an array: its elements, left one highest
