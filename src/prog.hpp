@@ -1174,7 +1174,8 @@ inline std::vector<size_t> combSchedule(const std::vector<CombShape>& cs, std::v
 // own (Instr::tmp, msim -xprop). Typical always @(posedge clk) RTL. It
 // reads signals and writes nothing until the NBA region, so all such
 // processes triggered in one slot can run at the same time.
-// sys (msim -compile only): $display and $finish too, run where they are.
+// sys (msim -compile only): $display, $finish and simple immediate
+// assertions too, run where they are.
 inline bool seqShape(const Prog& p, std::vector<std::pair<int, Edge>>& ev, bool sys = false) {
     size_t n = p.code.size();
     if (n < 3) return false;
@@ -1191,6 +1192,8 @@ inline bool seqShape(const Prog& p, std::vector<std::pair<int, Edge>>& ev, bool 
             if (x.xt != Instr::NOX && (x.xt < 1 || x.xt > n - 1)) return false;
         } else if (x.k == IK::Assign && x.tmp) {
         } else if (sys && ((x.k == IK::Display && x.fd == nullptr) || x.k == IK::Finish)) {
+        } else if (sys && x.k == IK::Assert && x.join == 0) {   // a simple immediate assertion: three ways on
+            if (x.target < 1 || x.target > n - 1 || x.hi < 1 || (size_t)x.hi > n - 1) return false;
         } else
             return false;
     }

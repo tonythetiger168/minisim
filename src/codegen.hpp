@@ -2277,6 +2277,7 @@ private:
         out = r;
         return true;
     }
+    const bool noSliceRef_ = std::getenv("MSIM_NOSLICEREF") != nullptr;   // MSIM_NOSLICEREF=1: a wide part of a signal goes through the whole signal's words
     bool fxW(const E& e, std::string& out, int& w, bool& sg, std::vector<int>& refs) {
         if (!e || fxWFail_.count(e.get())) return false;
         // Calls per top-level expression: a narrow expression over a chain of
@@ -2348,6 +2349,31 @@ private:
                 std::string K;
                 int kw = 0;
                 bool ks = false;
+                // A part of a wide S.sigs signal: its words read from the limbs
+                // in place, whatever the signal's width (BOOM's TileLink
+                // monitors: [4159:0] of a 16387-bit source table, past fxWords).
+                if (const E& r = e->kids[0]; w > 64 && w <= 16384 && e->lo >= 0 && r && r->op == Op::Ref && !r->at && r->sig >= 0 &&
+                                             r->sig < (int)sigW_.size() && !isRel(r->sig) && !isPriv(r->sig) && sigW_[r->sig] > 64 &&
+                                             e->hi < sigW_[r->sig] && !noSliceRef_) {
+                    const int nl = (sigW_[r->sig] + 63) / 64, nw = (w + 63) / 64;
+                    const std::string val = "S.sigs[" + std::to_string(r->sig) + "].val";
+                    std::string a, xs;
+                    for (int j = 0; j < nw; j++) {
+                        const int b = e->lo + 64 * j, l = b >> 6, sh = b & 63;
+                        std::string wd = "limbV(" + val + ", " + tw(l) + ")";
+                        if (sh) {
+                            wd = "(" + wd + " >> " + tw(sh) + ")";
+                            if (l + 1 < nl) wd = "(" + wd + " | (limbV(" + val + ", " + tw(l + 1) + ") << " + tw(64 - sh) + "))";
+                        }
+                        if (j == nw - 1 && (w & 63)) wd = "(" + wd + " & " + hex(mask(w & 63)) + ")";
+                        a += (j ? ", " : "") + wd;
+                    }
+                    for (int l = e->lo >> 6; l <= (e->hi >> 6); l++) xs += (xs.empty() ? "" : " | ") + std::string("limbX(") + val + ", " + tw(l) + ")";
+                    fxXg_.push_back(xs);
+                    out = wvT(w) + "{{" + a + "}}";
+                    sg = false;
+                    return true;
+                }
                 if (w <= 64 || e->lo < 0 || !fxW(e->kids[0], K, kw, ks, refs) || e->hi >= kw) return false;
                 out = "wvSlice<" + tw((w + 63) / 64) + ", " + tw((kw + 63) / 64) + ">(" + K + ", " + tw(e->lo) + ", " + tw(w) + ")";
                 sg = false;
@@ -6339,6 +6365,7 @@ private:
                     if (i.k == IK::Jmp) { if (i.target > pc) join(i.target); }
                     else {
                         if (i.k == IK::JmpIfNot) { join(i.target); if (i.xt != Instr::NOX) join(i.xt); }
+                        if (i.k == IK::Assert) { join(i.target); join((size_t)i.hi); }
                         join(pc + 1);
                     }
                 }
@@ -6568,6 +6595,23 @@ private:
                         t += " S.printSys(" + quote(i.fmt) + ", A" + std::to_string(sysArgs_.size() - 1) + (i.nonl ? ", false" : "") + ");\n";
                         fns << t;
                         fns2 << t;
+                        break;
+                    }
+                    case IK::Assert: {   // a simple immediate assertion (seqShape sys): the condition here, the rest in the kernel
+                        asrts_.push_back(&i);
+                        const std::string A_ = "AI" + std::to_string(asrts_.size() - 1);
+                        auto at = [&](const std::string& ok) {
+                            return " { size_t r = runAssertOk(" + A_ + ", " + ok + ", 10); if (r == 1) goto " + L(i.target) + "; if (r == 2) goto " +
+                                   L((size_t)i.hi) + "; }\n";
+                        };
+                        std::string g, u, sl;
+                        if (split(i.e, g, u, sl)) {
+                            fns << at(g.empty() ? "(" + u + ") != 0" : "__builtin_expect(" + g + ", 1) ? (" + u + ") != 0 : truth(" + sl + ") == 1");
+                            fns2 << at("(" + u + ") != 0");
+                        } else {
+                            fns << at("truth(" + sl + ") == 1");
+                            fns2 << at("truth(" + sl + ") == 1");
+                        }
                         break;
                     }
                     case IK::Finish: {   // $fatal: its exit status
@@ -7232,7 +7276,7 @@ private:
         // NBAs to array elements chosen at run time go to a list per group
         // (GS[g].gnb), handed to the kernel in group order after the parallel pass.
         bool sysTask = false;   // $display / $finish in a clocked process: their order is the process order
-        for (int n : dom) for (auto& in : procs[n].prog->code) sysTask |= in.k == IK::Display || in.k == IK::Finish;
+        for (int n : dom) for (auto& in : procs[n].prog->code) sysTask |= in.k == IK::Display || in.k == IK::Finish || in.k == IK::Assert;
         bool par = allPriv && nIsl >= 32 && !serialOnly && !multi && !sysTask;
         if (std::getenv("MSIM_WHYPAR")) {
             std::fprintf(stderr, "parallel domain: %s (all private %d, islands %d, serial %d, groups %d, dynamic array NBA %d, system task %d)\n",

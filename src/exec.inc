@@ -979,6 +979,20 @@ static size_t runAssert(const Instr& i, const shared_ptr<ProcCtl>& ctl, size_t p
     S.rare = true;
     return pc + 1;
 }
+// A simple immediate assertion of a compiled clocked function: the caller
+// computed the condition (ok: it is 1). Returns the next pc as runAssert.
+static size_t runAssertOk(const Instr& i, bool ok, size_t pc) {
+    AssertInfo& a = asserts()[i.sig];
+    if (!a.on) return i.hi;
+    a.evals++;
+    (ok ? a.passes : a.fails)++;
+    if (assertHook()) {
+        assertEvent(i.sig, AE_START, S.now);
+        assertEvent(i.sig, ok ? AE_SUCCESS : AE_FAILURE, S.now);
+    }
+    if (ok) return a.passOn ? pc + 1 : i.hi;
+    return a.failOn ? i.target : i.hi;
+}
 // Reports still standing when they mature: not flushed by their process
 // (a later flush point or a disable), and not killed by $assertkill.
 static bool reportLive(const DeferRep& r) {
