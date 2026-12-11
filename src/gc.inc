@@ -15,7 +15,8 @@
 //   - containers whose id is not an object slot (dynStore),
 //   - pending NBAs, $strobe / $monitor arguments, deferred assertion captures,
 //   - the `this` of every live frame (Frame::self, kept in frameList),
-//   - an object a process is waiting on (a waiter on one of its signals),
+//   - an object a live process is waiting on (a waiter on one of its
+//     signals that has not fired and is not a killed process's),
 //   - VPI handles to class objects and their properties (extraRoots).
 // Values wider than 64 bits (unpacked structs) are read at every bit offset
 // a handle member can sit at (g_gcResMask, set when such types are laid out).
@@ -117,6 +118,16 @@ struct Marker {
     }
 };
 
+// A wait that still matters: not one a sibling event already woke (fired),
+// and not a killed process's (S.dead), which a change only ends.
+inline bool liveWaiter(const std::vector<Waiter>& ws) {
+    for (const Waiter& w : ws) {
+        if (w.fired && *w.fired) continue;
+        if (!S.dead.empty() && S.dead.count(w.h.address())) continue;
+        return true;
+    }
+    return false;
+}
 // More roots, from outside the kernel (VPI's object handles, set by msim).
 inline void (*extraRoots)(Marker&) = nullptr;
 inline void collect() {
@@ -150,7 +161,7 @@ inline void collect() {
     for (size_t k = 0; k < m.v.size(); k++) {   // an object a process waits on
         auto& [b, o] = m.v[k];
         for (int j = 0; j < o.n; j++)
-            if ((size_t)(b + j) < S.waiters.size() && !S.waiters[(size_t)(b + j)].empty()) {
+            if ((size_t)(b + j) < S.waiters.size() && liveWaiter(S.waiters[(size_t)(b + j)])) {
                 if (!m.mark[k]) { m.mark[k] = 1; m.work.push_back((int)k); }
                 break;
             }
