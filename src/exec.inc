@@ -626,7 +626,7 @@ inline void newObject(const Instr& i) {
         cls = (int)S.sigs[src].val.v;
     }
     const FrameLayout& L = *classRt()[(size_t)cls].lay;
-    int obj = g_allocSigs(L);
+    int obj = gc::on ? gc::alloc(L) : g_allocSigs(L);
     g_initSigs(L, obj);
     if (src)
         for (size_t k = 0; k < L.w.size(); k++) S.sigs[obj + (int)k].val = S.sigs[src + (int)k].val;
