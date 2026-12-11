@@ -47,7 +47,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT_MODEL = "claude-opus-5-5"
 
