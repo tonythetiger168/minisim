@@ -44,7 +44,7 @@ import tempfile
 import threading
 import time
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 HERE = os.path.dirname(os.path.realpath(__file__))
 LOG_TAIL = 60          # lines of a log returned with a result
