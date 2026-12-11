@@ -7733,13 +7733,21 @@ private:
                     }
                 }
                 if (std::getenv("MSIM_WHYCONE"))
-                    std::fprintf(stderr, "cone of signal %d: %zu of %zu processes%s\n", c, n1, byRank.size(), asserts ? ", asserts" : "");
+                    std::fprintf(stderr, "cone of signal %d: %zu of %zu processes%s%s\n", c, n1, byRank.size(), asserts ? ", asserts" : "", (size_t)c < clock_.size() && clock_[c] ? ", clock" : "");
                 if (!n1 || asserts || n1 * 8 > byRank.size() + 512) continue;
                 coneIns_.push_back(c);
                 for (int i : byRank)
                     if (in1[i] && !inCone[i]) { inCone[i] = 1; nCone++; }
                 bool clk = clock_[c];   // a clock, or the source its copies down the hierarchy come from
                 for (size_t x = 0; x < clock_.size() && !clk; x++) clk = clock_[x] && x < domRoot_.size() && domRoot_[x] == c;
+                // An event signal (or one driving one) with a small cone: a
+                // clock and its gates, run on every edge apart from a large
+                // cone such as a reset's (an asynchronous reset is an event too;
+                // Rocket: reset 650 processes ran on every edge of the 3-process
+                // clock cone). MSIM_NOCONESMALL=1: clocks by copy only.
+                if (n1 > 64 && !std::getenv("MSIM_NOCONESMALL")) clk = false;
+                else if (!clk && !std::getenv("MSIM_NOCONESMALL"))
+                    for (size_t x = 0; x < clock_.size() && x < sg1.size() && !clk; x++) clk = clock_[x] && sg1[x];
                 if (clk) {
                     coneClkIns_.push_back(c);
                     for (int i : byRank)
@@ -7784,6 +7792,7 @@ private:
                 // only it (Ibex: the clock gate and the clock copies, not the
                 // controller logic behind the gate's enable).
                 std::sort(coneClkIns_.begin(), coneClkIns_.end());
+                if (std::getenv("MSIM_WHYCONE")) std::fprintf(stderr, "cone: %zu processes, clock part %zu (%zu clock inputs)\n", nCone, nClk, coneClkIns_.size());
                 if (!coneClkIns_.empty() && nClk < nCone && !std::getenv("MSIM_NOCONEK")) {
                     coneK_ = true;
                     std::vector<size_t> kUnits;

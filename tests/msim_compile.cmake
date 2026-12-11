@@ -101,6 +101,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/dirmark.sv"
   "examples/actwide.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/actwide.sv"
+  "examples/conerst.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/conerst.sv"
   "-x-assign 0 -x-initial 0 examples/procorder.sv"
   "-x-assign 0 -x-initial 0 examples/parpub.sv"
   "examples/manygroups.sv"
@@ -270,6 +272,10 @@ foreach(c IN LISTS CASES)
     if(NOT gen MATCHES "static_assert\\(sizeof\\(PSig\\) == 8\\)")
       message(FATAL_ERROR "${c}: private signals are not 8 bytes")
     endif()
+    # The clock's own cone runs on its edges, the reset's large cone apart.
+    if(c MATCHES "conerst" AND NOT gen MATCHES "addComb\\(combConeK, nullptr, \\{0\\}\\)")
+      message(FATAL_ERROR "${c}: the clock cone is not split from the reset's")
+    endif()
   endif()
   # Same-shaped monitors with their own string literals (firtool's
   # filename = "Foo.scala"): one shared coroutine, the literal a slot.
@@ -320,7 +326,7 @@ foreach(c IN LISTS CASES)
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
