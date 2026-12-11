@@ -5647,11 +5647,15 @@ static int msimMain(int argc, char** argv) {
     if (vcdPower) statview::power();
     if (gcOpt) {   // msim -gc (gc.inc)
         if (compiled) std::cerr << "msim: -gc: off with -compile (compiled processes are not scanned yet)\n";
-        else if (vpi::st().active) std::cerr << "msim: -gc: off with VPI (it can hold object handles)\n";
         else if (vcdClass) std::cerr << "msim: -gc: off with -vcd-class\n";
         else {
             gc::on = true;
             g_gcStep = gc::step;
+            gc::extraRoots = [](gc::Marker& m) {   // what VPI handles name: class objects and their properties
+                auto& st = vpi::st();
+                for (auto& [h, o] : st.classObjs) m.word((uint64_t)h);
+                for (auto& o : st.objs) { if (o->sig >= 0) m.word((uint64_t)o->sig); m.val(o->cval); }
+            };
             if (const char* t = std::getenv("MSIM_GC_THRESHOLD")) gc::threshold = gc::minThreshold = std::strtoull(t, nullptr, 10);
             gc::verbose = std::getenv("MSIM_GC_VERBOSE") != nullptr;
         }

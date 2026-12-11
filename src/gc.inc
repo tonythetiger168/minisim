@@ -10,7 +10,8 @@
 //   - containers whose id is not an object slot (dynStore),
 //   - pending NBAs, $strobe / $monitor arguments, deferred assertion captures,
 //   - the `this` of every live frame (Frame::self, kept in frameList),
-//   - an object a process is waiting on (a waiter on one of its signals).
+//   - an object a process is waiting on (a waiter on one of its signals),
+//   - VPI handles to class objects and their properties (extraRoots).
 // Values wider than 64 bits (unpacked structs) are read at every bit offset
 // a handle member can sit at (g_gcResMask, set when such types are laid out).
 // An unreachable object's containers and random state are dropped, and its
@@ -100,7 +101,8 @@ struct Marker {
     }
 };
 
-// Live frames, for their `this` (expr.hpp keeps the list).
+// More roots, from outside the kernel (VPI's object handles, set by msim).
+inline void (*extraRoots)(Marker&) = nullptr;
 inline void collect() {
     Marker m;
     m.build();
@@ -117,7 +119,8 @@ inline void collect() {
     for (auto& f : S.fmons) for (auto& e : f.args) m.expr(e);
     for (auto& e : S.mon.args) m.expr(e);
     for (auto* q : {&S.defObs, &S.defFin}) for (auto& r : *q) for (auto& [x, v] : r.caps) m.val(v);
-    for (Frame* f = frameList().gcNext; f; f = f->gcNext) m.word((uint64_t)f->self);
+    for (Frame* f = frameList().gcNext; f; f = f->gcNext) m.word((uint64_t)f->self);   // live frames' `this`
+    if (extraRoots) extraRoots(m);
     for (size_t k = 0; k < m.v.size(); k++) {   // an object a process waits on
         auto& [b, o] = m.v[k];
         for (int j = 0; j < o.n; j++)
