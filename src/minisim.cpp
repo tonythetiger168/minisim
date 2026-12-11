@@ -3831,7 +3831,7 @@ MSIM_KDEF void Sim::run(uint64_t end, bool start) {
     if (!seqsGrouped) groupSeqs();
     if (!combq.empty()) wheel[now];  // a design of only combinational logic still gets its time-0 slot
     while (!wheel.empty() && !finished) {
-        if (g_gcStep) g_gcStep();   // msim -gc: between time slots (gc.inc)
+        if (g_gcStep) g_gcStep();   // reclaim class objects between time slots (gc.inc)
         auto it = wheel.begin();
         if (it->first > end) break;
         if (fastClocks.empty() || !fastTick(it)) {

@@ -62,13 +62,6 @@
 //   -sv              accepted and ignored (input is always SystemVerilog)
 //   +<plusarg>       any other +arg is a runtime plusarg ($test$plusargs, $value$plusargs)
 //   -seed <n>        seed for $urandom / $urandom_range
-//   -gc              reclaim class objects nothing refers to any more (8.7;
-//                    gc.inc): a conservative collector between time slots.
-//                    MSIM_GC_THRESHOLD=<n> objects made between collections
-//                    (default 20000, or the live count if larger; 0: every
-//                    time slot),
-//                    MSIM_GC_VERBOSE=1 prints each collection; MSIM_GC=1 is
-//                    the same as -gc.
 //   -compile         compiled mode: generate C++ for the design (codegen.hpp),
 //                    build it with a C++ compiler into <dir>/simv, and run it.
 //                    A design codegen cannot translate runs on the interpreter.
@@ -4246,7 +4239,6 @@ static void usage() {
                  "  -result <file> write the run's verdict as JSON\n"                 "  -i             interactive: run, step, stop on a signal, print (signals and class objects),\n"
                  "                 force, release, deposit; commands on the standard input (help lists them)\n"
                  "  -do <file>     the same, with the commands from a file; then the run goes on to its end\n"
-                 "  -gc            reclaim class objects nothing refers to any more (8.7)\n"
                  "  -compile       generate C++, build it (<dir>/simv) and run it; works with -cov,\n"
                  "                 and reuses <dir>/simv while the design is unchanged\n"
                  "  -o <dir>       build directory for -compile (default msim.d)\n"
@@ -4378,8 +4370,6 @@ static int msimMain(int argc, char** argv) {
     bool elabOnly = false;   // -elab: stop after elaboration (xrun -elaborate)
     bool strictDrivers = false;   // -strict-drivers: illegal variable drivers are errors
     bool parseOnly = false;  // -parse: stop after parsing (the analysis steps of mstep.inc)
-    bool gcOpt = false;
-    if (const char* g = std::getenv("MSIM_GC"); g && *g && *g != '0') { gcOpt = true; g_gcFrames = true; }   // as -gc
     bool compiled = false, staticComb = true, staticSeq = true, staticPart = true, twoState = true, cycle = true;
     bool xAssign0 = false, xInitial0 = false;   // -x-assign 0, -x-initial 0
     int threads = defaultThreads();
@@ -4424,7 +4414,6 @@ static int msimMain(int argc, char** argv) {
         if (a == "-top") { fwd.push_back("--top"); fwd.push_back(next("a module name")); continue; }
         if (a == "-sv") continue;
         if (a == "-compile") { compiled = true; continue; }
-        if (a == "-gc") { gcOpt = true; g_gcFrames = true; continue; }   // reclaim unreferenced class objects (8.7, gc.inc)
         if (a == "-elab") { elabOnly = true; continue; }
         if (a == "-strict-drivers") { strictDrivers = true; continue; }
         if (a == "-parse") { parseOnly = true; continue; }
@@ -5645,20 +5634,16 @@ static int msimMain(int argc, char** argv) {
     if (vcdClass && comp) objview::build(*comp, vcdClass);   // before the waveform header
     if (vcdSva) statview::sva();
     if (vcdPower) statview::power();
-    if (gcOpt) {   // msim -gc (gc.inc)
-        if (compiled) std::cerr << "msim: -gc: off with -compile (compiled processes are not scanned yet)\n";
-        else if (vcdClass) std::cerr << "msim: -gc: off with -vcd-class\n";
-        else {
-            gc::on = true;
-            g_gcStep = gc::step;
-            gc::extraRoots = [](gc::Marker& m) {   // what VPI handles name: class objects and their properties
-                auto& st = vpi::st();
-                for (auto& [h, o] : st.classObjs) m.word((uint64_t)h);
-                for (auto& o : st.objs) { if (o->sig >= 0) m.word((uint64_t)o->sig); m.val(o->cval); }
-            };
-            if (const char* t = std::getenv("MSIM_GC_THRESHOLD")) gc::threshold = gc::minThreshold = std::strtoull(t, nullptr, 10);
-            gc::verbose = std::getenv("MSIM_GC_VERBOSE") != nullptr;
-        }
+    {   // class objects nothing refers to any more are reclaimed (8.7, gc.inc)
+        gc::on = true;
+        g_gcStep = gc::step;
+        gc::extraRoots = [](gc::Marker& m) {   // what VPI handles name: class objects and their properties
+            auto& st = vpi::st();
+            for (auto& [h, o] : st.classObjs) m.word((uint64_t)h);
+            for (auto& o : st.objs) { if (o->sig >= 0) m.word((uint64_t)o->sig); m.val(o->cval); }
+        };
+        if (const char* t = std::getenv("MSIM_GC_THRESHOLD")) gc::threshold = gc::minThreshold = std::strtoull(t, nullptr, 10);   // tests: 0 = every time slot
+        gc::verbose = std::getenv("MSIM_GC_VERBOSE") != nullptr;
     }
         if (interactiveMode) {   // msim -i: commands drive the run (interactive.inc)
         interactive::Session ses;

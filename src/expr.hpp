@@ -2996,9 +2996,9 @@ inline int g_nullSig = 0;   // a signal that always holds 0, read in place of a 
 inline bool g_framesDead = false;
 struct Frame;
 inline Frame& frameList();
-// msim -gc (gc.inc): live frames are kept in a list for their `this`.
-inline bool g_gcFrames = false;
-// msim -gc: the bit offsets (mod 64) at which a class handle can sit inside a
+// gc.inc: live frames are kept in a list for their `this`.
+inline bool g_gcFrames = true;
+// gc.inc: the bit offsets (mod 64) at which a class handle can sit inside a
 // value wider than 64 bits (an unpacked struct member). Bit r: offset r.
 inline uint64_t g_gcResMask = 1;
 struct Frame {
@@ -3020,7 +3020,7 @@ struct Frame {
     }
 };
 inline Frame& frameList() { static Frame* h = new Frame(Frame::Sentinel{}); return *h; }   // never destroyed: frames may outlive statics at exit
-inline void (*g_gcStep)() = nullptr;   // msim -gc: run between time slots (gc.inc)
+inline void (*g_gcStep)() = nullptr;   // msim: reclaim class objects between time slots (gc.inc)
 using FrameP = std::shared_ptr<Frame>;
 inline FrameP newFrame(const FrameLayout* lay, FrameP up, int self) {
     auto f = std::make_shared<Frame>();

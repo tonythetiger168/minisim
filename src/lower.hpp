@@ -412,7 +412,7 @@ inline int tagIndexOf(const slang::ast::Type& t0, const slang::ast::Symbol& f) {
 }
 inline int uWidth(const slang::ast::Type& t0);
 inline bool isHandleType(const slang::ast::Type& t);
-// msim -gc (gc.inc): the bit offsets, mod 64, of the class handles inside a
+// gc.inc: the bit offsets, mod 64, of the class handles inside a
 // value of unpacked struct or union type t, into g_gcResMask. Members are laid
 // out last first from bit 0 (uField), arrays inside with the left element highest.
 inline void gcHandleBits(const slang::ast::Type& t0, int64_t lo) {

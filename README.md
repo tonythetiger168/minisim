@@ -115,7 +115,6 @@ command in the style of `irun` / `xrun` or `vcs -R`:
 | `-maxtime <n>` | Stop after simulation time `n`: time-precision ticks, or with a unit (`3ms`, `500ns`). Without it, run until `$finish` or no events remain |
 | `-sv` | Accepted and ignored |
 | `+<arg>` | Any other plusarg is accepted (not yet visible to `$test$plusargs`) |
-| `-gc` | Reclaim class objects nothing refers to any more (8.7): a conservative collector that runs between time slots once 20000 objects were made since the last run (`MSIM_GC_THRESHOLD=<n>`; `MSIM_GC_VERBOSE=1` prints each run; `MSIM_GC=1` is the same as `-gc`). Interpreter only: off with `-compile` and `-vcd-class`; objects a VPI handle names are kept |
 | `-compile` | Compiled mode: generate C++ for the design, build `<dir>/simv`, run it |
 | `-o <dir>` | Build directory for `-compile` (default `msim.d`); `simv` can be rerun with `-maxtime` / `-vcd` |
 | `-no-static-comb` | Run assigns and `always_comb` as ordinary event-driven processes |

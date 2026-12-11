@@ -616,7 +616,7 @@ inline void dynExec(const Instr& i) {
     dynBump(sig);
 }
 
-// new (8.7) and a shallow copy `new h` (8.12). Objects are never freed.
+// new (8.7) and a shallow copy `new h` (8.12). gc.inc reclaims objects nothing refers to.
 inline void newObject(const Instr& i) {
     int src = 0, cls = i.hi;
     if (i.e) {

@@ -1,5 +1,7 @@
 // Class objects that nothing refers to any more (8.7: "the memory of an object
-// that is no longer referenced is reclaimed"). msim -gc turns this on.
+// that is no longer referenced is reclaimed"). Always on in msim, also with
+// -compile (mixed mode keeps every signal in S.sigs). MSIM_GC_THRESHOLD=0
+// collects every time slot (a stress test for the suite).
 //
 // A handle is the first signal of its object (newObject), and nothing types
 // the signals that hold one, so the collector is conservative: any 64-bit
@@ -23,7 +25,9 @@ struct Obj { int n; const FrameLayout* lay; };
 inline std::map<int, Obj>& objs() { static std::map<int, Obj> m; return m; }   // base -> object
 inline std::unordered_map<const FrameLayout*, std::vector<int>>& pool() { static std::unordered_map<const FrameLayout*, std::vector<int>> m; return m; }
 inline bool on = false;
-inline size_t sinceLast = 0, threshold = 20000, minThreshold = 20000, runs = 0, freedTotal = 0;
+// Counted in signals (an object of n slots counts n): collect once 1M signals
+// were made since the last run, or half of all signals if that is more.
+inline size_t sinceLast = 0, threshold = 1u << 20, minThreshold = 1u << 20, runs = 0, freedTotal = 0;
 inline bool verbose = false;
 
 // A new object of layout L: its signals, from the pool when one is free.
@@ -33,7 +37,7 @@ inline int alloc(const FrameLayout& L) {
     if (!p.empty()) { obj = p.back(); p.pop_back(); }
     else obj = g_allocSigs(L);
     objs()[obj] = Obj{(int)L.w.size(), &L};
-    sinceLast++;
+    sinceLast += L.w.size() ? L.w.size() : 1;
     return obj;
 }
 
@@ -153,14 +157,13 @@ inline void collect() {
     runs++;
     freedTotal += freed;
     if (verbose)
-        std::cerr << "msim: -gc: at time " << S.now << ": " << m.v.size() << " objects, " << freed << " freed\n";
+        std::cerr << "msim: gc: at time " << S.now << ": " << m.v.size() << " objects, " << freed << " freed\n";
 }
 // Between time slots: collect once enough objects were made since the last time.
 inline void step() {
     if (!on || sinceLast < threshold) return;
     collect();
-    size_t live = objs().size();
-    threshold = minThreshold ? std::max<size_t>(minThreshold, live) : 0;   // 0: every time slot (a stress test)   // at most about twice the live objects in memory
+    threshold = minThreshold ? std::max<size_t>(minThreshold, S.sigs.size() / 2) : 0;   // 0: every time slot (a stress test)
     sinceLast = 0;
 }
 }   // namespace gc

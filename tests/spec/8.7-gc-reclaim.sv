@@ -1,10 +1,9 @@
 // IEEE 1800-2023 8.7: an object nothing refers to any more is reclaimed
-// (msim -gc), and an object that is still referenced, from anywhere, keeps
+// (always on in msim), and an object that is still referenced, from anywhere, keeps
 // its values. Garbage is made in bulk so the collector runs many times while
 // live objects are held only by a queue, an associative array key, an
 // unpacked struct member at an odd bit offset, a mailbox, a running method's
 // `this` and a process waiting on its event.
-//! args: -gc
 //! icarus-skip: Icarus 13 has no classes
 module top;
   class C;
