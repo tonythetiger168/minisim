@@ -8,7 +8,7 @@ SoC block abstracts, text-level rules, the slang-tidy checks) plus clock- and
 reset-domain crossing analysis (16 CDC / RDC rules). Findings are
 deterministic for any thread count.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mlint -version`).
+Free tool, Apache-2.0. Version 0.1.1 (`mlint -version`).
 
 ## Build
 

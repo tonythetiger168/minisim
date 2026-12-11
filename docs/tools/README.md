@@ -4,7 +4,7 @@ One directory per tool, each with a README: what the tool does, how to build
 or install it, a quick start, the main options, and its status and known
 gaps. The longer manuals stay in `docs/` and each README links to its own.
 
-All tools here are free (Apache-2.0) and at version 0.1.0 (tag `v0.1.0`);
+All tools here are free (Apache-2.0) and at version 0.1.1 (tag `v0.1.1`);
 `<tool> -version` prints the version and commit.
 
 | Tool | What it does |

@@ -7,11 +7,30 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Fixed
+- msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
+
+## [0.1.1] - 2026-12-11
+
+Compiled mode gets a 2-state backend and a cheaper activity pass, plus the
+fixes, class-object reclaiming and the mvplat change below. Seconds on one core of the same 4-core host,
+msim `-2state-only` / Verilator 5.054: BOOM 140-151 / 51-67 (0.1.0: 280 /
+59), C910 702 / 212 (0.1.0: 810 / 238); Rocket at 1.2-1.4x Verilator's time
+(0.1.0: 5x).
+
 ### Added
-- msim reclaims class objects nothing refers to any more (8.7), always, with no option, in the interpreter and with `-compile`. The collector is conservative and runs between time slots once about a million signals' worth of objects were made since the last run (or half of all signals, if more). A run that makes many short-lived objects (UVM sequence items with arrays) stays flat in memory instead of growing: 200k objects with an `int d[256]` property peak at 0.35 GB instead of 9.7 GB (`8.7-gc-reclaim`). Ended processes' coroutines are freed and a killed process drops its frames; inside an object only the slots whose type can hold a handle are read, and a process whose wait was fired or killed no longer keeps the object it waited on: SoC-tb's phone_soc_mesh_cov_test grows about 8 MB/min instead of 260.
+- `msim -compile -2state-only`: a pure 2-state compiled model. Private signals keep one 64-bit word (no x/z), the cycle domain reads x and z in other signals as their value bits, as a 2-state simulator does, and runs its 2-state pass every cycle.
+- The compiled cycle domain runs clocked blocks with `$display`, `$finish` and simple immediate assertions (Chisel's `assert__x: assert(c)` beside the register writes), with the assertion counts, `$assertoff` and the actions as before.
+- msim reclaims class objects nothing refers to any more (8.7), always, with no option, in the interpreter and with `-compile`. The collector is conservative and runs between time slots once about a million signals' worth of objects were made since the last run (or half of all signals, if more). A run that makes many short-lived objects (UVM sequence items with arrays) stays flat in memory instead of growing: 200k objects with an `int d[256]` property peak at 0.35 GB instead of 9.7 GB (`8.7-gc-reclaim`).
 - mvplat puts `/chosen/rng-seed` in the RISC-V and AArch64 device trees (`-rng-seed HEX|random|none`, default 32 fixed bytes). Linux no longer gathers its first entropy from timer jitter: an Ubuntu 6.8 RISC-V boot to a shell runs about half the instructions and is 1.4x to 1.7x faster than QEMU at 1, 2 and 4 harts.
 
+### Changed
+- Compiled-mode activity pass: registers stored at their NBA mark their own changes; call outputs that only their own call reads are not checked; wide comparisons use `memcmp`; each call's wrapper checks its outputs inline and marks the calls that read them in a bitmap with word masks; a cone input that more than 64 processes read is never run on every edge.
+- Compiled mode compares wide comb writes word by word in place (memory read ports, shifted fields, wide xor), reads a wide part of a wide signal from its words, and skips the x scan of the 2-state pass under `-2state-only`.
+- A free tool README in `docs/tools/<tool>/` for every free tool.
+
 ### Fixed
+- A shared compiled coroutine whose string literal is a per-instance slot (firtool's `filename = "Foo.scala"`) failed to build: XiangShan builds again.
 - A `fork ... join_none` in a loop body nested under an `if` or `begin`-`end` (in a class task), or in a module's `initial` block, saw the automatic variable of the loop's last pass instead of its own (9.3.2, 6.21, `9.3.2-fork-loop-automatic-nested`).
 - An unpacked array member of any size can be read and written through a virtual interface (25.9); arrays of more than 256 elements were refused (`25.9-vif-large-array`).
 - A `for` or `while` loop in a clocked process whose bound is `q.size()` (or another run-time read) runs once per element; it was unrolled as if the bound were a constant and never ran (12.7.1, `12.7.1-clocked-loop-queue-size`).

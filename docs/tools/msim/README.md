@@ -7,7 +7,7 @@ instantiate each other), lowers every process to a flat instruction list, and
 runs it on a 4-state event-driven kernel: in the interpreter, or compiled to
 native C++ with `-compile`.
 
-Free tool, Apache-2.0. Version 0.1.0 (`msim -version`).
+Free tool, Apache-2.0. Version 0.1.1 (`msim -version`).
 
 ## Build
 
