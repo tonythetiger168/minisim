@@ -7491,7 +7491,8 @@ private:
                         const auto& rd = readers[t];
                         if (pure2State && isPriv(sg) && rd.size() <= 8) {
                             qw += " { ASh& h = ASH[" + std::to_string(t) + "]; const uint64_t v = P" + std::to_string(sg) + ".v; if (v != h.v) { h.v = v;";
-                            for (int r : rd) qw += " CD[" + std::to_string(r) + "] = 1;";
+                            // Not its own call when that writes it before any read (selfOk).
+                            for (int r : rd) if (r != (int)c || !selfOk[c].count(sg)) qw += " CD[" + std::to_string(r) + "] = 1;";
                             qw += " } }";
                         } else qw += " if (achk(" + std::to_string(t) + ")) amark(" + std::to_string(t) + ");";
                     }
