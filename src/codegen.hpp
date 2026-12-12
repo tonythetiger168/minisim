@@ -1528,6 +1528,12 @@ public:
 public:
     bool twoState = true;  // emit the 2-state fast path (see fast())
     bool pure2State = g_codegenPure2;   // -2state-only: private signals without x/z
+    // -2state-only: no 4-state copy of the cycle domain. Its clocked
+    // functions and its full comb pass are the 2-state ones, and a value a
+    // 2-state statement cannot compute is written as it is (no @BAIL@ to a
+    // 4-state pass): half the generated code (BOOM: 218 of 413 MB).
+    // MSIM_PURE2FOUR=1 keeps both copies.
+    const bool noFour_ = g_codegenPure2 && !std::getenv("MSIM_PURE2FOUR");
     bool cycle = true;     // emit the cycle domain (see cycleDomain())
     bool privates = true;  // ...with its private signals in static variables (no VCD planned)
     // msim -compile -cov: count executions in CV[2k] and taken jumps in
@@ -5160,13 +5166,22 @@ static std::string actStatDef(bool hasCN) {
             const std::string gd = guard(n);
             o4 << "// process " << n << " (" << procs[n].kind << ", cycle domain)\n";
             if (isT[n]) {
-                o4 << "static void __attribute__((noinline)) dsT" << n << "(" << dParams() << ") {" << dUnused() << "\n"
-                   << refParam(b4[n], key[n]) << "}\n";
+                if (!noFour_ || tmp[n])
+                    o4 << "static void __attribute__((noinline)) dsT" << n << "(" << dParams() << ") {" << dUnused() << "\n"
+                       << refParam(b4[n], key[n]) << "}\n";
                 if (!tmp[n])
                     o2 << "static void __attribute__((noinline)) dsT" << n << "_2(" << dParams() << ") {" << dUnused() << "\n"
                        << refParam(b2[n], key[n]) << "}\n";
             }
             int t = isT[n] ? n : useT[n];
+            if (noFour_ && !tmp[n]) {   // -2state-only: one copy (see noFour_)
+                o4 << "static void ds" << n << "_2();\nstatic void ds" << n << "() { ds" << n << "_2(); }\n";
+                if (t >= 0) {
+                    o2 << "static void ds" << n << "_2() {" << gd << " dsT" << t << "_2(" << args(isT[n] ? std::array<long long, kRefCls>{} : useD[n]) << "); }\n";
+                    if (!isT[n]) saved += b2[n].size();
+                } else o2 << "static void ds" << n << "_2() {\n" << gd << b2[n] << "}\n";
+                continue;
+            }
             if (t >= 0) {
                 std::string a = args(isT[n] ? std::array<long long, kRefCls>{} : useD[n]);
                 o4 << "static void ds" << n << "() {" << gd << " dsT" << t << "(" << a << "); }\n";
@@ -6639,7 +6654,7 @@ private:
             }
             allF << L(end) << ": return;\n";
             allF2 << L(end) << ": return;\n";
-            dsB4[n] = allF.str();
+            dsB4[n] = noFour_ && !hasTmp ? std::string() : allF.str();   // -2state-only: not emitted
             dsB2[n] = allF2.str();
             dsTmp[n] = hasTmp;
         }
@@ -6916,7 +6931,7 @@ private:
                         h4 += L4(e) + ": ;\n";
                         h2 += L2(e) + ": return false;\n";
                         lbase = 0;
-                        for (size_t at; (at = h2.find("@BAIL@")) != std::string::npos;) h2.replace(at, 6, "return true;");
+                        for (size_t at; (at = h2.find("@BAIL@")) != std::string::npos;) h2.replace(at, 6, noFour_ ? ";" : "return true;");
                         // Members of other instances of one module share one copy
                         // (the same text but for signal numbers moved by D, as shareChunks).
                         std::string key;
@@ -7483,10 +7498,11 @@ private:
             return st;
         };
         std::vector<std::string> combStmtsQ;
-        for (auto& st : combStmts2) combStmtsQ.push_back(bail(st, "{ cdirty = true; return; }"));
+        for (auto& st : combStmts2) combStmtsQ.push_back(bail(st, noFour_ ? ";" : "{ cdirty = true; return; }"));
         std::vector<size_t> allUnits(unitProc.size());
         for (size_t j = 0; j < allUnits.size(); j++) allUnits[j] = j;
-        std::vector<std::string> callsP = shareChunks(o, "combP", allUnits, combStmts, unitProc, unitIns, procs, kChunk);
+        std::vector<std::string> callsP;   // the full 4-state pass (noFour_: the 2-state one, callsQ below)
+        if (!(noFour_ && two)) callsP = shareChunks(o, "combP", allUnits, combStmts, unitProc, unitIns, procs, kChunk);
         {
             int nd = chunks("combD", deadStmts);
             o << "static void combDead() {\n" << (actOn_ ? "    ACTOK = false;\n" : "");
@@ -7501,6 +7517,7 @@ private:
         const int kQ = std::getenv("MSIM_QCHUNK") ? std::max(1, std::atoi(std::getenv("MSIM_QCHUNK")))
                      : !par && unitProc.size() >= 8192 && !std::getenv("MSIM_NOCOMBACT") ? 4 : kChunk;
         if (two) callsQ = shareChunks(o, "combQ", allUnits, combStmtsQ, unitProc, unitIns, procs, kQ, &qUnits);
+        if (noFour_ && two) callsP = callsQ;
         // Activity: the 2-state pass runs only the calls whose inputs changed
         // since the last pass (OpenPiton: 0.5% of the registers committed on
         // an edge change value, yet every edge ran all comb code). Each signal
@@ -8016,12 +8033,13 @@ private:
                 gUnits[groupOf(unitIns[j][0]->sig)].push_back(j);
             }
             o << "static void cmPub(bool two) {\n    const bool obs = S.observed; (void)obs;\n"
-              << "    if (two) {\n" << bail(pubComb2, "{ cdirty = true; goto slow; }") << "        return;\n    }\n    slow: ;\n" << pubComb << "}\n";
+              << "    if (two || " << (noFour_ ? "true" : "false") << ") {\n" << bail(pubComb2, noFour_ ? ";" : "{ cdirty = true; goto slow; }") << "        return;\n    }\n    slow: ;\n" << (noFour_ ? "" : pubComb) << "}\n";
             for (int g = 0; g < G; g++) {
                 const std::string G_ = std::to_string(g);
-                std::vector<std::string> cP = shareChunks(o, "cgP" + G_ + "_", gUnits[g], combStmts, unitProc, unitIns, procs, kChunk);
-                std::vector<std::string> cQ;
+                std::vector<std::string> cP, cQ;
+                if (!(noFour_ && two)) cP = shareChunks(o, "cgP" + G_ + "_", gUnits[g], combStmts, unitProc, unitIns, procs, kChunk);
                 if (two) cQ = shareChunks(o, "cgQ" + G_ + "_", gUnits[g], combStmtsQ, unitProc, unitIns, procs, kChunk);
+                if (noFour_ && two) cP = cQ;
                 int nc = chunks("cmC" + G_ + "_", gCommit[g]), nl = chunks("cmL" + G_ + "_", gListed[g]);
                 o << "static void cmG" << g << "(bool two) {\n"
                   << "    { const C0E* L = GS[" << g << "].c0.data(); const uint32_t n = GS[" << g << "].c0n; if (C0TWO) { for (uint32_t j = 0; j < n; j++) { PSig& p = *L[j].p; p.v = (p.v & ~L[j].m) | L[j].v; } } else for (uint32_t j = 0; j < n; j++) { PSig& p = *L[j].p; const uint64_t m = L[j].m; p.v = (p.v & ~m) | L[j].v; p.x &= ~m; p.z &= ~m; } GS[" << g << "].c0n = 0; }\n"
