@@ -9243,15 +9243,16 @@ struct Lowerer {
         for (size_t j = 0; j < k; j++)
             if (list[j]->kind == StatementKind::VariableDeclaration) {
                 const auto& v = list[j]->as<VariableDeclStatement>().symbol;
-                // Only a one-slot variable is copied; an event (two slots), an
-                // array or a container stays shared with the block.
+                // Only a one-slot variable is copied (an unpacked struct is one
+                // wide slot); an event (two slots), an array or a container
+                // stays shared with the block.
                 const Type& vt = v.getType().getCanonicalType();
-                bool oneSlot = !vt.isEvent() && !vt.isUnpackedArray() && !isDynType(vt) && !vt.isUnpackedStruct() &&
-                               !vt.isUnpackedUnion() && !vt.isString() && !vt.isFloating() && vt.isIntegral() && bitsOf(vt) <= 64;
+                bool oneSlot = !vt.isEvent() && !vt.isUnpackedArray() && !isDynType(vt);
                 if (!oneSlot || v.lifetime != VariableLifetime::Automatic || forkOwn.count(&v)) continue;
-                if (auto it = localMap().find(&v); it != localMap().end()) {
+                if (auto it = localMap().find(&v); it != localMap().end()) {   // a frame slot (also a handle, string or real)
                     if (std::find(frames.begin(), frames.end(), it->second.lay) != frames.end()) cand.insert(&v);
-                } else if (frames.empty() && curClass == nullptr) {
+                } else if (frames.empty() && curClass == nullptr && !vt.isString() && !vt.isFloating() && vt.isIntegral() &&
+                           !vt.isUnpackedStruct() && !vt.isUnpackedUnion() && bitsOf(vt) <= 64) {   // a signal of a static process: plain integral ones
                     if (auto sit = sigmap.find(&v); sit != sigmap.end() && !isRel(sit->second)) cand.insert(&v);
                 }
             }
