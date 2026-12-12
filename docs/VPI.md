@@ -478,9 +478,11 @@ register the name with `vpi_register_systf`; the calls then run as usual.
 **End of an object (38.36.1).** `cbEndOfObject` on a thread or frame handle
 runs when that thread or call ends, as `cbEndOfThread` / `cbEndOfFrame` on
 it would, with no time passed. `cbReclaimObj` takes a class definition or
-class object handle, and `cbEndOfObject` also takes a class object; msim
-never reclaims a class object (an object lives to the end of the run), so
-those two do not run.
+class object handle, and `cbEndOfObject` also takes a class object. msim
+reclaims class objects nothing refers to (8.7), but an object a VPI handle
+names is kept, so those callbacks on a class object do not run; on a class
+definition, `cbReclaimObj` registers but does not yet run when one of its
+objects is reclaimed.
 
 **Save, restart and reset (38.6, 38.36.3).** `cbStartOfSave` and
 `cbEndOfSave` run around each `$save` / `$incsave`, `cbStartOfRestart`

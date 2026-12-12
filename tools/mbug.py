@@ -84,7 +84,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 TRACKERS = ("github", "redmine", "jira")
 DEFAULTS = {"labels": [], "attach": True, "max_issues": 20}
 LOG_LIMIT = 1 << 20      # attach at most the last 1 MiB of a log

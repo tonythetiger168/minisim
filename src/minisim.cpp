@@ -3831,6 +3831,7 @@ MSIM_KDEF void Sim::run(uint64_t end, bool start) {
     if (!seqsGrouped) groupSeqs();
     if (!combq.empty()) wheel[now];  // a design of only combinational logic still gets its time-0 slot
     while (!wheel.empty() && !finished) {
+        if (g_gcStep) g_gcStep();   // reclaim class objects between time slots (gc.inc)
         auto it = wheel.begin();
         if (it->first > end) break;
         if (fastClocks.empty() || !fastTick(it)) {
@@ -4195,6 +4196,7 @@ struct WaitAny {
     void await_resume() const {}
 };
 
+#include "gc.inc"
 #include "exec.inc"
 #include "rand.inc"
 static bool isA(int obj, int cls) { return classIsA((int)S.sigs[obj].val.v, cls); }

@@ -6,7 +6,7 @@ what a scan chain plan is built from. It shares `mlint`'s model of the
 elaborated design, so one clock passed down through several modules stays
 one domain.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mdft -version`).
+Free tool, Apache-2.0. Version 0.1.1 (`mdft -version`).
 
 ## Build
 

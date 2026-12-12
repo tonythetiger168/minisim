@@ -150,7 +150,7 @@ import sys
 import time
 import zipfile
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 KINDS = ("test", "line", "branch", "toggle", "cond", "fsm", "cover", "assert")
 
 

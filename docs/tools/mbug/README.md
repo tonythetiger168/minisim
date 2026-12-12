@@ -6,7 +6,7 @@ issue per distinct failure, identified by a signature, in **GitHub Issues**
 issue gets a comment for the new occurrence instead of a duplicate; a
 failure whose issue was closed gets a new issue linking the old one.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mbug -version`). Python 3, standard
+Free tool, Apache-2.0. Version 0.1.1 (`mbug -version`). Python 3, standard
 library only.
 
 ## Install

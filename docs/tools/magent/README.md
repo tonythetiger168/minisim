@@ -5,7 +5,7 @@ mlint, mcov, mdebug and mregress decide. Nothing the model writes is kept
 unless an engine measures it as better, and every run reports those
 measurements, so a run can be scored without reading the model's prose.
 
-Free tool, Apache-2.0. Version 0.1.0 (`magent -version`). Python 3; the
+Free tool, Apache-2.0. Version 0.1.1 (`magent -version`). Python 3; the
 default model needs the Anthropic SDK (`pip install anthropic`).
 
 ## Install

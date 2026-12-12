@@ -5,7 +5,7 @@ from its product's documentation only: it searches the manuals, quotes the
 section it used, can run a small example on the product's own tool in a
 sandbox, and files a ticket when the documentation does not answer.
 
-Free tool, Apache-2.0. Version 0.1.0. Python 3; the model is Claude through
+Free tool, Apache-2.0. Version 0.1.1. Python 3; the model is Claude through
 the Anthropic SDK (`pip install anthropic`, `ANTHROPIC_API_KEY`).
 
 ## Quick start

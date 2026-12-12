@@ -4,7 +4,7 @@ mwave is the waveform side of `msim`: it is not a separate program but the
 writers and readers that `msim -vcd` / `-fst`, the `$dump*` system tasks and
 `mdebug` share. The files open in GTKWave and Surfer.
 
-Free tool, Apache-2.0. Version 0.1.0 (ships with `msim`).
+Free tool, Apache-2.0. Version 0.1.1 (ships with `msim`).
 
 ## Quick start
 

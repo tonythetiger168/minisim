@@ -7,7 +7,7 @@ value at a given time and what caused that, step by step back through time.
 It also writes a one-file viewer page (hierarchy, clickable source, schematic
 of the cone, waves annotated in the source) or serves it for large designs.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mdebug -version`).
+Free tool, Apache-2.0. Version 0.1.1 (`mdebug -version`).
 
 ## Build
 

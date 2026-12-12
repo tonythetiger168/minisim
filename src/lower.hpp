@@ -410,6 +410,65 @@ inline int tagIndexOf(const slang::ast::Type& t0, const slang::ast::Symbol& f) {
     }
     return -1;
 }
+inline int uWidth(const slang::ast::Type& t0);
+inline bool isHandleType(const slang::ast::Type& t);
+// gc.inc: the bit offsets, mod 64, of the class handles inside a
+// value of unpacked struct or union type t, into g_gcResMask. Members are laid
+// out last first from bit 0 (uField), arrays inside with the left element highest.
+inline void gcHandleBits(const slang::ast::Type& t0, int64_t lo) {
+    using namespace slang::ast;
+    const auto& t = t0.getCanonicalType();
+    if (g_gcResMask == ~0ull) return;
+    if (t.isClass()) { g_gcResMask |= 1ull << (lo & 63); return; }
+    if (t.isUnpackedStruct() || t.isUnpackedUnion()) {
+        bool u = t.isUnpackedUnion();
+        std::vector<const FieldSymbol*> fs;
+        for (const auto& f : t.as<Scope>().membersOfType<FieldSymbol>()) fs.push_back(&f);
+        int64_t at = lo;
+        for (size_t k = fs.size(); k-- > 0;) {   // the last member is lowest
+            const Type& ft = fs[k]->getType().getCanonicalType();
+            bool cont = ft.isQueue() || ft.isAssociativeArray() || ft.kind == SymbolKind::DynamicArrayType;
+            if (!cont) gcHandleBits(ft, at);
+            if (!u) { int fw = cont ? 64 : uWidth(ft); if (fw <= 0) return; at += fw; }
+        }
+        return;
+    }
+    if (t.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const auto& a = t.as<FixedSizeUnpackedArrayType>();
+        int ew = uWidth(a.elementType);
+        if (ew <= 0) return;
+        int64_t n = std::min<int64_t>((int64_t)a.range.width(), 64);   // the offsets repeat every 64 elements at most
+        for (int64_t k = 0; k < n; k++) gcHandleBits(a.elementType, lo + k * ew);
+    }
+}
+// gc: can a value of type t hold a class handle (in itself, a member,
+// an element or an associative array key)? A mailbox's untyped message can.
+inline bool gcMayHoldHandle(const slang::ast::Type& t0, int depth = 0) {
+    using namespace slang::ast;
+    const auto& t = t0.getCanonicalType();
+    if (depth > 32) return true;
+    if (t.isClass() || t.isUntypedType() || t.isNull()) return true;
+    if (t.isUnpackedStruct() || t.isUnpackedUnion()) {
+        for (const auto& f : t.as<Scope>().membersOfType<FieldSymbol>())
+            if (gcMayHoldHandle(f.getType(), depth + 1)) return true;
+        return false;
+    }
+    if (t.isAssociativeArray()) {
+        const auto& a = t.as<AssociativeArrayType>();
+        if (!a.indexType || gcMayHoldHandle(*a.indexType, depth + 1)) return true;
+        return gcMayHoldHandle(a.elementType, depth + 1);
+    }
+    if (t.isUnpackedArray()) return gcMayHoldHandle(*t.getArrayElementType(), depth + 1);
+    if (t.isString() || t.isFloating() || t.isIntegral() || t.isEvent() || t.isCHandle() || t.isVirtualInterface() ||
+        t.kind == SymbolKind::CovergroupType)
+        return false;
+    return true;   // anything else: as if it could
+}
+inline void gcNoteHandles(const slang::ast::Type& t) {
+    static std::unordered_set<const slang::ast::Type*> seen;
+    if (!seen.insert(&t).second) return;
+    gcHandleBits(t, 0);
+}
 inline int uWidth(const slang::ast::Type& t0) {
     using namespace slang::ast;
     const auto& t = t0.getCanonicalType();
@@ -421,6 +480,7 @@ inline int uWidth(const slang::ast::Type& t0) {
             if (fw <= 0) return -1;
             w = std::max(w, fw);
         }
+        gcNoteHandles(t);
         return w + tagBitsOf(t);
     }
     if (t.isUnpackedStruct() || t.isUnpackedUnion()) {
@@ -434,6 +494,7 @@ inline int uWidth(const slang::ast::Type& t0) {
             if (fw <= 0) return -1;
             w = u ? std::max(w, fw) : w + fw;
         }
+        gcNoteHandles(t);
         return w;
     }
     if (t.kind == SymbolKind::FixedSizeUnpackedArrayType) {   // a struct member that is an array: its elements, left one highest
@@ -15466,8 +15527,9 @@ inline ClassInfo* buildClass(const slang::ast::ClassType& ct,
         ci->lay->add(32, make((uint64_t)ci->id, 0, 32));
     }
     classRt().back().lay = ci->lay;
+    ci->lay->gcTyped = true;   // the collector reads only the slots marked in gcRef
     switch (ci->builtin = builtinClassKind(ct)) {
-        case 1: case 4: ci->bslot = ci->lay->add(64, make(0, 0, 64)); break;
+        case 1: case 4: ci->bslot = ci->lay->add(64, make(0, 0, 64)); ci->lay->gcMark((size_t)ci->bslot, (size_t)ci->bslot + 1); break;
         case 2:
             ci->bslot = ci->lay->add(32, make(0, 0, 32, 0, true));
             ci->bslot2 = ci->lay->add(32, make(0, 0, 32));
@@ -15479,6 +15541,7 @@ inline ClassInfo* buildClass(const slang::ast::ClassType& ct,
             Lowerer::elemInto(o, t);
             ci->bslot = ci->lay->add(64, make(0, 0, 64));
             ci->lay->dyn.push_back({ci->bslot, std::move(o)});
+            if (gcMayHoldHandle(t)) ci->lay->gcMark((size_t)ci->bslot, (size_t)ci->bslot + 1);
             ci->bslot2 = ci->lay->add(32, make(0, 0, 32, 0, true));
             ci->bslot3 = ci->lay->add(32, make(0, 0, 32));
             break;
@@ -15489,7 +15552,9 @@ inline ClassInfo* buildClass(const slang::ast::ClassType& ct,
         if (m.kind == SymbolKind::ClassProperty) {
             const auto& p = m.as<ClassPropertySymbol>();
             if (p.lifetime == VariableLifetime::Static) continue;
+            size_t slots0 = ci->lay->w.size();
             propMap()[&p] = Lowerer::declSlot(p.getType(), ci->lay);
+            if (gcMayHoldHandle(p.getType())) ci->lay->gcMark(slots0, ci->lay->w.size());
             // An embedded covergroup's handle is null in a shallow copy (8.12, 19.4).
             if (const Type& pt = p.getType().getCanonicalType(); pt.kind == SymbolKind::CovergroupType &&
                 pt.as<CovergroupType>().getParentScope() == static_cast<const Scope*>(&ct))

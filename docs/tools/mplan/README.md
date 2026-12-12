@@ -5,7 +5,7 @@ are proven, by which tests, coverage and assertions, how that moves over
 time, and what the failures are. `mplan serve` is a shared dashboard for many
 plans and many people; CI uploads to it with `mplan push`.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mplan -version`). Python 3, standard
+Free tool, Apache-2.0. Version 0.1.1 (`mplan -version`). Python 3, standard
 library only.
 
 ## Install

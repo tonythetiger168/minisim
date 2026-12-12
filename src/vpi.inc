@@ -2158,7 +2158,7 @@ vpiHandle vpi_register_cb(p_cb_data d) {
                 return nullptr;
             }
             c->hasT = false;   // no time is passed (38.36.1)
-            break;   // msim never reclaims a class object, so it does not run
+            break;   // not run yet: an object a VPI handle names is kept (gc.inc extraRoots)
         case cbEndOfObject:   // 38.36.1: a transient object ends: a thread or frame (as cbEndOfThread / cbEndOfFrame)
             if (!c->obj || (c->obj->kind != Obj::Thread && c->obj->kind != Obj::Frame && c->obj->kind != Obj::ClassObj)) {
                 s.cbs.pop_back();

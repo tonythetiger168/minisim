@@ -5634,6 +5634,17 @@ static int msimMain(int argc, char** argv) {
     if (vcdClass && comp) objview::build(*comp, vcdClass);   // before the waveform header
     if (vcdSva) statview::sva();
     if (vcdPower) statview::power();
+    {   // class objects nothing refers to any more are reclaimed (8.7, gc.inc)
+        gc::on = true;
+        g_gcStep = gc::step;
+        gc::extraRoots = [](gc::Marker& m) {   // what VPI handles name: class objects and their properties
+            auto& st = vpi::st();
+            for (auto& [h, o] : st.classObjs) m.word((uint64_t)h);
+            for (auto& o : st.objs) { if (o->sig >= 0) m.word((uint64_t)o->sig); m.val(o->cval); }
+        };
+        if (const char* t = std::getenv("MSIM_GC_THRESHOLD")) gc::threshold = gc::minThreshold = std::strtoull(t, nullptr, 10);   // tests: 0 = every time slot
+        gc::verbose = std::getenv("MSIM_GC_VERBOSE") != nullptr;
+    }
         if (interactiveMode) {   // msim -i: commands drive the run (interactive.inc)
         interactive::Session ses;
         ses.comp = comp.get();

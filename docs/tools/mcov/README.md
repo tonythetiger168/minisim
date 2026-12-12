@@ -4,7 +4,7 @@
 them: line, branch, toggle, condition and FSM coverage, covergroups and
 assertions, per file, per module instance and in total.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mcov -version`). Python 3, standard
+Free tool, Apache-2.0. Version 0.1.1 (`mcov -version`). Python 3, standard
 library only.
 
 ## Install

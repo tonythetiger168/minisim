@@ -7,7 +7,7 @@ packages, references, hover, outline, workspace symbols, completion, and
 extension: it starts `mlsp` and runs `msim`, `mlint`, `mdebug` (waveforms) and
 `mcov` (coverage in the gutter) on the design of the open file.
 
-Free tool, Apache-2.0. Version 0.1.0 (`mlsp -version`).
+Free tool, Apache-2.0. Version 0.1.1 (`mlsp -version`).
 
 ## Build
 

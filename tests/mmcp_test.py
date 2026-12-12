@@ -7,6 +7,7 @@ plug-ins, and every free tool on the real programs.
 Without the bin dir the tests that need the simulator are skipped.
 """
 import json
+import shutil
 import os
 import subprocess
 import sys
@@ -269,6 +270,34 @@ class Engines(unittest.TestCase):
         feats = {f["id"]: f for f in p["plan"]["features"]}
         self.assertEqual(feats["f"]["status"], "met")
         self.assertNotEqual(feats["g"]["status"], "met")
+
+    def test_dft_vplat_bug(self):
+        (self.root / "dft.sv").write_text(
+            "module d(input logic clk, en, x, output logic r);\n"
+            "  always_latch if (en) r <= x;\n"
+            "endmodule\n")
+        r, err = self.c.call("mdft_check", files=["dft.sv"], top="d")
+        self.assertFalse(err, r)
+        self.assertEqual(r["by_rule"], {"DFT003": 1}, r)
+        self.assertEqual((r["findings"][0]["file"], r["findings"][0]["line"]), ("dft.sv", 2))
+        r, _ = self.c.call("mdft_check", files=["dft.sv"], top="d", disable=["DFT003"])
+        self.assertEqual(r["count"], 0, r)
+
+        if (BIN / "mvplat").exists():
+            elf = SRC / "tests" / "vplat" / "elf" / "hello.elf"
+            shutil.copy(elf, self.root / "hello.elf")
+            v, err = self.c.call("mvplat_run", program="hello.elf")
+            self.assertFalse(err, v)
+            self.assertEqual(v["status"], "exited", v)
+            self.assertIn("hello from mvplat", v["console"])
+            v, err = self.c.call("mvplat_run", program="../hello.elf")
+            self.assertTrue(err)                                   # outside the root
+
+        (self.root / "lint.log").write_text("dft.sv:2:3: warning: [DFT003] an always_latch is not scannable\n")
+        b, err = self.c.call("mbug_plan", kind="lint", input="lint.log", tool="mdft", project="acme/chip")
+        self.assertFalse(err, b)
+        self.assertFalse(b["filed"])
+        self.assertIn("DFT003", json.dumps(b["plan"]) + b["output"], b)
 
 
 if __name__ == "__main__":
