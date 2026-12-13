@@ -22,6 +22,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Validate XNU diagnostic exit status (offline)
+        run: bash tests/vplat/xnu/check-probe.sh
+
       # Same mirror probe as in the slang job below. The runner image's default mirror (azure.archive.ubuntu.com) and then
       # archive.ubuntu.com itself stopped resolving on the hosted runners, which
       # failed every apt step. Probe a short list of mirrors (packages are
