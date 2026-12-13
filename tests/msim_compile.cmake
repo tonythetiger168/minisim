@@ -379,6 +379,11 @@ foreach(c IN LISTS CASES)
       if(NOT agen MATCHES "QW0\\(\\) \\{ [^}]*const uint64_t v = P[0-9]+\\.v; if \\(v != h\\.v\\) \\{ h\\.v = v; CDW\\[0\\] \\|= 0x[0-9a-f]*[26ae]ULL;")
         message(FATAL_ERROR "${c}: no inline output check in the call wrappers")
       endif()
+      # One copy of the domain: no 4-state comb pass, the clocked functions
+      # call their 2-state bodies.
+      if(agen MATCHES "void combP" OR NOT agen MATCHES "static void ds[0-9]+\\(\\) \\{ ds[0-9]+_2\\(\\); \\}")
+        message(FATAL_ERROR "${c}: -2state-only emitted a 4-state copy of the cycle domain")
+      endif()
     endif()
     # -2state-only: wide comb writes compare words in place (a memory read
     # port from its element, a shifted field, a wide xor).
