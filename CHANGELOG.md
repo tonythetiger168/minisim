@@ -8,6 +8,7 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Fixed
+- A `fork ... join_none` in a loop body again sees its own pass's automatic class handle, string or real (0.1.1 regression: every process saw the last pass's handle), and now also its own unpacked struct (9.3.2, 6.21, `9.3.2-fork-loop-automatic-types`).
 - msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
 
 ## [0.1.1] - 2026-12-11
