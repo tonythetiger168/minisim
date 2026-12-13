@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(MiniSimGhdlReference NONE)
+enable_testing()
+set(MINISIM_GHDL_REFERENCE_ONLY ON)
+include(../../../cmake/tools/vhdl.cmake)

@@ -16,6 +16,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ghdl-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install GHDL mcode reference simulator
+        run: |
+          sudo timeout 120 apt-get update
+          sudo timeout 120 apt-get install -y ghdl-mcode
+          ghdl --version
+      - name: Run all 24 GHDL reference vectors
+        run: |
+          cmake -S tests/vhdl/reference -B build-ghdl
+          ctest --test-dir build-ghdl --show-only=json-v1 | python3 -c 'import json,sys; t=json.load(sys.stdin)["tests"]; assert len(t)==24 and all(x["name"].startswith("vhdl_ghdl_") for x in t), t'
+          ctest --test-dir build-ghdl --no-tests=error --output-on-failure -j4
+
   build-and-test:
     runs-on: ubuntu-24.04
     steps:
