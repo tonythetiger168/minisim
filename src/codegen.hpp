@@ -7705,7 +7705,10 @@ private:
                 // write (actExt) costs more than the scan. MSIM_ACTSCANWIDE=1: scanned.
                 // Likewise a wide public net only calls drive: each call's
                 // outputs are checked after it runs (ACO).
-                const bool wideSlot = !isPriv(sg) && sigW_[sg] > 64 && !scanWide &&
+                // C910: 38k narrow public registers of this kind were scanned
+                // on every pass (achkSlow, a quarter of the run); the commit
+                // lists them just the same, so width does not matter.
+                const bool wideSlot = !isPriv(sg) && !scanWide &&
                                       ((slotSig[sg] && !written[t] && !sigNet_[sg]) || (written[t] && !slotSig[sg]));
                 if (wideSlot && (size_t)sg < outW_.size() && !outW_[sg]) continue;
                 if (!scanAll && other && !privSlot && !written[t] && !slotSig[sg] && !isPriv(sg) && !clkSig[sg]) {
