@@ -236,7 +236,7 @@ public:
             }
         }
         if (!dom.empty()) wakeEvents(procs, dom);
-        armK_.clear(); armIns_.clear(); armSet_.clear();
+        armK_.clear(); armIns_.clear(); armSet_.clear(); armPubX_.clear();
         phaseMark(" cg: domain chosen");
         if (!dom.empty() && privates) privateSigs(sigs, procs, dom);
         phaseMark(" cg: private signals");
@@ -428,7 +428,11 @@ public:
              "static_assert(sizeof(PSig) == 8);\n"
              : "struct PSig { uint64_t v, x, z; };\n") <<
              "static inline Val PR(const PSig& p, int w, bool sg) { return Val{p.v & ~p.x, p.x, w, p.z, sg}; }\n"
-             "static inline void PW(PSig& p, int w, const Val& a) { uint64_t m = mask(w); p.v = a.v & m; p.x = a.x & m; p.z = a.z & m; }\n"
+             << (pure2State ?
+             // -2state-only: X and Z read as 0, so their value bits are dropped (an
+             // unknown result's value bits are whatever the operation left there).
+             "static inline void PW(PSig& p, int w, const Val& a) { p.v = a.v & ~a.x & mask(w); }\n"
+             : "static inline void PW(PSig& p, int w, const Val& a) { uint64_t m = mask(w); p.v = a.v & m; p.x = a.x & m; p.z = a.z & m; }\n") <<
              "static inline Val cat1(const Val& r, const Val& p) {\n"
              "    if (r.w + p.w <= 64) {\n"
              "        int s = p.w; bool o = s >= 64;\n"
@@ -705,6 +709,7 @@ public:
             // arming flag) starts with that value.
             o << "struct PInitRow { uint32_t s; uint64_t v, x, z; };\nstatic const PInitRow PINIT[] = {";
             size_t c = 0;
+            pinitX_.assign(priv_.size(), 0);
             for (size_t x = 0; x < priv_.size(); x++)
                 if (priv_[x]) {
                     const bool k = x < sigs.size() && sigs[x].init && !sigNet_[x];
@@ -721,6 +726,7 @@ public:
                         for (auto& [who, v] : sigs[x].netInit) if (who < 0 && v.hi.empty()) iv = &v;
                         if (iv) { o << (c++ ? ", " : "") << "{" << x << ", " << iv->v << "ULL, " << iv->x << "ULL, " << iv->z << "ULL}"; continue; }
                     }
+                    pinitX_[x] = !k || sigs[x].x != 0;
                     o << (c++ ? ", " : "") << "{" << x << ", " << (k ? std::to_string(sigs[x].v) + "ULL" : "0") << ", "
                       << (k ? std::to_string(sigs[x].x) + "ULL" : M(sigW_[x])) << ", "
                       << (k ? std::to_string(sigs[x].z) + "ULL" : sigNet_[x] ? M(sigW_[x]) : "0") << "}";
@@ -739,6 +745,20 @@ public:
             o << SV << "const uint32_t ARMIN[] = {" << in << "};\n" << SV << "const uint32_t ARMOFF[] = {" << off << "};\n"
               << SV << "PSig ARMSNAP[" << n << "];\n" << SV << "uint8_t ARMST[" << armIns_.size() << "];   // 1 waiting, 2 done\n"
               << SV << "uint32_t ARMLEFT = " << armIns_.size() << ";\n";
+            if (pure2State) {
+                // -2state-only: an input that starts X in 4-state would change
+                // to its first value at time 0 and wake the process; here it
+                // starts at 0 and may never change, so such a process arms at
+                // its first check (C910 ct_idu_ir_ctrl: always @(a or b)
+                // if/else chains whose inputs stay 0).
+                o << SV << "const uint8_t ARMX[] = {";
+                for (size_t k = 0; k < armIns_.size(); k++) {
+                    bool any = armPubX_[k];
+                    for (int x : armIns_[k]) any = any || ((size_t)x < pinitX_.size() && pinitX_[x]);
+                    o << (k ? ", " : "") << (any ? 1 : 0);
+                }
+                o << "};\n";
+            }
         }
         // Startup statements (one per line). Split, they go to functions
         // spread over the files: in main() they made design.cpp the slowest
@@ -1663,6 +1683,8 @@ private:
     std::vector<int> armK_;
     std::vector<int> run_;   // the domain's processes in the order they run (orderDomain)
     std::vector<std::vector<int>> armIns_;   // per arm: its private inputs
+    std::vector<char> pinitX_;   // per private signal: starts X in 4-state (PINIT)
+    std::vector<char> armPubX_;  // per arm: a public input starts X in 4-state (-2state-only)
     std::vector<const Instr*> armSet_;       // per arm: the flag's Assign
     static bool armShape(const CodegenProc& p, const std::vector<CodegenSig>& sigs) {
         if (p.seq || p.combRank >= 0 || !p.prog) return false;
@@ -5447,12 +5469,18 @@ static std::string actStatDef(bool hasCN) {
         armK_.assign(procs.size(), -1);
         armIns_.clear();
         armSet_.clear();
+        armPubX_.clear();
         for (int i : arms) {
             std::vector<int> in;
+            // -2state-only: a public input that starts X in 4-state wakes the
+            // process at time 0 there; here it may start and stay 0 (ARMX).
+            bool pubX = false;
             for (auto& [sg, ed] : procs[i].prog->code[0].events)
                 if (sg >= 0 && (size_t)sg < ns && priv_[sg]) in.push_back(sg);
-            if (in.empty()) continue;
+                else if (sg >= 0 && (size_t)sg < ns) pubX = pubX || !sigs[sg].init || sigNet_[sg] || sigs[sg].x != 0;
+            if (in.empty() && !(pure2State && pubX)) continue;
             armK_[i] = (int)armIns_.size();
+            armPubX_.push_back(pure2State && pubX);
             armIns_.push_back(std::move(in));
             armSet_.push_back(&procs[i].prog->code[1]);
         }
@@ -6718,6 +6746,7 @@ private:
             o << "static void armChk() {\n"
                  "    for (uint32_t k = 0; k < " << armIns_.size() << "; k++) {\n"
                  "        if (ARMST[k] != 1) continue;\n"
+                 << (pure2State ? "        if (ARMX[k]) { ARMST[k] = 2; ARMLEFT--; armSet(k); continue; }\n" : "") <<
                  "        for (uint32_t j = ARMOFF[k]; j < ARMOFF[k + 1]; j++) {\n"
                  "            const PSig& a = PA[ARMIN[j]]; const PSig& b = ARMSNAP[j];\n"
                  "            if (a.v != b.v || a.x != b.x || a.z != b.z) { ARMST[k] = 2; ARMLEFT--; armSet(k); break; }\n"
