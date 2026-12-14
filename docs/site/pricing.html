@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>minisim 付費工具價目卡</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* 版面：單欄敘述 + 四欄價目卡網格，窄螢幕堆疊成一欄 */
+:root {
+  --ink: #16202b;
+  --ink-soft: #55657a;
+  --paper: #f6f7f9;
+  --card: #ffffff;
+  --line: #d9dee6;
+  --accent: #0f6ea8;
+  --accent-soft: #e6f0f7;
+  --flag: #9a5b17;
+  --display: "IBM Plex Sans", "Noto Sans TC", system-ui, sans-serif;
+  --body: "Noto Sans TC", "IBM Plex Sans", system-ui, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ink: #e7ecf2;
+    --ink-soft: #9fb0c2;
+    --paper: #10161d;
+    --card: #19212b;
+    --line: #2b3745;
+    --accent: #5cb3e4;
+    --accent-soft: #15293a;
+    --flag: #e0a860;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --ink: #e7ecf2;
+  --ink-soft: #9fb0c2;
+  --paper: #10161d;
+  --card: #19212b;
+  --line: #2b3745;
+  --accent: #5cb3e4;
+  --accent-soft: #15293a;
+  --flag: #e0a860;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--body);
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 1140px; margin: 0 auto; padding: 56px 20px 80px; }
+header { max-width: 60ch; }
+.eyebrow {
+  font-family: var(--display);
+  font-size: 13px; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--accent); margin: 0 0 10px;
+}
+h1 {
+  font-family: var(--display);
+  font-size: clamp(28px, 4vw, 40px); line-height: 1.2; margin: 0 0 14px;
+  text-wrap: balance; font-weight: 600;
+}
+.lede { font-size: 17px; color: var(--ink-soft); margin: 0 0 8px; }
+.unit {
+  display: inline-block; margin-top: 18px; padding: 6px 12px;
+  background: var(--accent-soft); color: var(--accent);
+  border-radius: 4px; font-size: 14px; font-weight: 500;
+}
+h2 {
+  font-family: var(--display); font-weight: 600;
+  font-size: 22px; margin: 56px 0 6px; text-wrap: balance;
+}
+h2 + p.note { margin: 0 0 22px; color: var(--ink-soft); font-size: 15px; }
+.grid { display: grid; gap: 18px; grid-template-columns: repeat(4, 1fr); }
+.grid.two { grid-template-columns: repeat(2, 1fr); }
+.grid.three { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 980px) { .grid, .grid.two, .grid.three { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 560px) { .grid, .grid.two, .grid.three { grid-template-columns: 1fr; } }
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 22px 20px 20px; display: flex; flex-direction: column; gap: 12px;
+}
+.card.lead { border-color: var(--accent); box-shadow: 0 1px 0 var(--accent) inset; }
+.tier {
+  font-family: var(--display); font-size: 12px; font-weight: 600;
+  letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0;
+}
+.card h3 { font-family: var(--display); font-size: 18px; margin: 0; font-weight: 600; }
+.price {
+  font-family: var(--display); font-size: 27px; font-weight: 600;
+  font-variant-numeric: tabular-nums; margin: 0; line-height: 1.25;
+}
+.price small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-soft); margin-top: 3px; }
+.tools { margin: 0; padding: 0; list-style: none; font-size: 14.5px; color: var(--ink-soft); }
+.tools li { padding: 3px 0; border-bottom: 1px dotted var(--line); }
+.tools li:last-child { border-bottom: 0; }
+.tools b { color: var(--ink); font-weight: 500; }
+.why { font-size: 14px; color: var(--ink-soft); margin: 0; }
+.strike { color: var(--ink-soft); text-decoration: line-through; font-size: 15px; font-weight: 400; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+th { font-family: var(--display); font-weight: 600; font-size: 14px; }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.flag {
+  border-left: 3px solid var(--flag); background: var(--card);
+  padding: 16px 18px; border-radius: 0 8px 8px 0; margin: 22px 0 0;
+  font-size: 15px;
+}
+.flag b { color: var(--flag); }
+footer {
+  margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line);
+  font-size: 14px; color: var(--ink-soft);
+}
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">價目表</p>
+  <h1>驗證工具永久免費，實作與簽核工具按席次訂閱</h1>
+  <p class="lede">驗證線的十個工具以 Apache-2.0 授權釋出，永久免費、可商用。實作與簽核的 22 個工具採每席每年訂閱，訂閱期間內含所有更新、修正與工作日支援。</p>
+  <p class="unit">以下價格為每席、每年、node-locked（單機綁定）。浮動授權另議。美金為參考值，以 1 USD = 31.5 TWD 換算，實際以新台幣報價為準。</p>
+</header>
+
+<h2>免費驗證工具</h2>
+<p class="note">不需授權檔、不限席次、不限用途，含商業量產專案。</p>
+<div class="grid two">
+  <div class="card">
+    <p class="tier">Apache-2.0</p>
+    <h3>驗證工具組</h3>
+    <p class="price">NT$0<small>永久免費，含商用</small></p>
+    <ul class="tools">
+      <li><b>msim</b> 模擬器（SystemVerilog／VHDL／UVM）</li>
+      <li><b>mwave</b> 波形　<b>mdebug</b> 原始碼除錯</li>
+      <li><b>mcov</b> 覆蓋率　<b>mregress</b> 回歸</li>
+      <li><b>mplan</b> 驗證計畫　<b>mbug</b> 問題回報</li>
+      <li><b>mlint</b> 靜態檢查與 CDC　<b>mdft</b> 可測試性檢查</li>
+      <li><b>mvplat</b> 虛擬平台引擎</li>
+    </ul>
+  </div>
+  <div class="card">
+    <p class="tier">加購</p>
+    <h3>免費工具的支援合約</h3>
+    <p class="price">NT$180,000 起<small>約 US$5,700 起・標準／專業／企業三級，另有導入與訓練</small></p>
+    <p class="why">工具本身免費，支援合約買的是回應時間、保密回歸、客製功能與教育訓練。買付費工具不需要另外買支援合約，訂閱已含工作日信箱支援。</p>
+  </div>
+</div>
+
+<h2>付費工具：四個分級</h2>
+<p class="note">分級依工具在流程中的位置與目前的驗證深度而定，不是依程式碼量。</p>
+<div class="grid">
+  <div class="card lead">
+    <p class="tier">A 級</p>
+    <h3>實作主力</h3>
+    <p class="price">NT$240,000<small>每席／年・約 US$7,600</small></p>
+    <ul class="tools">
+      <li><b>msynth</b> 邏輯合成</li>
+      <li><b>mpnr</b> 佈局繞線</li>
+      <li><b>msta</b> 靜態時序分析</li>
+    </ul>
+    <p class="why">三個工具構成 RTL 到 GDS 的主幹，功能最完整，也最常是選購的決策點。</p>
+  </div>
+  <div class="card">
+    <p class="tier">B 級</p>
+    <h3>簽核與分析</h3>
+    <p class="price">NT$160,000<small>每席／年・約 US$5,100</small></p>
+    <ul class="tools">
+      <li><b>mrcx</b> 寄生參數萃取</li>
+      <li><b>mpv</b> DRC／LVS</li>
+      <li><b>mpower</b> 功耗分析</li>
+      <li><b>mequiv</b> 等效性驗證</li>
+      <li><b>mformal</b> 形式驗證</li>
+      <li><b>matpg</b> 測試向量產生</li>
+      <li><b>mspice</b> 電路模擬</li>
+    </ul>
+  </div>
+  <div class="card">
+    <p class="tier">C 級</p>
+    <h3>流程與輔助</h3>
+    <p class="price">NT$96,000<small>每席／年・約 US$3,050</small></p>
+    <ul class="tools">
+      <li><b>meco</b> ECO　<b>mpopt</b> RTL 功耗優化</li>
+      <li><b>msdc</b> 約束檢查　<b>mlibc</b> 元件庫編譯</li>
+      <li><b>mdfti</b> 掃描鏈與 BIST　<b>mchar</b> 特性化</li>
+      <li><b>mmem</b> 記憶體編譯器　<b>mhls</b> 高階合成</li>
+      <li><b>mfpga</b> FPGA 合成　<b>mpss</b> 可攜式激勵</li>
+    </ul>
+  </div>
+  <div class="card">
+    <p class="tier">D 級</p>
+    <h3>受環境限制</h3>
+    <p class="price">NT$64,000<small>每席／年・約 US$2,030</small></p>
+    <ul class="tools">
+      <li><b>memu</b> 模擬加速與原型</li>
+      <li><b>msimprotect</b> IP 加密（IEEE 1735）</li>
+    </ul>
+    <p class="why">這兩個工具的完整能力需要特定硬體或第三方工具才驗得到，價格反映目前可交付的範圍。</p>
+  </div>
+</div>
+
+<h2>套裝</h2>
+<p class="note">同一席次內的工具一次購買，較單買便宜四到五成。</p>
+<div class="grid">
+  <div class="card lead">
+    <p class="tier">最完整</p>
+    <h3>全工具</h3>
+    <p class="price">NT$1,400,000<small>約 US$44,400・單買合計 <span class="strike">NT$2,928,000</span></small></p>
+    <p class="why">22 個付費工具全含，含訂閱期內所有新增工具。</p>
+  </div>
+  <div class="card">
+    <p class="tier">實作</p>
+    <h3>RTL → GDS</h3>
+    <p class="price">NT$900,000<small>約 US$28,600・單買合計 <span class="strike">NT$1,776,000</span></small></p>
+    <p class="why">msynth、mpnr、msta、mrcx、mpower、meco、msdc、mlibc、mdfti、mmem。</p>
+  </div>
+  <div class="card">
+    <p class="tier">驗證簽核</p>
+    <h3>簽核套件</h3>
+    <p class="price">NT$420,000<small>約 US$13,300・單買合計 <span class="strike">NT$736,000</span></small></p>
+    <p class="why">mequiv、mformal、matpg、mpss、msimprotect。</p>
+  </div>
+  <div class="card">
+    <p class="tier">類比</p>
+    <h3>類比與特性化</h3>
+    <p class="price">NT$320,000<small>約 US$10,200・單買合計 <span class="strike">NT$512,000</span></small></p>
+    <p class="why">mspice、mchar、mlibc、mpv。</p>
+  </div>
+</div>
+
+<h2>其他計價方式</h2>
+<div class="tablewrap">
+  <table>
+    <thead>
+      <tr><th>方案</th><th>價格</th><th>條件</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>學術教學授權</td><td class="num">NT$0</td><td>一年一簽，僅限課程與教學，不得用於簽核或商業專案，需掛名與課程回饋</td></tr>
+      <tr><td>學術研究授權</td><td class="num">NT$140,000</td><td>全工具，一年一簽，論文需註明工具版本</td></tr>
+      <tr><td>新創首年折扣</td><td class="num">5 折</td><td>成立未滿兩年、員工 20 人以下，第一年適用</td></tr>
+      <tr><td>三年預付</td><td class="num">年費 × 2.5</td><td>三年一次付清，等同第三年免費</td></tr>
+      <tr><td>7×24 支援升級</td><td class="num">+50%</td><td>訂閱金額加收，含假日與夜間專線</td></tr>
+      <tr><td>浮動授權</td><td class="num">年費 × 1.5</td><td>授權伺服器上線後開放，目前依需求另議</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>90 天試用</h2>
+<p class="note">全功能、不閹割，到期自動停止執行。</p>
+<div class="grid three">
+  <div class="card">
+    <p class="tier">期間</p>
+    <h3>90 天，可延 30 天一次</h3>
+    <p class="why">簽章授權檔內含到期日，到期前 14 天每次執行會提醒，到期後工具拒絕啟動。</p>
+  </div>
+  <div class="card">
+    <p class="tier">範圍</p>
+    <h3>3 席，功能不設限</h3>
+    <p class="why">與正式授權相同的二進位檔，沒有設計規模上限、沒有浮水印、沒有功能閹割。</p>
+  </div>
+  <div class="card">
+    <p class="tier">條件</p>
+    <h3>不得用於量產 tapeout</h3>
+    <p class="why">試用期間的結果不得作為量產簽核依據（合約條款）。轉為正式授權可折抵 NT$50,000。</p>
+  </div>
+</div>
+
+<div class="flag">
+  <b>銷售地域。</b>本公司不向中國大陸、香港、澳門，以及美國全面制裁地區（俄羅斯、白俄羅斯、伊朗、北韓、敘利亞、古巴等）或 OFAC／BIS 名單上之對象銷售、授權或提供付費工具。授權條款載明地域限制與不得轉移、不得轉授權；違反者授權自動終止且不退費。
+</div>
+
+<footer>
+  價格為新台幣、未稅。報價、試用與採購請來信 <a href="mailto:toram2017a@gmail.com">toram2017a@gmail.com</a>。本頁價格自公告日起生效，調整以公告為準。
+</footer>
+
+</div>
+</body>
+</html>
