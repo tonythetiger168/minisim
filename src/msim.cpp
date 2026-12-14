@@ -406,6 +406,9 @@ static void mergePartialDrivers(LowerResult& lowered) {
         // and a call before the driver), as SHA-3's box reshaping is.
         // MSIM_NOMERGECALLDRV keeps those as drivers.
         bool contAssign = code.size() == 3 && code[0].k == IK::Assign && code[1].k == IK::WaitEdge;
+        // assign w[3:0] = 4'd5: a constant, assigned once (OpenC910 ties
+        // off fields of its 271-bit dispatch buses this way).
+        if (code.size() == 1 && code[0].k == IK::Assign) contAssign = true;
         static const bool callDrv = !std::getenv("MSIM_NOMERGECALLDRV");
         if (!contAssign && callDrv && code.size() > 3 && code[code.size() - 2].k == IK::WaitEdge &&
             code.back().k == IK::Jmp && code.back().target == 0) {
