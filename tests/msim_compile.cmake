@@ -109,6 +109,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/widefw.sv"
   "examples/widepart.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/widepart.sv"
+  "examples/armzero.sv"
+  "-2state-only -x-assign 0 examples/armzero.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
@@ -348,7 +350,7 @@ foreach(c IN LISTS CASES)
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart|armzero")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
