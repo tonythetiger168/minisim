@@ -704,6 +704,26 @@ static size_t constSelects(LowerResult& lowered, const Plan& pl) {
     return n;
 }
 
+// An NBA to every bit of a register through a part select (x[2:0] <= v
+// for a 3-bit x, the C910 style): the same as a write of the whole
+// register, and written as one so the compiled model can store it at the
+// NBA (directNba) instead of through a commit list. MSIM_NOFULLPART: off.
+static size_t fullParts(LowerResult& lowered, const Plan& pl) {
+    size_t n = 0;
+    for (size_t i = 0; i < lowered.procs.size(); i++) {
+        if (!pl.seq[i]) continue;
+        for (auto& in : lowered.procs[i].prog.code) {
+            if (in.k != IK::Nba || in.hi < 0 || in.lo != 0 || in.bidx || in.arr || !in.aidx.empty() || in.pdown || in.drv >= 0 ||
+                in.dyn >= 0 || in.sig < 0 || (size_t)in.sig >= S.sigs.size())
+                continue;
+            if (in.hi + 1 != S.sigs[in.sig].w) continue;
+            in.hi = in.lo = -1;
+            n++;
+        }
+    }
+    return n;
+}
+
 // A run of one-bit copies x[b] = y[j], x[b+1] = y[j+1], ... (a function
 // that reshapes a vector bit by bit, unrolled and inlined: SHA-3's
 // bitarray_to_box, 1600 of them) becomes one copy of up to 64 bits,
@@ -5399,6 +5419,10 @@ static int msimMain(int argc, char** argv) {
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOCONSTSEL")) {
         size_t n = constSelects(lowered, pl);
         if (std::getenv("MSIM_WHYCONST")) std::fprintf(stderr, "constant selects: %zu writes\n", n);
+    }
+    if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOFULLPART")) {
+        size_t n = fullParts(lowered, pl);
+        if (std::getenv("MSIM_WHYCONST")) std::fprintf(stderr, "full-width part NBAs: %zu\n", n);
     }
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOBITRUNS")) {
         size_t n = mergeBitRuns(lowered, pl);
