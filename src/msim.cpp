@@ -5284,8 +5284,8 @@ static int msimMain(int argc, char** argv) {
     if (xAssign0) { xAssignZero(lowered); g_oobZero = true; }
     if (xInitial0) { xInitialZero(lowered); g_xInit0 = true; }
     if (staticComb && !vpi::st().active && !g_upf && pathRecs().empty() && sdfRequests().empty() && !sdfAtRunTime() &&
-        gateRecs().empty() && !dumpPorts && !annexDUsed())   // $countdrivers counts the drivers themselves (D.2)
-        mergePartialDrivers(lowered);
+        !dumpPorts && !annexDUsed())   // $countdrivers counts the drivers themselves (D.2)
+        mergePartialDrivers(lowered);   // a gate or delayed assign keeps only its own net's drivers (i.gate)
     phaseMark(" partial drivers merged");
     if (!vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOEMPTYCALL")) dropEmptyCalls(lowered);
     if (staticComb && !vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOATSTAR")) rotateAtStar(lowered, compiled);
