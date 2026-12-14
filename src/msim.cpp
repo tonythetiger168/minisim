@@ -408,7 +408,10 @@ static void mergePartialDrivers(LowerResult& lowered) {
         bool contAssign = code.size() == 3 && code[0].k == IK::Assign && code[1].k == IK::WaitEdge;
         // assign w[3:0] = 4'd5: a constant, assigned once (OpenC910 ties
         // off fields of its 271-bit dispatch buses this way).
-        if (code.size() == 1 && code[0].k == IK::Assign) contAssign = true;
+        // Only into part of a net: a whole signal assigned a constant
+        // keeps its driver (a constant array element is read in place).
+        const bool constPart = code.size() == 1 && code[0].k == IK::Assign && code[0].hi >= 0;
+        if (constPart) contAssign = true;
         static const bool callDrv = !std::getenv("MSIM_NOMERGECALLDRV");
         if (!contAssign && callDrv && code.size() > 3 && code[code.size() - 2].k == IK::WaitEdge &&
             code.back().k == IK::Jmp && code.back().target == 0) {
