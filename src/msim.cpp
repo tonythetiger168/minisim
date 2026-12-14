@@ -406,6 +406,12 @@ static void mergePartialDrivers(LowerResult& lowered) {
         // and a call before the driver), as SHA-3's box reshaping is.
         // MSIM_NOMERGECALLDRV keeps those as drivers.
         bool contAssign = code.size() == 3 && code[0].k == IK::Assign && code[1].k == IK::WaitEdge;
+        // assign w[3:0] = 4'd5: a constant, assigned once (OpenC910 ties
+        // off fields of its 271-bit dispatch buses this way).
+        // Only into part of a net: a whole signal assigned a constant
+        // keeps its driver (a constant array element is read in place).
+        const bool constPart = code.size() == 1 && code[0].k == IK::Assign && code[0].hi >= 0;
+        if (constPart) contAssign = true;
         static const bool callDrv = !std::getenv("MSIM_NOMERGECALLDRV");
         if (!contAssign && callDrv && code.size() > 3 && code[code.size() - 2].k == IK::WaitEdge &&
             code.back().k == IK::Jmp && code.back().target == 0) {
@@ -5284,8 +5290,8 @@ static int msimMain(int argc, char** argv) {
     if (xAssign0) { xAssignZero(lowered); g_oobZero = true; }
     if (xInitial0) { xInitialZero(lowered); g_xInit0 = true; }
     if (staticComb && !vpi::st().active && !g_upf && pathRecs().empty() && sdfRequests().empty() && !sdfAtRunTime() &&
-        gateRecs().empty() && !dumpPorts && !annexDUsed())   // $countdrivers counts the drivers themselves (D.2)
-        mergePartialDrivers(lowered);
+        !dumpPorts && !annexDUsed())   // $countdrivers counts the drivers themselves (D.2)
+        mergePartialDrivers(lowered);   // a gate or delayed assign keeps only its own net's drivers (i.gate)
     phaseMark(" partial drivers merged");
     if (!vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOEMPTYCALL")) dropEmptyCalls(lowered);
     if (staticComb && !vpi::st().active && !g_upf && !g_cov && !std::getenv("MSIM_NOATSTAR")) rotateAtStar(lowered, compiled);
