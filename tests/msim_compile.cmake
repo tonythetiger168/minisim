@@ -117,6 +117,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/fullpart.sv"
   "examples/selfchain.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/selfchain.sv"
+  "examples/evslice.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/evslice.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
@@ -354,9 +356,18 @@ foreach(c IN LISTS CASES)
       message(FATAL_ERROR "${c}: ${nh} reset tasks call a shared template (expected 3)")
     endif()
   endif()
+  # A list naming a vector by its full range joins the static comb
+  # schedule.
+  if(c MATCHES "-2state-only.*evslice")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_WHYATSTAR=1 ${MSIM} -compile -o ${OUT}/c${n}e ${files}
+                    OUTPUT_VARIABLE gote RESULT_VARIABLE re ERROR_VARIABLE erre)
+    if(NOT re EQUAL 0 OR NOT want STREQUAL gote OR NOT erre MATCHES "@\\* rotated: 1\n")
+      message(FATAL_ERROR "${c}: expected one rotated block and the interpreter's output\n${gote}\n${erre}")
+    endif()
+  endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart|armzero|mergegate|fullpart|selfchain")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart|armzero|mergegate|fullpart|selfchain|evslice")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
