@@ -13624,8 +13624,15 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         int n = 0;
         std::function<void(const E&, const Expr*)> walk = [&](const E& e, const Expr* up) {
             if (!e) return;
-            if (e->op == Op::Ref && !e->at && e->sig == i.sig)
-                n = std::max(n, up && up->op == Op::Slice ? up->hi + 1 : 64);
+            if (e->op == Op::Ref && !e->at && e->sig == i.sig) {
+                // A slice beside the bits this assign writes reads another
+                // driver's bits, not its own output: no pass for it
+                // (OpenC910's PLIC chains t[k][5*(m+1)+:5] = t[k][5*m+:5] | ...
+                // ran 5*(m+1) times, up to 645 copies per assign).
+                const bool slice = up && up->op == Op::Slice && !up->at;
+                if (slice && i.hi >= 0 && (up->hi < i.lo || up->lo > i.hi)) return;
+                n = std::max(n, slice ? up->hi + 1 : 64);
+            }
             walk(e->at, e.get());
             for (auto& k : e->kids) walk(k, e.get());
         };
