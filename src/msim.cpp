@@ -428,12 +428,21 @@ static void mergePartialDrivers(LowerResult& lowered) {
     }
     for (size_t s = 0; s < ns; s++) {
         auto& g = S.sigs[s];
-        if (bad[s] || by[s].empty() || by[s].size() != g.drv.size() || g.kind != NR_WIRE) continue;
+        if (bad[s] || by[s].empty() || g.kind != NR_WIRE) continue;
         if (s < S.tranOf.size() && !S.tranOf[s].empty()) continue;
+        // One driver may write its range from more than one instruction
+        // (OpenC910's PLIC read chains: five each): one entry per driver.
+        std::map<int, std::pair<int, int>> rng;
+        bool same = true;
+        for (Instr* i : by[s]) {
+            auto [it, fresh] = rng.emplace(i->drv, std::make_pair(i->hi, i->lo));
+            if (!fresh && it->second != std::make_pair(i->hi, i->lo)) same = false;
+        }
+        if (!same || rng.size() != g.drv.size()) continue;
         std::vector<char> used(g.w, 0);
         bool disjoint = true;
-        for (Instr* i : by[s])
-            for (int b = i->hi < 0 ? 0 : i->lo, h = i->hi < 0 ? g.w - 1 : i->hi; b <= h && disjoint; b++) {
+        for (auto& [d, hl] : rng)
+            for (int b = hl.first < 0 ? 0 : hl.second, h = hl.first < 0 ? g.w - 1 : hl.first; b <= h && disjoint; b++) {
                 if (b < 0 || b >= g.w || used[b]) disjoint = false;
                 else used[b] = 1;
             }
