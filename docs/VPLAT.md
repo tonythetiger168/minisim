@@ -355,7 +355,13 @@ instruction.
 Every number is a setting: `-cpumodel xj-e2,l2kib=1024,memlat=150`. The
 keys are `l1kib l1ways l2kib l2ways l2banks l2lat l2busy memlat membusy
 snooplat dirtylat mmiolat mispredict bht btb ras itlb dtlb mullat divlat
-divwlat fplat fmisclat fdivs fdivd fsqrts fsqrtd`.
+divwlat fplat fmisclat fdivs fdivd fsqrts fsqrtd`, and five for sizing the
+core that the E2 specification leaves at their defaults: `issue` (2,
+instructions a cycle), `memports` (1, memory accesses a cycle), `loaduse` (2,
+cycles from a load hit to its use), `latealu` (0; 1: an ALU instruction may
+run in MEM, taking a load's or a same-cycle ALU result with no bubble, its
+own result a cycle later) and `pairtaken` (0; 1: issue past a correctly
+predicted taken branch in the same cycle, as a fetch queue allows).
 
 With several harts, the one furthest behind always runs next, so the cores
 meet in the L2 in the order of their cycles, and a run is the same every
@@ -365,7 +371,11 @@ MIPS, so a 4-core Ubuntu kernel boots to `/init` and powers off in about 40
 s. `-cpumodel-from N` runs the first N instructions (all harts together) as
 usual and times the rest: boot fast, then time the workload.
 `-cpumodel-stats FILE` writes each core's cycles, instructions, pairs,
-branch mispredictions, cache and TLB misses and snoops.
+branch mispredictions, cache and TLB misses and snoops, then the cycles in
+which nothing issued by what the next instruction waited for (fetch, load
+use, another dependence, a busy unit, serialising, memory) and the
+instructions that could not join a cycle with room, by the rule that kept
+them out.
 
 `tests/vplat/xje2.c` checks the model against cycle counts worked out by
 hand from the table (dual issue, forwarding, load use, MUL, FADD, L2 and

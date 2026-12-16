@@ -60,6 +60,13 @@ struct XjE2Config {
     unsigned itlb = 8, dtlb = 16;
     unsigned mulLat = 3, divLat = 20, divwLat = 12;
     unsigned fpLat = 4, fmiscLat = 2, fdivS = 12, fdivD = 19, fsqrtS = 14, fsqrtD = 26;
+    // What-if settings for sizing the core (the E2 specification is the
+    // default): instructions issued a cycle, memory accesses a cycle, load
+    // to use on a hit, a late ALU (an ALU instruction may also run one
+    // stage later, in MEM: it takes a load's or a same-cycle ALU result
+    // with no bubble, and its own result is then a cycle later), and issue
+    // past a correctly predicted taken branch in the same cycle.
+    unsigned issue = 2, memPorts = 1, loadUse = 2, lateAlu = 0, pairTaken = 0;
 
     // "key=value": one setting by its name (lower case, as above).
     void set(const std::string& kv) {
@@ -74,7 +81,9 @@ struct XjE2Config {
                         {"mmiolat", &mmioLat}, {"mispredict", &mispredict}, {"bht", &bht}, {"btb", &btb},
                         {"ras", &ras}, {"itlb", &itlb}, {"dtlb", &dtlb}, {"mullat", &mulLat}, {"divlat", &divLat},
                         {"divwlat", &divwLat}, {"fplat", &fpLat}, {"fmisclat", &fmiscLat}, {"fdivs", &fdivS},
-                        {"fdivd", &fdivD}, {"fsqrts", &fsqrtS}, {"fsqrtd", &fsqrtD}};
+                        {"fdivd", &fdivD}, {"fsqrts", &fsqrtS}, {"fsqrtd", &fsqrtD},
+                        {"issue", &issue}, {"memports", &memPorts}, {"loaduse", &loadUse}, {"latealu", &lateAlu},
+                        {"pairtaken", &pairTaken}};
         for (const F& f : fs)
             if (k == f.n) {
                 char* end = nullptr;
@@ -90,6 +99,7 @@ struct XjE2Config {
         if (!pow2(l1Ways) || !pow2(l1KiB) || l1KiB * 1024 / 64 < l1Ways) throw std::runtime_error("xj-e2: l1kib and l1ways must be powers of two");
         if (!pow2(l2Ways) || !pow2(l2KiB) || l2KiB * 1024 / 64 < l2Ways) throw std::runtime_error("xj-e2: l2kib and l2ways must be powers of two");
         if (!pow2(l2Banks) || !pow2(bht) || !pow2(btb)) throw std::runtime_error("xj-e2: l2banks, bht and btb must be powers of two");
+        if (issue < 1 || issue > 8 || !memPorts || loadUse < 1) throw std::runtime_error("xj-e2: issue must be 1 to 8, memports and loaduse at least 1");
         if (!ras || !itlb || !dtlb || !l2Busy || !memBusy) throw std::runtime_error("xj-e2: ras, itlb, dtlb, l2busy and membusy must be at least 1");
     }
 };
@@ -108,6 +118,12 @@ public:
         uint64_t branches = 0, mispredicts = 0;
         uint64_t icAcc = 0, icMiss = 0, dcAcc = 0, dcMiss = 0, l2Acc = 0, l2Miss = 0;
         uint64_t tlbMiss = 0, snoops = 0;
+        // Cycles in which nothing issued, by what the next instruction
+        // waited for; and instructions that were ready in a cycle that had
+        // room but could not join it, by the rule that kept them out.
+        enum { W_FETCH, W_LOAD, W_DEP, W_UNIT, W_SERIAL, W_MEM, W_N };
+        enum { P_DEP, P_MEM, P_CTL, P_MUL, P_FP, P_TAKEN, P_SERIAL, P_N };
+        uint64_t wait[W_N] = {}, nopair[P_N] = {};
     };
 
     XjE2Config cfg;
@@ -156,30 +172,57 @@ public:
 
         // Issue.
         uint64_t t = base > c.fetchReady ? base : c.fetchReady;
-        for (int r : d.rs) if (r > 0 && c.ready[r] > t) t = c.ready[r];
+        int why = Stats::W_FETCH;
+        const bool alu = d.k == K_ALU;
+        bool late = false;  // the late ALU took an operand
+        for (int r : d.rs) {
+            if (r <= 0) continue;
+            uint64_t v = c.ready[r];
+            if (cfg.lateAlu && alu && c.fromFast[r] && v > 0) { v--; }
+            if (v > t) { t = v; why = c.fromLoad[r] ? Stats::W_LOAD : Stats::W_DEP; }
+        }
+        if (cfg.lateAlu && alu)
+            for (int r : d.rs) if (r > 0 && c.fromFast[r] && c.ready[r] > t) late = true;
         const unsigned lat = latency(d);
-        if (d.rd > 0 && c.ready[d.rd] > t + lat) t = c.ready[d.rd] - lat;  // writes in order
-        if (d.k == K_DIV && c.divFree > t) t = c.divFree;
-        if (d.k == K_FDIV && c.fdivFree > t) t = c.fdivFree;
+        if (d.rd > 0 && c.ready[d.rd] > t + lat) { t = c.ready[d.rd] - lat; why = Stats::W_DEP; }  // writes in order
+        if (d.k == K_DIV && c.divFree > t) { t = c.divFree; why = Stats::W_UNIT; }
+        if (d.k == K_FDIV && c.fdivFree > t) { t = c.fdivFree; why = Stats::W_UNIT; }
         if (serial(d.k)) {
             uint64_t drain = c.missDone;
             for (uint64_t v : c.ready) if (v > drain) drain = v;
-            if (drain > 0 && drain - 1 > t) t = drain - 1;
+            if (drain > 0 && drain - 1 > t) { t = drain - 1; why = Stats::W_SERIAL; }
         }
         if (t == c.last && !fresh && c.slot) {
-            bool pair = c.slot == 1 && c.prevPairable && !serial(d.k);
-            if (pair && d.rd > 0 && d.rd == c.prevRd) pair = false;
-            if (pair && c.prevRd > 0) for (int r : d.rs) if (r == c.prevRd) pair = false;
-            if (pair && (c.prevMem && mem(d.k))) pair = false;
-            if (pair && (c.prevCtl && ctl(d.k))) pair = false;
-            if (pair && (c.prevMul && mulc(d.k))) pair = false;
-            if (pair && (c.prevFp && fpc(d.k))) pair = false;
-            if (!pair) t = c.last + 1;
+            int no = -1;
+            if (c.slot >= cfg.issue) no = Stats::P_N;  // full
+            else if (c.gSerial || serial(d.k)) no = Stats::P_SERIAL;
+            else if (c.gTaken) no = Stats::P_TAKEN;
+            else if (d.rd > 0 && c.inGroup(d.rd)) no = Stats::P_DEP;
+            else {
+                for (int r : d.rs)
+                    if (r > 0 && c.inGroup(r) && !(cfg.lateAlu && alu && c.fromFast[r])) no = Stats::P_DEP;
+                if (no < 0 && mem(d.k) && c.gMem >= cfg.memPorts) no = Stats::P_MEM;
+                else if (no < 0 && ctl(d.k) && c.gCtl) no = Stats::P_CTL;
+                else if (no < 0 && mulc(d.k) && c.gMul) no = Stats::P_MUL;
+                else if (no < 0 && fpc(d.k) && c.gFp) no = Stats::P_FP;
+            }
+            if (no >= 0) {
+                if (no < Stats::P_N) c.st.nopair[no]++;
+                t = c.last + 1;
+            } else if (cfg.lateAlu && alu) {
+                for (int r : d.rs) if (r > 0 && c.inGroup(r)) late = true;
+            }
         }
+        if (t > c.last + 1 && !fresh) c.st.wait[why] += t - c.last - 1;
+        else if (t == c.last + 1 && !fresh && c.slot && c.slot < cfg.issue && (why == Stats::W_LOAD || why == Stats::W_DEP) &&
+                 c.fetchReady <= c.last)
+            c.st.nopair[Stats::P_DEP]++;  // its operand came from this cycle's group
+        const uint64_t tIssue = t;
 
         bool takenCtl = false;
         switch (d.k) {
-            case K_ALU: case K_MUL: case K_FPU: setReady(c, d.rd, t + lat); break;
+            case K_ALU: setReady(c, d.rd, t + lat + (late ? 1 : 0)); break;
+            case K_MUL: case K_FPU: setReady(c, d.rd, t + lat); break;
             case K_DIV: setReady(c, d.rd, t + lat); c.divFree = t + lat; break;
             case K_FDIV: setReady(c, d.rd, t + lat); c.fdivFree = t + lat; break;
             case K_LOAD: case K_STORE: case K_AMO: t = memory(c, id, p, d, t); break;
@@ -245,14 +288,21 @@ public:
             case K_XRET: refetch(c, t, cfg.mispredict); takenCtl = true; break;
             case K_SYS: break;
         }
+        if (t > tIssue && !fresh) c.st.wait[Stats::W_MEM] += t - tIssue;
         if (t == c.last && !fresh && c.slot) { c.slot++; c.st.pairs++; }
-        else { c.last = t; c.slot = 1; }
-        c.prevPairable = !serial(d.k) && !takenCtl;
-        c.prevRd = d.rd;
-        c.prevMem = mem(d.k);
-        c.prevCtl = ctl(d.k);
-        c.prevMul = mulc(d.k);
-        c.prevFp = fpc(d.k);
+        else { c.last = t; c.slot = 1; c.gN = 0; c.gMem = c.gCtl = c.gMul = c.gFp = 0; c.gSerial = c.gTaken = false; }
+        if (d.rd > 0 && c.gN < 8) c.gRd[c.gN++] = (int8_t)d.rd;
+        c.gMem += mem(d.k);
+        c.gCtl += ctl(d.k);
+        c.gMul += mulc(d.k);
+        c.gFp += fpc(d.k);
+        c.gSerial |= serial(d.k);
+        c.gTaken |= takenCtl && !(cfg.pairTaken && !c.lastMiss);
+        if (d.rd > 0) {
+            c.fromLoad[d.rd] = d.k == K_LOAD;
+            c.fromFast[d.rd] = (d.k == K_LOAD && !c.lastMiss) || (d.k == K_ALU && !late);
+        }
+        c.lastMiss = false;
         c.st.insts++;
         c.st.last = t;
         return t;
@@ -269,7 +319,7 @@ public:
         refetch(c, t, cfg.mispredict + 1);
         c.last = t;
         c.slot = 2;  // nothing pairs with a trap
-        c.prevPairable = false;
+        c.gSerial = true;  // nothing joins a trap's cycle
         c.st.traps++;
         c.st.last = t;
         return t;
@@ -289,7 +339,20 @@ public:
                  (unsigned long long)s.dcMiss, (unsigned long long)s.dcAcc, pct(s.dcMiss, s.dcAcc),
                  (unsigned long long)s.l2Miss, (unsigned long long)s.l2Acc, (unsigned long long)s.tlbMiss,
                  (unsigned long long)s.snoops, (unsigned long long)s.traps);
-        return b;
+        std::string r = b;
+        uint64_t idle = 0;
+        for (uint64_t w : s.wait) idle += w;
+        snprintf(b, sizeof b,
+                 "xj-e2 core %u: no issue %llu cycles: fetch %llu, load use %llu, dependence %llu, busy unit %llu, serialising %llu, memory %llu; "
+                 "not paired: dependence %llu, memory port %llu, branch %llu, mul/div %llu, FP %llu, after taken %llu, serialising %llu\n",
+                 id, (unsigned long long)idle, (unsigned long long)s.wait[Stats::W_FETCH], (unsigned long long)s.wait[Stats::W_LOAD],
+                 (unsigned long long)s.wait[Stats::W_DEP], (unsigned long long)s.wait[Stats::W_UNIT],
+                 (unsigned long long)s.wait[Stats::W_SERIAL], (unsigned long long)s.wait[Stats::W_MEM],
+                 (unsigned long long)s.nopair[Stats::P_DEP], (unsigned long long)s.nopair[Stats::P_MEM],
+                 (unsigned long long)s.nopair[Stats::P_CTL], (unsigned long long)s.nopair[Stats::P_MUL],
+                 (unsigned long long)s.nopair[Stats::P_FP], (unsigned long long)s.nopair[Stats::P_TAKEN],
+                 (unsigned long long)s.nopair[Stats::P_SERIAL]);
+        return r + b;
     }
 
 private:
@@ -411,11 +474,15 @@ private:
     struct Core {
         Cache ic, dc;
         uint64_t ready[64] = {};
+        bool fromLoad[64] = {}, fromFast[64] = {};  // who wrote each register last
+        // The instructions issued in cycle `last`.
+        int8_t gRd[8] = {};
+        unsigned gN = 0, gMem = 0, gCtl = 0, gMul = 0, gFp = 0;
+        bool gSerial = false, gTaken = false, lastMiss = false;
+        bool inGroup(int r) const { for (unsigned i = 0; i < gN; i++) if (gRd[i] == r) return true; return false; }
         uint64_t last = 0, fetchReady = 0, missDone = 0, divFree = 0, fdivFree = 0;
         uint64_t curLine = ~0ull;
         unsigned slot = 0;
-        int prevRd = -1;
-        bool prevPairable = false, prevMem = false, prevCtl = false, prevMul = false, prevFp = false;
         std::vector<uint8_t> pht;
         uint32_t ghr = 0;
         std::vector<Btb> btb;
@@ -430,6 +497,7 @@ private:
     static void setReady(Core& c, int r, uint64_t t) { if (r > 0) c.ready[r] = t; }
     void mispredict(Core& c, uint64_t t) {
         c.st.mispredicts++;
+        c.lastMiss = true;
         refetch(c, t, cfg.mispredict);
     }
     static void refetch(Core& c, uint64_t t, unsigned bubbles) {
@@ -544,7 +612,7 @@ private:
         if (x && (!needM || x->st >= 2)) {  // a hit
             c.dc.touch(x);
             if (needM) x->st = 3;
-            if (d.k == K_LOAD) setReady(c, d.rd, m + 1);
+            if (d.k == K_LOAD) setReady(c, d.rd, m + cfg.loadUse - 1);
             if (d.k == K_AMO) setReady(c, d.rd, m + 2);
             return t;
         }
@@ -567,6 +635,7 @@ private:
         x->st = needM ? 3 : excl ? 2 : 1;
         c.dc.touch(x);
         c.missDone = done;
+        c.lastMiss = true;  // a missed load's data comes late: no late-ALU shortcut
         if (d.k == K_LOAD) setReady(c, d.rd, done + 1);
         if (d.k == K_AMO) { setReady(c, d.rd, done + 2); t = done > t ? done : t; }  // AMOs wait for their line
         return t;
