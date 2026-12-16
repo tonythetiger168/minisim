@@ -343,9 +343,9 @@ instruction.
 | Part | Timing |
 | --- | --- |
 | Pipeline | IF1 IF2 ID EX MEM WB, in order; an instruction issues when it enters EX |
-| Dual issue | two a cycle unless the second reads or writes the first's destination, both access memory, both transfer control, both multiply/divide, both are floating point, either is serialising (CSR, FENCE, AMO, LR/SC, system), or the first is a taken control transfer |
+| Dual issue | two a cycle unless the second reads or writes the first's destination, both transfer control, both multiply/divide, both are floating point, or either is serialising (CSR, FENCE, AMO, LR/SC, system); two memory ports; a fetch queue lets an instruction issue with a correctly predicted taken branch before it |
 | Results | ALU 1 cycle (forwarding), load 2 (one bubble), MUL 3, DIV 20 (W 12, not pipelined), FADD/FMUL/FMA 4, other FP 2, FDIV.S 12, FDIV.D 19, FSQRT.S 14, FSQRT.D 26 (not pipelined) |
-| Branches | gshare 512 x 2 bits and a 64-entry BTB in IF1, 8-entry return stack; a wrong prediction costs 3 bubbles, a JAL the BTB missed 2 |
+| Branches | gshare 4096 x 2 bits and a 256-entry BTB in IF1, 8-entry return stack; a wrong prediction costs 3 bubbles, a JAL the BTB missed 2 |
 | Refetch | traps 4 bubbles; xRET, FENCE.I, SFENCE.VMA and CSR writes (not to the FP CSRs or the scratch registers) 3 |
 | TLBs | ITLB 8, DTLB 16 entries, fully associative, LRU; a miss walks the page table through the L2 |
 | L1 | I and D 32 KiB, 4 ways, 64-byte lines, true LRU; D write-back with MESI states; one outstanding miss, hits go on under it |
@@ -356,12 +356,13 @@ Every number is a setting: `-cpumodel xj-e2,l2kib=1024,memlat=150`. The
 keys are `l1kib l1ways l2kib l2ways l2banks l2lat l2busy memlat membusy
 snooplat dirtylat mmiolat mispredict bht btb ras itlb dtlb mullat divlat
 divwlat fplat fmisclat fdivs fdivd fsqrts fsqrtd`, and five for sizing the
-core that the E2 specification leaves at their defaults: `issue` (2,
-instructions a cycle), `memports` (1, memory accesses a cycle), `loaduse` (2,
+core: `issue` (2, instructions a cycle), `memports` (2, memory accesses a
+cycle), `loaduse` (2,
 cycles from a load hit to its use), `latealu` (0; 1: an ALU instruction may
 run in MEM, taking a load's or a same-cycle ALU result with no bubble, its
-own result a cycle later) and `pairtaken` (0; 1: issue past a correctly
-predicted taken branch in the same cycle, as a fetch queue allows).
+own result a cycle later) and `pairtaken` (1: issue past a correctly
+predicted taken branch in the same cycle, as the fetch queue allows; 0
+without one).
 
 With several harts, the one furthest behind always runs next, so the cores
 meet in the L2 in the order of their cycles, and a run is the same every

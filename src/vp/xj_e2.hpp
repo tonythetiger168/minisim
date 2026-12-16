@@ -14,13 +14,14 @@
 //  - Two instructions issue in one cycle when the second does not read or
 //    write the first's destination, they are not both memory accesses, not
 //    both control transfers, not both multiply/divide, not both floating
-//    point, neither is serialising (CSR, FENCE, AMO, LR/SC, system), and the
-//    first is not a taken control transfer.
+//    point, and neither is serialising (CSR, FENCE, AMO, LR/SC, system). Two
+//    memory ports; a fetch queue lets an instruction issue with a correctly
+//    predicted taken branch before it.
 //  - Results: ALU 1 cycle (full forwarding), load 2 (one bubble on load
 //    use), MUL 3, DIV 20 (W forms 12, not pipelined), FP add/mul/FMA 4,
 //    other FP 2, FDIV.S 12, FDIV.D 19, FSQRT.S 14, FSQRT.D 26 (not
 //    pipelined).
-//  - Branches: gshare (512 x 2 bits, 9 bits of history) and a 64-entry
+//  - Branches: gshare (4096 x 2 bits, 12 bits of history) and a 256-entry
 //    direct-mapped BTB in IF1, an 8-entry return stack. A wrong prediction
 //    resolved in EX costs 3 bubbles; a JAL the BTB missed is redirected in
 //    ID, 2 bubbles. Traps, xRET, FENCE.I, SFENCE.VMA and CSR writes that
@@ -56,7 +57,7 @@ struct XjE2Config {
     unsigned snoopLat = 4, dirtyLat = 8;
     unsigned mmioLat = 20;
     unsigned mispredict = 3;
-    unsigned bht = 512, btb = 64, ras = 8;
+    unsigned bht = 4096, btb = 256, ras = 8;
     unsigned itlb = 8, dtlb = 16;
     unsigned mulLat = 3, divLat = 20, divwLat = 12;
     unsigned fpLat = 4, fmiscLat = 2, fdivS = 12, fdivD = 19, fsqrtS = 14, fsqrtD = 26;
@@ -66,7 +67,7 @@ struct XjE2Config {
     // stage later, in MEM: it takes a load's or a same-cycle ALU result
     // with no bubble, and its own result is then a cycle later), and issue
     // past a correctly predicted taken branch in the same cycle.
-    unsigned issue = 2, memPorts = 1, loadUse = 2, lateAlu = 0, pairTaken = 0;
+    unsigned issue = 2, memPorts = 2, loadUse = 2, lateAlu = 0, pairTaken = 1;
 
     // "key=value": one setting by its name (lower case, as above).
     void set(const std::string& kv) {
