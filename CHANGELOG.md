@@ -7,6 +7,9 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Added
+- `mvplat -cpumodel xj-e2`: a cycle-accurate timing model of the Xianji-E2 cores (6-stage in-order dual issue, gshare/BTB/RAS, ITLB/DTLB, L1 I/D, a shared inclusive L2 with a directory, AXI4 memory) for RISC-V harts. Up to 8 cores run in the order of their cycles, the same every run; `mcycle` and `mtime` follow the model. `-cpumodel-from N` times only after N instructions, `-cpumodel-stats FILE` writes per-core counts. A 4-core Ubuntu kernel boots to `/init` under the model in about 40 s (docs/VPLAT.md).
+
 ### Fixed
 - A cast to a signed type of an unsigned operation of the same width is signed again: `int'(u % 31) - k` under a divide, `>>>`, `%` or `<` worked as an unsigned value, so `(64 * (int'($urandom % 31) - 15)) / 100` gave 42949665 instead of -7 (6.24.1, 11.8.1, `6.24.1-cast-signed-operation`). The IR_Receiver testbench of the SoC IP portfolio hung on it.
 - A `fork ... join_none` in a loop body again sees its own pass's automatic class handle, string or real (0.1.1 regression: every process saw the last pass's handle), and now also its own unpacked struct (9.3.2, 6.21, `9.3.2-fork-loop-automatic-types`).

@@ -330,6 +330,47 @@ DMA wrote only after `FENCE.I`.
 0). One `rtl` device per platform. `MVPLAT_MSIM` (or `msim_path` in the
 device) names the simulator when it is not on `PATH`.
 
+## A cycle-accurate core model: xj-e2
+
+`-cpumodel xj-e2` times every instruction with a model of the Xianji-E2
+cores (the BMC core of the Xuanji SoC): the interpreter still does what each
+instruction does, and the model (`src/vp/xj_e2.hpp`) decides the cycle it
+issues in. `mcycle`, `cycle` and, through the CLINT, `mtime` follow that
+cycle, so the software sees the core's real time. The rules are the E2
+timing specification; the core's RTL is compared with them instruction by
+instruction.
+
+| Part | Timing |
+| --- | --- |
+| Pipeline | IF1 IF2 ID EX MEM WB, in order; an instruction issues when it enters EX |
+| Dual issue | two a cycle unless the second reads or writes the first's destination, both access memory, both transfer control, both multiply/divide, both are floating point, either is serialising (CSR, FENCE, AMO, LR/SC, system), or the first is a taken control transfer |
+| Results | ALU 1 cycle (forwarding), load 2 (one bubble), MUL 3, DIV 20 (W 12, not pipelined), FADD/FMUL/FMA 4, other FP 2, FDIV.S 12, FDIV.D 19, FSQRT.S 14, FSQRT.D 26 (not pipelined) |
+| Branches | gshare 512 x 2 bits and a 64-entry BTB in IF1, 8-entry return stack; a wrong prediction costs 3 bubbles, a JAL the BTB missed 2 |
+| Refetch | traps 4 bubbles; xRET, FENCE.I, SFENCE.VMA and CSR writes (not to the FP CSRs or the scratch registers) 3 |
+| TLBs | ITLB 8, DTLB 16 entries, fully associative, LRU; a miss walks the page table through the L2 |
+| L1 | I and D 32 KiB, 4 ways, 64-byte lines, true LRU; D write-back with MESI states; one outstanding miss, hits go on under it |
+| L2 | shared, inclusive, 512 KiB, 8 ways, 4 banks busy 2 cycles an access, 12 cycles to data; a directory of the L1 copies; another core giving up a line adds 4 cycles (8 if dirty) |
+| Memory | one AXI4 port busy 8 cycles a line, 120 cycles to data; devices 20 cycles, uncached |
+
+Every number is a setting: `-cpumodel xj-e2,l2kib=1024,memlat=150`. The
+keys are `l1kib l1ways l2kib l2ways l2banks l2lat l2busy memlat membusy
+snooplat dirtylat mmiolat mispredict bht btb ras itlb dtlb mullat divlat
+divwlat fplat fmisclat fdivs fdivd fsqrts fsqrtd`.
+
+With several harts, the one furthest behind always runs next, so the cores
+meet in the L2 in the order of their cycles, and a run is the same every
+time. A hart in WFI keeps its cycle; another hart's interrupt wakes it at
+that hart's cycle. Every hart is interpreted (no translation): about 14
+MIPS, so a 4-core Ubuntu kernel boots to `/init` and powers off in about 40
+s. `-cpumodel-from N` runs the first N instructions (all harts together) as
+usual and times the rest: boot fast, then time the workload.
+`-cpumodel-stats FILE` writes each core's cycles, instructions, pairs,
+branch mispredictions, cache and TLB misses and snoops.
+
+`tests/vplat/xje2.c` checks the model against cycle counts worked out by
+hand from the table (dual issue, forwarding, load use, MUL, FADD, L2 and
+memory latency).
+
 ## Booting an operating system
 
 mvplat boots firmware and a kernel the way QEMU's `virt` board does, with the
@@ -1158,7 +1199,9 @@ checkpoints.
   offload, or multiqueue. Disk images are raw (no qcow2). The `user` network
   answers ARP and ping only; there is no NAT to the host or a TAP back end.
 - No hardware triggers, no Smepmp (`mseccfg`).
-- One instruction per cycle: no pipeline or cache timing model.
+- One instruction per cycle unless `-cpumodel xj-e2` (the Xianji-E2 cores); no
+  timing model of other cores. `-cpumodel` does not go with `-mt`, and times
+  RISC-V harts only.
 - No Spike or QEMU back end yet (Spike is BSD-licensed and could be linked;
   QEMU is GPL and could only run as a separate program).
 - One `rtl` window per platform, AXI4-Lite only (no AXI4 bursts, no
