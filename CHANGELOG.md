@@ -8,6 +8,7 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Fixed
+- A cast to a signed type of an unsigned operation of the same width is signed again: `int'(u % 31) - k` under a divide, `>>>`, `%` or `<` worked as an unsigned value, so `(64 * (int'($urandom % 31) - 15)) / 100` gave 42949665 instead of -7 (6.24.1, 11.8.1, `6.24.1-cast-signed-operation`). The IR_Receiver testbench of the SoC IP portfolio hung on it.
 - A `fork ... join_none` in a loop body again sees its own pass's automatic class handle, string or real (0.1.1 regression: every process saw the last pass's handle), and now also its own unpacked struct (9.3.2, 6.21, `9.3.2-fork-loop-automatic-types`).
 - msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
 
