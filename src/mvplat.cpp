@@ -117,6 +117,13 @@ void usage() {
         "                     fastest for an SMP OS)\n"
         "  -parallel          harts run in parallel rounds on several threads, with\n"
         "                     write buffers (another interleaving; also with -threads)\n"
+        "  -cpumodel xj-e2[,KEY=VALUE...]  time every instruction with a cycle-accurate model\n"
+        "                     of the Xianji-E2 cores (6-stage in-order dual issue, L1 I/D,\n"
+        "                     shared L2 with a directory; docs/VPLAT.md lists the KEYs);\n"
+        "                     the harts are interpreted, one at a time\n"
+        "  -cpumodel-from N   ... only once the harts have run N instructions in all\n"
+        "                     (boot fast, then time the workload)\n"
+        "  -cpumodel-stats FILE  the model's per-core counts at the end ('-': standard error)\n"
         "  -mt                each hart on a thread of its own, at once, storing to memory\n"
         "                     directly and translated, as QEMU's MTTCG: the fastest for\n"
         "                     harts that compute in parallel; a run is not the same twice\n"
@@ -177,6 +184,8 @@ struct Options {
     double mhz = 0;
     bool map = false, quiet = false, nojit = false, mte = false, serial = false, parallel = false, threadsGiven = false, mt = false;
     bool haveInput = false, stdinInput = false;
+    std::string cpuModel, cpuModelStats;  // -cpumodel, -cpumodel-stats
+    long long cpuModelFrom = 0;
     std::vector<std::pair<double, std::string>> inputAt;
     std::vector<std::pair<double, std::string>> keysAt;  // x86-64: typed on the PS/2 keyboard
     std::vector<std::string> sata;  // x86-64: disks on the SATA (AHCI) controller
@@ -348,6 +357,22 @@ void build(Machine& m, const json::Value& pl, const fs::path& dir, const Options
     // another), so turns go 10 times as far between them by default.
     // With -mt a hart sees another's interrupt within a slice (10000 cycles),
     // so the quantum only paces the devices and can be longer still.
+    if (!o.cpuModel.empty()) {
+        // "xj-e2" and settings after commas.
+        std::string spec = o.cpuModel, name = spec.substr(0, spec.find(','));
+        if (name != "xj-e2") throw std::runtime_error("-cpumodel: no model '" + name + "' (there is xj-e2)");
+        if (m.mt) throw std::runtime_error("-cpumodel and -mt do not go together: the model times the harts one at a time");
+        m.cpuModel = std::make_unique<XjE2>();
+        for (size_t c = spec.find(','); c != std::string::npos;) {
+            size_t e = spec.find(',', c + 1);
+            m.cpuModel->cfg.set(spec.substr(c + 1, e == std::string::npos ? std::string::npos : e - c - 1));
+            c = e;
+        }
+        m.cpuModel->init(nh);
+        Machine* mp = &m;
+        m.cpuModel->phys = [mp](uint64_t pa, unsigned n) -> const uint8_t* { return mp->memSpan(pa, n, false); };
+        m.cpuModelFrom = (uint64_t)o.cpuModelFrom;
+    }
     m.quantum = pl.get("quantum") ? pl.get("quantum")->u64() : m.mt ? 1000000 : m.serial ? 10000 : 1000;
     if (o.quantum > 0) m.quantum = (uint64_t)o.quantum;
     if (!m.quantum) throw std::runtime_error("the quantum must be at least one cycle");
@@ -781,6 +806,9 @@ int main(int argc, char** argv) {
         else if (s == "-serial") o.serial = true;
         else if (s == "-parallel") o.parallel = true;
         else if (s == "-mt") o.mt = true;
+        else if (s == "-cpumodel") o.cpuModel = next("a model (xj-e2)");
+        else if (s == "-cpumodel-from") o.cpuModelFrom = integer("a number of instructions");
+        else if (s == "-cpumodel-stats") o.cpuModelStats = next("a file");
         else if (!s.empty() && s[0] == '-') {
             int used = 0;
             try {
@@ -913,6 +941,13 @@ int main(int argc, char** argv) {
     } catch (std::exception& e) {
         std::cerr << "mvplat: " << e.what() << "\n";
         return 2;
+    }
+    if (m.cpuModel && (!o.cpuModelStats.empty() || !o.quiet)) {
+        FILE* f = o.cpuModelStats.empty() || o.cpuModelStats == "-" ? stderr : fopen(o.cpuModelStats.c_str(), "w");
+        if (!f) { std::cerr << "mvplat: cannot write " << o.cpuModelStats << "\n"; return 2; }
+        if (!m.cpuModelOn()) fprintf(f, "xj-e2: never turned on (the harts ran %s instructions in all)\n", "fewer than -cpumodel-from");
+        else for (unsigned i = 0; i < m.cpuModel->cores(); i++) fputs(m.cpuModel->report(i).c_str(), f);
+        if (f != stderr) fclose(f);
     }
     if (!o.quiet) {
         uint64_t n = 0;

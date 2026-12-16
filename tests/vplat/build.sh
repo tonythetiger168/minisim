@@ -16,6 +16,9 @@ CC64="${CLANG:-clang} --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 -m
 for p in hello irq smp virtio svpbmt jit smc gpu3d; do
   $CC64 crt0.S $p.c -o "$out/${p}64.elf"
 done
+# Micro-benchmarks for the xj-e2 timing model (mvplat -cpumodel xj-e2): F and D too.
+${CLANG:-clang} --target=riscv64-unknown-elf -march=rv64imafdc -mabi=lp64 -mcmodel=medany -O2 -g0 -nostdlib -ffreestanding \
+  -fuse-ld=lld -Wl,-T,link.ld -Wl,--build-id=none -static crt0.S xje2.c -o "$out/xje2.elf"
 # smp.c for four harts on host threads (mvplat -mt): it waits for all four.
 $CC64 -DNHARTS=4 crt0.S smp.c -o "$out/smpmt64.elf"
 # The V extension: vkern.c's loops scalar and vectorized by clang (vec),

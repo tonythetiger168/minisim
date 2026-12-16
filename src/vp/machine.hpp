@@ -37,6 +37,7 @@
 #include "jit.hpp"
 #include "parallel.hpp"
 #include "rv32.hpp"
+#include "xj_e2.hpp"
 
 namespace vp {
 
@@ -94,6 +95,14 @@ public:
     // Faster on several cores; a run is not the same twice.
     bool mt = false;
     uint64_t mtSlice = 10000;  // -mt: cycles a hart runs between looks at its interrupts
+    // -cpumodel xj-e2: a cycle-accurate timing model of the cores (xj_e2.hpp)
+    // decides each instruction's cycle. It takes over once the harts have
+    // run cpuModelFrom instructions in all (until then they run as before,
+    // translated); from then on every hart is interpreted, one at a time,
+    // the one furthest behind first (runTimed).
+    std::unique_ptr<XjE2> cpuModel;
+    uint64_t cpuModelFrom = 0;
+    bool cpuModelOn() const { return tmOn_; }
 
     // Debugger state.
     std::set<uint64_t> breakpoints;
@@ -239,6 +248,7 @@ public:
     void run() {
         if (dbg) { dbg->stopped(0); }
         while (!exit_) {
+            cpuModelCheck();
             uint64_t end = gcycle_ + quantum;
             uint64_t ev = nextEventCycle();
             // One hart and no device that keeps time of its own: nothing
@@ -267,6 +277,7 @@ public:
                 break;
             }
             if (harts.size() == 1) runOne(*harts[0], end);
+            else if (tmOn_) runTimed(end);
             else if (mt) runMt(end);
             else if (serial) runSerial(end);
             else runRound(end);
@@ -2885,6 +2896,7 @@ private:
     std::vector<std::unique_ptr<Jit>> jits_;  // by hart id, made on first use
     std::unique_ptr<Jit> pgShared_;           // -serial: paged code, for every hart (jitForPg)
     std::atomic<bool> irqDirty_{false};
+    bool tmOn_ = false;  // the timing model times the harts (cpuModelCheck)
     std::mutex devMu_;  // -mt: devices, HTIF and the interrupt lines, one hart at a time
     std::mutex amoMu_;
     std::mutex jitMu_;  // -mt: the shared translator's tables and buffer (jitRunPg, jitSync)
@@ -3123,6 +3135,64 @@ private:
 #endif
     }
 
+    // The cycle after an instruction: the timing model's issue cycle, or one
+    // more without it.
+    void tick(Hart& h, const XjE2::Pre& p, uint64_t npc) {
+        if (tmOn_) { if (p.insn) h.cycle = cpuModel->retire(h.id, p, npc); }  // insn 0: timed already (a CSR)
+        else h.cycle++;
+    }
+    // ... after an exception or an interrupt was taken.
+    void trapTick(Hart& h) {
+        if (tmOn_) h.cycle = cpuModel->trap(h.id, h.cycle);
+        else h.cycle++;
+    }
+    // Turn the timing model on once the harts have run cpuModelFrom
+    // instructions (checked between quanta).
+    void cpuModelCheck() {
+        if (!cpuModel || tmOn_) return;
+        uint64_t n = 0;
+        for (auto& h : harts) n += h->instret;
+        if (n < cpuModelFrom) return;
+        if (cpuModel->cores() != harts.size()) cpuModel->init((unsigned)harts.size());
+        for (auto& h : harts) cpuModel->attach(h->id, h->cycle);
+        tmOn_ = true;
+    }
+    // Several harts under the timing model: always the one furthest behind
+    // runs (to its next cycle), so the cores meet in the shared L2 in the
+    // order of their cycles. Stores go to memory directly, as with -serial.
+    void runTimed(uint64_t end) {
+        // A hart in WFI keeps its cycle while it waits; another hart's
+        // interrupt (an IPI) wakes it at that hart's cycle.
+        auto irqs = [&](uint64_t now) {
+            std::vector<uint8_t> was(harts.size());
+            for (size_t i = 0; i < harts.size(); i++) was[i] = harts[i]->wfi;
+            updateIrqs();
+            for (size_t i = 0; i < harts.size(); i++)
+                if (was[i] && !harts[i]->wfi && harts[i]->cycle < now) harts[i]->cycle = now;
+        };
+        for (;;) {
+            Hart* b = nullptr;
+            for (auto& hp : harts) {
+                Hart& h = *hp;
+                if (!h.wfi && h.cycle < end && (!b || h.cycle < b->cycle)) b = &h;
+            }
+            if (!b || exit_) break;
+            if (irqDirty_) irqs(b->cycle);
+            Stop s = exec(*b, b->cycle + 1);
+            flushTrace();
+            if (irqDirty_) irqs(b->cycle);
+            if (s == Stop::Pending) {
+                if (!cosim) throw std::runtime_error("internal: an access is pending with no bridge to service it");
+                stall(*b, cosim->service(b->cycle * cycle_ps));
+                continue;
+            }
+            if (s == Stop::Break) breakHart(*b);
+            if (cut_ < end) end = cut_;
+        }
+        for (auto& hp : harts)
+            if (hp->wfi && hp->cycle < end) hp->cycle = end;
+    }
+
     // Several harts: rounds of a parallel phase and an ordered phase.
     void runRound(uint64_t end) {
         for (;;) {
@@ -3174,7 +3244,7 @@ private:
 
 // ------------------------------------------------------------------ exec
 inline Stop Machine::exec(Hart& h, uint64_t endq) {
-    const bool slow = trace || profile || !breakpoints.empty() || h.stepping || !watches.empty();
+    const bool slow = trace || profile || !breakpoints.empty() || h.stepping || !watches.empty() || tmOn_;
     uint64_t* x = h.x;
     const bool rv64 = h.rv64;
     for (;;) {
@@ -3182,7 +3252,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
         if (h.cycle >= end) break;
         if (exit_) return Stop::Exit;
         if (h.mip & h.mie) {
-            interrupt(h);
+            if (interrupt(h) && tmOn_) trapTick(h);
         }
         if (h.wfi) { h.cycle = end; return Stop::Budget; }
         if (!slow && !h.par && !irqDirty_ && turboReady(h)) {
@@ -3216,7 +3286,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             } else {
                 uint64_t tv;
                 uint32_t dummy = 0;
-                if (uint32_t c = fetchXlat(h, pc, dummy, tv, false, 2, &fa)) { trap(h, c, tv, false); h.cycle++; continue; }
+                if (uint32_t c = fetchXlat(h, pc, dummy, tv, false, 2, &fa)) { trap(h, c, tv, false); trapTick(h); continue; }
             }
         }
         const bool edge = fx && (pc & 0xfff) == 0xffe;
@@ -3227,16 +3297,16 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             if (fx) {
                 // a page only partly executable: the second halfword too
                 if (!recorded && len == 4 && !pmpAllows(h, fa + 2, 2, PMP_X, h.priv)) {
-                    trap(h, 1, h.ax(pc + 2), false); h.cycle++; continue;
+                    trap(h, 1, h.ax(pc + 2), false); trapTick(h); continue;
                 }
             } else if ((h.priv != 3 || h.pmpLock) && !bareExecOk(h, pc, len)) {
-                trap(h, 1, pc, false); h.cycle++; continue;
+                trap(h, 1, pc, false); trapTick(h); continue;
             }
         } else {
             if (fx) {
                 uint64_t tv;
                 raw = 0;
-                if (uint32_t c = fetchXlat(h, pc, raw, tv, true, 0)) { trap(h, c, tv, false); h.cycle++; continue; }
+                if (uint32_t c = fetchXlat(h, pc, raw, tv, true, 0)) { trap(h, c, tv, false); trapTick(h); continue; }
             } else {
                 uint64_t lo;
                 Acc r;
@@ -3263,15 +3333,15 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                 if (r == Acc::Ok && (h.priv != 3 || h.pmpLock) &&
                     !pmpAllows(h, pc, (raw & 3) == 3 ? 4 : 2, PMP_X, h.priv))
                     r = Acc::Fault;
-                if (r != Acc::Ok) { trap(h, 1, pc, false); h.cycle++; continue; }
-                if ((pc & 1)) { trap(h, 0, pc, false); h.cycle++; continue; }
+                if (r != Acc::Ok) { trap(h, 1, pc, false); trapTick(h); continue; }
+                if ((pc & 1)) { trap(h, 0, pc, false); trapTick(h); continue; }
             }
             if ((raw & 3) == 3) { insn = raw; len = 4; }
             else {
                 raw &= 0xffff;
                 len = 2;
                 insn = rvc::expand(raw, rv64);
-                if (!insn) { trap(h, 2, raw, false); h.cycle++; continue; }
+                if (!insn) { trap(h, 2, raw, false); trapTick(h); continue; }
             }
             dce.pc = edge ? ~0ull : tag; dce.insn = insn; dce.raw = raw; dce.len = (uint8_t)len; dce.xlat = fx;
             dce.op = insn & 0x7f; dce.rd = (insn >> 7) & 31; dce.f3 = (insn >> 12) & 7;
@@ -3290,6 +3360,14 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
 
         uint64_t npc = h.ax(pc + len);
         uint32_t op = dce.op, rd = dce.rd, f3 = dce.f3, rs1 = dce.rs1, rs2 = dce.rs2, f7 = dce.f7;
+        XjE2::Pre tmPre;
+        if (tmOn_) {
+            tmPre.pc = pc; tmPre.insn = insn; tmPre.len = (uint8_t)len; tmPre.base = x[rs1];
+            tmPre.priv = h.priv; tmPre.mstatus = h.mstatus; tmPre.satp = h.satp; tmPre.now = h.cycle;
+            // A CSR instruction is timed first: mcycle and cycle read the
+            // cycle it issues in.
+            if (op == 0x73 && f3) { h.cycle = cpuModel->retire(h.id, tmPre, npc); tmPre.insn = 0; }
+        }
         int64_t immI = (int32_t)insn >> 20;
         int cls = C_ALU;
         int wrd = -1;          // register written, for the trace
@@ -3305,7 +3383,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
 #define W(v) ((uint64_t)(int64_t)(int32_t)(uint32_t)(v))
 // FD: write the floating-point register rd, and mark the FP state dirty.
 #define FD(v) do { uint64_t _v = (v); h.f[rd] = _v; h.mstatus |= MSTATUS_FS; wrd = 32 + (int)rd; wval = _v; } while (0)
-#define TRAP(c, t) do { trap(h, (c), (t), false); h.cycle++; goto next_insn; } while (0)
+#define TRAP(c, t) do { trap(h, (c), (t), false); trapTick(h); goto next_insn; } while (0)
 #define ILLEGAL() TRAP(2, len == 4 ? insn : raw)
 #define MEMFAIL(r, cause, a) do { if ((r) == Acc::Pending) return Stop::Pending; TRAP((r) == Acc::PageFault ? (cause) + 8 : (cause), faultVa(h, a)); } while (0)
 
@@ -3921,7 +3999,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                     if (insn == 0x10500073) {                          // WFI
                         if (h.priv == 0 || (h.priv == 1 && (h.mstatus & MSTATUS_TW))) ILLEGAL();
                         h.pc = npc;
-                        h.cycle++;
+                        tick(h, tmPre, npc);
                         h.instret++;
                         if (!(h.mip & h.mie)) { h.wfi = true; }
                         if (slow) finishSlow(h, pc, cls, -1, 0, false, 0, 0, false, 0);
@@ -3968,7 +4046,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
 #undef MEMFAIL
         x[0] = 0;
         h.pc = npc;
-        h.cycle++;
+        tick(h, tmPre, npc);
         h.instret++;
         if (slow) {
             finishSlow(h, pc, cls, wrd, wval, memAcc, memA, memV, memW, memN);
