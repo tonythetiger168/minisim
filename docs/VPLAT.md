@@ -364,6 +364,18 @@ own result a cycle later) and `pairtaken` (1: issue past a correctly
 predicted taken branch in the same cycle, as the fetch queue allows; 0
 without one).
 
+More settings for sizing it: `bp` (the conditional-branch direction
+predictor: 0 bimodal, 1 gshare, the default, 2 tournament of the two with a
+chooser, 3 TAGE with a bimodal base and four tagged tables of `tage`
+entries, histories 5, 11, 22 and 44), `loop` (1: a 16-entry loop predictor
+that overrides on a confident trip count), `itc` (an indirect-jump target
+cache of that many entries by pc and global history; 0 none), `ras` (0
+turns the return stack off), and an L1 D prefetcher: `prefetch` (0 none, 1
+next line on a miss and on the first use of a prefetched line, 2 stride by
+pc), `pfdegree` lines ahead and `pfqueue` prefetches in flight, never across
+a 4 KiB page. The statistics then add the conditional, return and indirect
+mispredictions and the prefetches issued, used and late.
+
 With several harts, the one furthest behind always runs next, so the cores
 meet in the L2 in the order of their cycles, and a run is the same every
 time. A hart in WFI keeps its cycle; another hart's interrupt wakes it at
