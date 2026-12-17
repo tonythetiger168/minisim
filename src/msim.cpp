@@ -4356,6 +4356,22 @@ static int msimMain(int argc, char** argv) {
     std::atexit([] { g_framesDead = true; });   // before the kernel's waiting processes are destroyed
     { void* fr[1]; (void)backtrace(fr, 1); }   // backtrace() loads libgcc on its first call: not inside the handler
     static uintptr_t mainSp; { int here; mainSp = (uintptr_t)&here; }
+    // A design that asks for more memory than there is (new[n] or a queue
+    // with a huge n, often an unconstrained random size) is a run-time
+    // error at its line, not an internal crash.
+    std::set_terminate([] {
+        if (auto e = std::current_exception()) {
+            try { std::rethrow_exception(e); }
+            catch (const std::bad_alloc&) {
+                std::cout.flush();
+                std::string w = "msim: error: out of memory" + runLocStr() +
+                                ": the design asked for more memory than there is (a huge new[] or queue size?)\n";
+                (void)!write(2, w.data(), w.size());
+                _exit(1);
+            } catch (...) {}
+        }
+        std::abort();
+    });
     struct sigaction sa{};
     sa.sa_flags = SA_SIGINFO;
     sa.sa_sigaction = [](int sig, siginfo_t* si, void* uc) {   // say where, then stop

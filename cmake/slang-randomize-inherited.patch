@@ -1,0 +1,25 @@
+diff --git a/source/ast/builtins/MiscSystemFuncs.cpp b/source/ast/builtins/MiscSystemFuncs.cpp
+index 50b3f80..7c8bb71 100644
+--- a/source/ast/builtins/MiscSystemFuncs.cpp
++++ b/source/ast/builtins/MiscSystemFuncs.cpp
+@@ -160,8 +160,19 @@ public:
+                 return comp.getErrorType();
+             }
+ 
++            // Any property of the object, inherited ones included (18.11).
+             auto sym = arg->getSymbolReference();
+-            if (!sym || sym->kind != SymbolKind::ClassProperty || sym->getParentScope() != ct) {
++            bool member = false;
++            if (sym && sym->kind == SymbolKind::ClassProperty) {
++                auto c = &ct->asSymbol().as<ClassType>();
++                while (c && !member) {
++                    member = sym->getParentScope() == static_cast<const Scope*>(c);
++                    auto base = c->getBaseClass();
++                    c = base && base->isClass() ? &base->getCanonicalType().as<ClassType>()
++                                                : nullptr;
++                }
++            }
++            if (!member) {
+                 context.addDiag(diag::ExpectedClassPropertyName, arg->sourceRange);
+                 return comp.getErrorType();
+             }

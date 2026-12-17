@@ -25,8 +25,10 @@ added to the built-in error patterns). Text after ``@pass=`` / ``@fail=``
 runs to the end of the line.
 
 A run passes when the simulator exits 0, no line matches an error pattern
-(UVM_ERROR / UVM_FATAL counts above zero, ``Error-``, ``*E,``, ``** Error``,
-``$fatal``), and the @pass / @expect checks hold. Each run gets its own
+(UVM_ERROR / UVM_FATAL counts above zero, a UVM_ERROR or UVM_FATAL report,
+``Error-``, ``*E,``, ``** Error``, ``ERROR:`` / ``Error:`` / ``FATAL:`` in any
+case, ``TEST FAILED``, ``$fatal``, and msim's "stopped by -maxtime ... events
+still pending"), and the @pass / @expect checks hold. Each run gets its own
 directory with ``cmd.sh`` and ``sim.log``. Results go to ``results.json``,
 ``junit.xml`` and ``report.html`` in the output directory, and failures are
 grouped by their first error line. Exit status: 0 all passed, 1 some failed,
@@ -86,12 +88,14 @@ VERSION = "0.1.1"
 
 # Lines that mean a failure even when the simulator exits 0.
 ERROR_PATTERNS = [
-    r"^UVM_(ERROR|FATAL)\s*:\s*[1-9]",   # UVM report summary counts
-    r"^UVM_FATAL\b",                     # a fatal message itself
+    r"^[ \t]*UVM_(ERROR|FATAL)\s*:\s*0*[1-9]",  # nonzero UVM totals
+    r"^[ \t]*UVM_FATAL\b(?![ \t]*:)",           # fatal report, not a zero total
+    r"^[ \t]*UVM_ERROR[ \t]+(?:.*[ \t]+)?@[ \t]*[^:\r\n]+:[^\r\n]*\[[^\]\r\n]+\]",  # UVM error report
     r"^Error-\[",                        # VCS
     r"^\*E,",                            # Xcelium
     r"^\*\* (Error|Fatal)",              # Questa
-    r"^(Error|Fatal):",                  # Questa / generic
+    r"^(?i:error|fatal)\s*:",            # Questa / generic, and a testbench's own ERROR: lines
+    r"\b(?i:test\s+failed)\b",          # a self-checking testbench's verdict line
     r"\$fatal\b",
     r"^msim: .*(error|cannot)",
 ]
@@ -299,10 +303,20 @@ def applies(test, key, sim):
     return key in test.opts and (not sims or sim in sims.split(","))
 
 
+MSIM_CUTOFF_RX = re.compile(r"^msim: stopped by -maxtime\b.*\bevents still pending\b")
+
+
 def check(test, args, rc, out_lines, err_lines, timed_out, sim="msim"):
     """Return (status, reason) for one run, before @xfail is applied."""
     if timed_out:
         return "fail", "timeout"
+    want = int(test.opts["exit"]) if applies(test, "exit", sim) else 0
+    # This diagnostic is control-plane stderr, not part of a golden stdout oracle.
+    # A test can still deliberately exercise the simulator's strict cutoff status.
+    if sim == "msim" and not (want == 4 and rc == 4):
+        for line in err_lines:
+            if MSIM_CUTOFF_RX.search(line):
+                return "fail", line.strip()
     # With @expect the expected output is the oracle, so the built-in error
     # patterns (which would flag an expected "Error:" line) are not used.
     # One compiled alternation instead of a search per pattern per line: a
@@ -316,7 +330,6 @@ def check(test, args, rc, out_lines, err_lines, timed_out, sim="msim"):
         for l in out_lines + err_lines:
             if search(l):
                 return "fail", l.strip()
-    want = int(test.opts["exit"]) if applies(test, "exit", sim) else 0
     if rc != want:
         last = next((l.strip() for l in reversed(err_lines) if l.strip()), "")
         return "fail", f"exit status {rc}" + (f" (expected {want})" if want else "") + (f": {last}" if last else "")
