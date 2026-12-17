@@ -375,6 +375,19 @@ next line on a miss and on the first use of a prefetched line, 2 stride by
 pc), `pfdegree` lines ahead and `pfqueue` prefetches in flight, never across
 a 4 KiB page. The statistics then add the conditional, return and indirect
 mispredictions and the prefetches issued, used and late.
+`cascade` (1: an ALU instruction or a branch issues in the same cycle as the
+ALU instruction it depends on, two ALUs in series in EX; a cascaded result is
+not cascaded again) and `brpair` (1: two control transfers in a cycle, a
+second branch unit) fill more of the second issue slot.
+`stlate` (1: a store reads its data in MEM, so it may issue with the
+instruction that makes it), `agucascade` (1: a load's or store's base may
+come from an ALU instruction in the same cycle), `fuse` (1: macro-op fusion
+in ID of LUI+ADDI(W), AUIPC+ADDI/load/JALR, SLLI+SRLI, SLLI+ADD and
+ADD/ADDI+load through one register, the pair taking one issue slot) and
+`sfb` (1: a short forward branch over one ALU instruction becomes a
+predicated operation, never mispredicted, as compilers emit with
+`-mtune=sifive-7-series`) go further. The statistics count fused pairs and
+predicated branches.
 
 With several harts, the one furthest behind always runs next, so the cores
 meet in the L2 in the order of their cycles, and a run is the same every

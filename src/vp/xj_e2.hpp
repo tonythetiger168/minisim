@@ -47,6 +47,8 @@
 #include <string>
 #include <vector>
 
+#include "rv32.hpp"  // rvc::expand
+
 namespace vp {
 
 struct XjE2Config {
@@ -83,6 +85,24 @@ struct XjE2Config {
     // An indirect target cache for JALR that is not a return: itc entries
     // by pc xor the global history (0: none, the BTB's last target only).
     unsigned itc = 0;
+    // cascade: an ALU instruction or a branch may issue in the same cycle
+    // as the ALU instruction it depends on (two ALUs in series in EX, as
+    // in the cascaded ALUs of some dual-issue cores).
+    unsigned cascade = 0;
+    // brpair: two control transfers in one cycle (a second branch unit).
+    unsigned brPair = 0;
+    // stlate: a store reads its data register in MEM, a cycle after issue
+    // (it may issue with, or a cycle before, the instruction that makes it).
+    // agucascade: a load's or store's base may come from an ALU
+    // instruction in the same cycle (ALU then AGU in series).
+    // fuse: macro-op fusion in ID of common pairs into one issue slot:
+    // LUI+ADDI(W), AUIPC+ADDI/load/JALR, SLLI+SRLI (zero-extend), SLLI+ADD
+    // (scaled index), ADD/ADDI+load (indexed load), all through one rd.
+    unsigned stLate = 0, aguCascade = 0, fuse = 0;
+    // sfb: a short forward branch, over one ALU instruction, becomes a
+    // predicated operation in ID (as SiFive's 7 series does): never
+    // mispredicted, and the next instruction can pair after it.
+    unsigned sfb = 0;
 
     // "key=value": one setting by its name (lower case, as above).
     void set(const std::string& kv) {
@@ -100,7 +120,7 @@ struct XjE2Config {
                         {"fdivd", &fdivD}, {"fsqrts", &fsqrtS}, {"fsqrtd", &fsqrtD},
                         {"issue", &issue}, {"memports", &memPorts}, {"loaduse", &loadUse}, {"latealu", &lateAlu},
                         {"pairtaken", &pairTaken}, {"prefetch", &prefetch}, {"pfdegree", &pfDegree}, {"pfqueue", &pfQueue},
-                        {"bp", &bp}, {"tage", &tage}, {"loop", &loop}, {"itc", &itc}};
+                        {"bp", &bp}, {"tage", &tage}, {"loop", &loop}, {"itc", &itc}, {"cascade", &cascade}, {"brpair", &brPair}, {"stlate", &stLate}, {"agucascade", &aguCascade}, {"fuse", &fuse}, {"sfb", &sfb}};
         for (const F& f : fs)
             if (k == f.n) {
                 char* end = nullptr;
@@ -137,7 +157,7 @@ public:
         uint64_t branches = 0, mispredicts = 0;
         uint64_t icAcc = 0, icMiss = 0, dcAcc = 0, dcMiss = 0, l2Acc = 0, l2Miss = 0;
         uint64_t tlbMiss = 0, snoops = 0;
-        uint64_t pfIssued = 0, pfUseful = 0, pfLate = 0;
+        uint64_t pfIssued = 0, pfUseful = 0, pfLate = 0, fused = 0, sfbs = 0;
         uint64_t cond = 0, condMiss = 0, rets = 0, retMiss = 0, ind = 0, indMiss = 0;
         // Cycles in which nothing issued, by what the next instruction
         // waited for; and instructions that were ready in a cycle that had
@@ -199,11 +219,18 @@ public:
         uint64_t t = base > c.fetchReady ? base : c.fetchReady;
         int why = Stats::W_FETCH;
         const bool alu = d.k == K_ALU;
+        const bool fusedTail = cfg.fuse && !fresh && c.slot && c.prevT == c.last && !c.prevFused &&
+                               fusible(c.prevInsn, p.insn);
+        if (fusedTail) t = c.last;
         bool late = false;  // the late ALU took an operand
         for (int r : d.rs) {
             if (r <= 0) continue;
             uint64_t v = c.ready[r];
             if (cfg.lateAlu && alu && c.fromFast[r] && v > 0) { v--; }
+            if (cfg.cascade && (alu || d.k == K_BR) && v == c.last + 1 && c.slot && c.inGroupAlu(r)) v = c.last;
+            if (cfg.aguCascade && mem(d.k) && r == d.rs[0] && v == c.last + 1 && c.slot && c.inGroupAlu(r)) v = c.last;
+            if (cfg.stLate && d.k == K_STORE && r == d.rs[1] && v > 0) v--;
+            if (fusedTail) continue;
             if (v > t) { t = v; why = c.fromLoad[r] ? Stats::W_LOAD : Stats::W_DEP; }
         }
         if (cfg.lateAlu && alu)
@@ -217,17 +244,21 @@ public:
             for (uint64_t v : c.ready) if (v > drain) drain = v;
             if (drain > 0 && drain - 1 > t) { t = drain - 1; why = Stats::W_SERIAL; }
         }
-        if (t == c.last && !fresh && c.slot) {
+        if (t == c.last && !fresh && c.slot && !fusedTail) {
             int no = -1;
             if (c.slot >= cfg.issue) no = Stats::P_N;  // full
             else if (c.gSerial || serial(d.k)) no = Stats::P_SERIAL;
             else if (c.gTaken) no = Stats::P_TAKEN;
-            else if (d.rd > 0 && c.inGroup(d.rd)) no = Stats::P_DEP;
+            else if (d.rd > 0 && c.inGroup(d.rd) && !(cfg.cascade && (alu || d.k == K_BR) && c.inGroupAlu(d.rd))) no = Stats::P_DEP;
             else {
                 for (int r : d.rs)
-                    if (r > 0 && c.inGroup(r) && !(cfg.lateAlu && alu && c.fromFast[r])) no = Stats::P_DEP;
+                    if (r > 0 && c.inGroup(r) && !(cfg.lateAlu && alu && c.fromFast[r]) &&
+                        !(cfg.cascade && (alu || d.k == K_BR) && c.inGroupAlu(r)) &&
+                        !(cfg.aguCascade && mem(d.k) && r == d.rs[0] && c.inGroupAlu(r)) &&
+                        !(cfg.stLate && d.k == K_STORE && r == d.rs[1] && c.ready[r] <= c.last + 1))
+                        no = Stats::P_DEP;
                 if (no < 0 && mem(d.k) && c.gMem >= cfg.memPorts) no = Stats::P_MEM;
-                else if (no < 0 && ctl(d.k) && c.gCtl) no = Stats::P_CTL;
+                else if (no < 0 && ctl(d.k) && c.gCtl >= (cfg.brPair ? 2u : 1u)) no = Stats::P_CTL;
                 else if (no < 0 && mulc(d.k) && c.gMul) no = Stats::P_MUL;
                 else if (no < 0 && fpc(d.k) && c.gFp) no = Stats::P_FP;
             }
@@ -257,6 +288,28 @@ public:
                 c.st.cond++;
                 Btb& b = c.btb[(p.pc >> 1) & (cfg.btb - 1)];
                 const bool btbHit = b.valid && b.pc == p.pc;
+                // A short forward branch over one ALU instruction: predicated.
+                if (cfg.sfb) {
+                    const int64_t off = (int32_t)(((p.insn >> 31) << 12) | (((p.insn >> 7) & 1) << 11) |
+                                                  (((p.insn >> 25) & 0x3f) << 5) | (((p.insn >> 8) & 15) << 1)) << 19 >> 19;
+                    const uint64_t npa = c.pcPa + p.len;
+                    const uint8_t* m = phys && (npa & 0xfff) <= 0xffc ? phys(npa, 4) : nullptr;
+                    if (m && off > 0) {
+                        uint32_t nx;
+                        memcpy(&nx, m, 4);
+                        const unsigned nlen = (nx & 3) == 3 ? 4 : 2;
+                        uint32_t ni = nlen == 4 ? nx : rvc::expand((uint16_t)nx, true);
+                        const unsigned nop = ni & 0x7f;
+                        const bool nalu = (nop == 0x13 || nop == 0x1b || nop == 0x37 || nop == 0x17 ||
+                                           ((nop == 0x33 || nop == 0x3b) && (ni >> 25) != 1)) && ni;
+                        if ((uint64_t)off == p.len + nlen && nalu) {
+                            c.st.sfbs++;
+                            c.ghr = (c.ghr << 1) | (taken ? 1u : 0u);
+                            c.sfbShadow = p.pc + p.len;
+                            break;  // no prediction, no redirect; pairs like an ALU instruction
+                        }
+                    }
+                }
                 const bool dir = predictCond(c, p.pc, taken);
                 const bool predTaken = btbHit && dir;
                 const bool right = taken ? predTaken && b.target == npc : !predTaken;
@@ -324,9 +377,16 @@ public:
             case K_SYS: break;
         }
         if (t > tIssue && !fresh) c.st.wait[Stats::W_MEM] += t - tIssue;
-        if (t == c.last && !fresh && c.slot) { c.slot++; c.st.pairs++; }
-        else { c.last = t; c.slot = 1; c.gN = 0; c.gMem = c.gCtl = c.gMul = c.gFp = 0; c.gSerial = c.gTaken = false; }
+        if (fusedTail && t == c.last) { c.st.fused++; }
+        else if (t == c.last && !fresh && c.slot) { c.slot++; c.st.pairs++; }
+        else { c.last = t; c.slot = 1; c.gN = 0; c.gAluN = 0; c.gMem = c.gCtl = c.gMul = c.gFp = 0; c.gSerial = c.gTaken = false; }
         if (d.rd > 0 && c.gN < 8) c.gRd[c.gN++] = (int8_t)d.rd;
+        // A cascaded result is not cascaded again.
+        if (d.rd > 0 && d.k == K_ALU && !late && c.gAluN < 8 && c.ready[d.rd] == t + 1) {
+            bool chained = false;
+            for (int r : d.rs) if (r > 0 && c.inGroupAlu(r)) chained = true;
+            if (!chained) c.gAluRd[c.gAluN++] = (int8_t)d.rd;
+        }
         c.gMem += mem(d.k);
         c.gCtl += ctl(d.k);
         c.gMul += mulc(d.k);
@@ -338,6 +398,9 @@ public:
             c.fromFast[d.rd] = (d.k == K_LOAD && !c.lastMiss) || (d.k == K_ALU && !late);
         }
         c.lastMiss = false;
+        c.prevFused = fusedTail && t == c.last;
+        c.prevInsn = p.insn;
+        c.prevT = t;
         c.st.insts++;
         c.st.last = t;
         return t;
@@ -392,6 +455,11 @@ public:
                  id, (unsigned long long)s.cond, (unsigned long long)s.condMiss, s.cond ? 100.0 * (double)s.condMiss / (double)s.cond : 0.0,
                  (unsigned long long)s.rets, (unsigned long long)s.retMiss, (unsigned long long)s.ind, (unsigned long long)s.indMiss);
         r += b;
+        if (cfg.fuse || cfg.sfb) {
+            snprintf(b, sizeof b, "xj-e2 core %u: fused pairs %llu, predicated short branches %llu\n", id,
+                     (unsigned long long)s.fused, (unsigned long long)s.sfbs);
+            r += b;
+        }
         if (cfg.prefetch) {
             snprintf(b, sizeof b, "xj-e2 core %u: prefetches %llu, used %llu (%.1f%%), late %llu\n", id,
                      (unsigned long long)s.pfIssued, (unsigned long long)s.pfUseful,
@@ -523,7 +591,14 @@ private:
         uint64_t ready[64] = {};
         bool fromLoad[64] = {}, fromFast[64] = {};  // who wrote each register last
         // The instructions issued in cycle `last`.
-        int8_t gRd[8] = {};
+        uint64_t pcPa = 0;
+        uint64_t sfbShadow = ~0ull;  // pc of the instruction a predicated branch covers
+        uint32_t prevInsn = 0;
+        uint64_t prevT = ~0ull;
+        bool prevFused = false;
+        int8_t gRd[8] = {}, gAluRd[8] = {};
+        unsigned gAluN = 0;
+        bool inGroupAlu(int r) const { for (unsigned i = 0; i < gAluN; i++) if (gAluRd[i] == r) return true; return false; }
         unsigned gN = 0, gMem = 0, gCtl = 0, gMul = 0, gFp = 0;
         bool gSerial = false, gTaken = false, lastMiss = false;
         struct Stride { uint64_t pc = ~0ull, last = 0; int64_t stride = 0; uint8_t conf = 0; };
@@ -568,6 +643,24 @@ private:
     }
     // A conditional branch at pc: the predicted direction; the tables then
     // learn the outcome.
+    // Macro-op fusion: is (a, b) a pair ID turns into one operation?
+    static bool fusible(uint32_t a, uint32_t b) {
+        const unsigned oa = a & 0x7f, ob = b & 0x7f, rda = (a >> 7) & 31, rdb = (b >> 7) & 31,
+                       r1b = (b >> 15) & 31, r2b = (b >> 20) & 31, f3a = (a >> 12) & 7, f3b = (b >> 12) & 7;
+        if (!rda) return false;
+        const bool addiB = (ob == 0x13 || ob == 0x1b) && f3b == 0;
+        const bool loadB = ob == 0x03;
+        if (oa == 0x37) return addiB && rdb == rda && r1b == rda;                              // LUI + ADDI(W)
+        if (oa == 0x17) return rdb == rda && r1b == rda && (addiB || loadB) ||                 // AUIPC + ADDI / load
+                               (ob == 0x67 && r1b == rda);                                      // AUIPC + JALR
+        if (oa == 0x13 && f3a == 1) {                                                           // SLLI
+            if (ob == 0x13 && f3b == 5 && (b >> 26) == 0 && rdb == rda && r1b == rda) return true;  // + SRLI
+            if (ob == 0x33 && f3b == 0 && (b >> 25) == 0 && rdb == rda && (r1b == rda || r2b == rda)) return true;  // + ADD
+        }
+        if (((oa == 0x33 && f3a == 0 && (a >> 25) == 0) || (oa == 0x13 && f3a == 0)) && loadB && rdb == rda && r1b == rda)
+            return true;                                                                        // ADD/ADDI + load
+        return false;
+    }
     static void bump(uint8_t& v, bool up) { if (up ? v < 3 : v > 0) v += up ? 1 : -1; }
     static unsigned fold(uint64_t h, unsigned len, unsigned bits) {
         if (len < 64) h &= (1ull << len) - 1;
@@ -711,6 +804,7 @@ private:
             req = req >= 3 ? req - 3 : 0;
             const uint64_t t0 = req;
             const uint64_t pa = xlat(c, id, c.itlb, va, p.priv, p.satp, req);
+            if (va == p.pc) c.pcPa = pa;
             const uint64_t line = pa >> 6;
             if (line == c.curLine) continue;
             c.curLine = line;
