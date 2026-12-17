@@ -21,6 +21,8 @@ EXPECT = {
     "expected_cutoff": "pass",
     "expected_report": "pass",
     "ordinary_text": "pass",
+    "tb_error": "fail",      # a self-checking testbench's own lines (issue #862)
+    "tb_failed": "fail",
 }
 with tempfile.TemporaryDirectory(prefix="mregress-verdict-") as tmp:
     d = Path(tmp)
@@ -36,6 +38,8 @@ with tempfile.TemporaryDirectory(prefix="mregress-verdict-") as tmp:
                     "if c in ('cutoff', 'golden_cutoff', 'expected_cutoff'): print(cutoff, file=sys.stderr)\n"
                     "if c == 'golden_cutoff': print('done')\n"
                     "if c == 'ordinary_text': print('UVM_ERROR is a label, not a report')\n"
+                    "if c == 'tb_error': print('ERROR: data mismatch @100')\n"
+                    "if c == 'tb_failed': print('*** TEST FAILED: 1 errors ***')\n"
                     "sys.exit(4 if c == 'expected_cutoff' else 0)\n", encoding="utf-8")
     stub.chmod(0o755)
     (d / "message.sv").write_text("//> " + REPORT + "\n", encoding="utf-8")
@@ -57,5 +61,5 @@ with tempfile.TemporaryDirectory(prefix="mregress-verdict-") as tmp:
         assert actual == EXPECT, f"{lane}: {actual} != {EXPECT}"
         assert {x["seed"] for x in runs} == {7}, runs
         assert "-maxtime" in next(x["reason"] for x in runs if x["test"] == "golden_cutoff"), runs
-        assert ET.parse(outdir / "junit.xml").getroot().attrib["failures"] == "5"
+        assert ET.parse(outdir / "junit.xml").getroot().attrib["failures"] == "7"
         print(f"{lane}: {len(runs)} matched verdicts, seed=7, 0 skipped (synthetic simulator)")

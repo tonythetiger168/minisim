@@ -25,8 +25,10 @@ added to the built-in error patterns). Text after ``@pass=`` / ``@fail=``
 runs to the end of the line.
 
 A run passes when the simulator exits 0, no line matches an error pattern
-(UVM_ERROR / UVM_FATAL counts above zero, ``Error-``, ``*E,``, ``** Error``,
-``$fatal``), and the @pass / @expect checks hold. Each run gets its own
+(UVM_ERROR / UVM_FATAL counts above zero, a UVM_ERROR or UVM_FATAL report,
+``Error-``, ``*E,``, ``** Error``, ``ERROR:`` / ``Error:`` / ``FATAL:`` in any
+case, ``TEST FAILED``, ``$fatal``, and msim's "stopped by -maxtime ... events
+still pending"), and the @pass / @expect checks hold. Each run gets its own
 directory with ``cmd.sh`` and ``sim.log``. Results go to ``results.json``,
 ``junit.xml`` and ``report.html`` in the output directory, and failures are
 grouped by their first error line. Exit status: 0 all passed, 1 some failed,
@@ -92,7 +94,8 @@ ERROR_PATTERNS = [
     r"^Error-\[",                        # VCS
     r"^\*E,",                            # Xcelium
     r"^\*\* (Error|Fatal)",              # Questa
-    r"^(Error|Fatal):",                  # Questa / generic
+    r"^(?i:error|fatal)\s*:",            # Questa / generic, and a testbench's own ERROR: lines
+    r"\b(?i:test\s+failed)\b",          # a self-checking testbench's verdict line
     r"\$fatal\b",
     r"^msim: .*(error|cannot)",
 ]

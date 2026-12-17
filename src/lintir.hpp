@@ -576,6 +576,19 @@ struct FrontEnd {
         protfront::redact(driver, pc);
         if (!driver.parseAllSources()) return 1;
         if (afterParse && !afterParse(driver)) return 1;
+        // As msim: a design element with no `timescale or timeunit, in a
+        // design where others have one, gets 1ns/1ps instead of an error
+        // (--timescale sets another default).
+        if (!driver.options.timeScale) {
+            for (auto b : driver.sourceManager.getAllBuffers()) {
+                std::string_view t = driver.sourceManager.getSourceText(b);
+                if (t.find("`timescale") != t.npos || t.find("timeunit") != t.npos ||
+                    t.find("timeprecision") != t.npos) {
+                    driver.options.timeScale = "1ns/1ps";
+                    break;
+                }
+            }
+        }
         comp = driver.createCompilation();
         vendor::declare(*comp);  // $fsdbDumpvars, $vcdpluson, $shm_probe, ... compile as in msim
         driver.reportCompilation(*comp, /*quiet*/ true);
