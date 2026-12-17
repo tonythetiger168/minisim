@@ -1345,6 +1345,33 @@ static void rotateAtStar(LowerResult& lowered, bool compiled) {
         for (auto& lp : lowered.finals)
             for (const Instr& i : lp.prog.code) if (i.sig >= 0 && (size_t)i.sig < writers.size()) writers[(size_t)i.sig] = 2;
     }
+    // A hand-written list names a vector by its full range (C910's
+    // `always @(a[2:0] or b)` for a 3-bit a): the event is on the signal
+    // "__event<n>" that a continuous assign keeps equal to a[2:0], so it
+    // does not name a. A full-range slice changes exactly when a does: wait
+    // on a itself. -1: not such a signal, -2: assigned something else.
+    std::unordered_map<int, int> evSrc;
+    if (!std::getenv("MSIM_NOEVSLICE")) {
+        auto src = [](const E& e) -> int {
+            if (!e || e->at) return -1;
+            if (e->op == Op::Ref && !e->arr && e->sig >= 0) return e->sig;
+            if (e->op == Op::Slice && e->kids.size() == 1 && e->kids[0] && e->kids[0]->op == Op::Ref && !e->kids[0]->at &&
+                !e->kids[0]->arr && e->kids[0]->sig >= 0 && e->lo == 0 && e->hi + 1 == S.sigs[(size_t)e->kids[0]->sig].w)
+                return e->kids[0]->sig;
+            return -1;
+        };
+        auto scan = [&](const Prog& p) {
+            for (const Instr& i : p.code) {
+                if (i.k != IK::Assign && i.k != IK::Nba) continue;   // a wait on it reads it
+                if (i.sig < 0 || (size_t)i.sig >= S.sigs.size() || S.sigs[(size_t)i.sig].name.compare(0, 7, "__event") != 0) continue;
+                int s = i.k == IK::Assign && i.hi < 0 && !i.arr && i.aidx.empty() && !i.bidx ? src(i.e) : -1;
+                if (s >= 0 && S.sigs[(size_t)s].w != S.sigs[(size_t)i.sig].w) s = -1;
+                auto [it, fresh] = evSrc.emplace(i.sig, s < 0 ? -2 : s);
+                if (!fresh && it->second != s) it->second = -2;
+            }
+        };
+        for (auto& lp : lowered.procs) scan(lp.prog);
+    }
     for (size_t pi = 0; pi < np; pi++) {
         auto& pr = lowered.procs[pi];
         Prog& q = pr.prog;
@@ -1357,6 +1384,15 @@ static void rotateAtStar(LowerResult& lowered, bool compiled) {
         std::vector<std::pair<int, Edge>> ev = w.events.empty() ? std::vector<std::pair<int, Edge>>{{w.sig, w.edge}} : w.events.vec();
         bool ok = true;
         for (auto& [sg, ed] : ev) ok &= ed == ANY && sg >= 0;
+        if (ok && !evSrc.empty()) {
+            std::vector<std::pair<int, Edge>> ev2;
+            std::set<int> seen;
+            for (auto [sg, ed] : ev) {
+                if (auto it = evSrc.find(sg); it != evSrc.end() && it->second >= 0) sg = it->second;
+                if (seen.insert(sg).second) ev2.push_back({sg, ed});
+            }
+            ev.swap(ev2);
+        }
         std::set<int> nbaT, asgT;
         for (size_t pc = 1; ok && pc + 1 < n; pc++) {
             const Instr& x = q.code[pc];
