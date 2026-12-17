@@ -83,6 +83,9 @@ a=$(awk '/^memcpy1m/{print $2}' pf0.out); b=$(awk '/^memcpy1m/{print $2}' pf1.ou
   && ok "xj-e2: next-line prefetch, memcpy 1 MiB in $b cycles instead of $a" || { bad "xj-e2: prefetch"; cat pf0.out pf1.out; }
 "$MVPLAT" "$E/xje2.elf" -cpumodel xj-e2,cascade=1 -q > casc.out 2>&1; rc=$?
 expect "xj-e2: cascaded ALUs, a dependent chain two a cycle" 0 casc.out "^chain 33 (want 65)"
+"$MVPLAT" "$E/smp64.elf" -harts 4 -cpumodel xj-e2,fuse=1,sfb=1,stlate=1,agucascade=1 -cpumodel-stats fuse.txt -q > fuse.out 2>&1; rc=$?
+expect "xj-e2: 4 cores with fusion, predicated short branches, late store data, ALU-to-AGU" 0 fuse.out "harts 4 atomic 8000 locked 8000"
+grep -q "fused pairs [1-9]" fuse.txt && ok "xj-e2: macro-op fusion fuses pairs" || { bad "xj-e2: no fused pairs"; cat fuse.txt; }
 for bp in "bp=0" "bp=2,loop=1" "bp=3,itc=256" "ras=0" "cascade=1,brpair=1,loaduse=1,mispredict=2,mullat=2"; do
   "$MVPLAT" "$E/smp64.elf" -harts 4 -cpumodel xj-e2,$bp -q > bp.out 2>&1; rc=$?
   expect "xj-e2: 4 cores with $bp" 0 bp.out "harts 4 atomic 8000 locked 8000"
