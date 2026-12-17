@@ -375,6 +375,10 @@ next line on a miss and on the first use of a prefetched line, 2 stride by
 pc), `pfdegree` lines ahead and `pfqueue` prefetches in flight, never across
 a 4 KiB page. The statistics then add the conditional, return and indirect
 mispredictions and the prefetches issued, used and late.
+`cascade` (1: an ALU instruction or a branch issues in the same cycle as the
+ALU instruction it depends on, two ALUs in series in EX; a cascaded result is
+not cascaded again) and `brpair` (1: two control transfers in a cycle, a
+second branch unit) fill more of the second issue slot.
 
 With several harts, the one furthest behind always runs next, so the cores
 meet in the L2 in the order of their cycles, and a run is the same every

@@ -83,6 +83,12 @@ struct XjE2Config {
     // An indirect target cache for JALR that is not a return: itc entries
     // by pc xor the global history (0: none, the BTB's last target only).
     unsigned itc = 0;
+    // cascade: an ALU instruction or a branch may issue in the same cycle
+    // as the ALU instruction it depends on (two ALUs in series in EX, as
+    // in the cascaded ALUs of some dual-issue cores).
+    unsigned cascade = 0;
+    // brpair: two control transfers in one cycle (a second branch unit).
+    unsigned brPair = 0;
 
     // "key=value": one setting by its name (lower case, as above).
     void set(const std::string& kv) {
@@ -100,7 +106,7 @@ struct XjE2Config {
                         {"fdivd", &fdivD}, {"fsqrts", &fsqrtS}, {"fsqrtd", &fsqrtD},
                         {"issue", &issue}, {"memports", &memPorts}, {"loaduse", &loadUse}, {"latealu", &lateAlu},
                         {"pairtaken", &pairTaken}, {"prefetch", &prefetch}, {"pfdegree", &pfDegree}, {"pfqueue", &pfQueue},
-                        {"bp", &bp}, {"tage", &tage}, {"loop", &loop}, {"itc", &itc}};
+                        {"bp", &bp}, {"tage", &tage}, {"loop", &loop}, {"itc", &itc}, {"cascade", &cascade}, {"brpair", &brPair}};
         for (const F& f : fs)
             if (k == f.n) {
                 char* end = nullptr;
@@ -204,6 +210,7 @@ public:
             if (r <= 0) continue;
             uint64_t v = c.ready[r];
             if (cfg.lateAlu && alu && c.fromFast[r] && v > 0) { v--; }
+            if (cfg.cascade && (alu || d.k == K_BR) && v == c.last + 1 && c.slot && c.inGroupAlu(r)) v = c.last;
             if (v > t) { t = v; why = c.fromLoad[r] ? Stats::W_LOAD : Stats::W_DEP; }
         }
         if (cfg.lateAlu && alu)
@@ -222,12 +229,14 @@ public:
             if (c.slot >= cfg.issue) no = Stats::P_N;  // full
             else if (c.gSerial || serial(d.k)) no = Stats::P_SERIAL;
             else if (c.gTaken) no = Stats::P_TAKEN;
-            else if (d.rd > 0 && c.inGroup(d.rd)) no = Stats::P_DEP;
+            else if (d.rd > 0 && c.inGroup(d.rd) && !(cfg.cascade && (alu || d.k == K_BR) && c.inGroupAlu(d.rd))) no = Stats::P_DEP;
             else {
                 for (int r : d.rs)
-                    if (r > 0 && c.inGroup(r) && !(cfg.lateAlu && alu && c.fromFast[r])) no = Stats::P_DEP;
+                    if (r > 0 && c.inGroup(r) && !(cfg.lateAlu && alu && c.fromFast[r]) &&
+                        !(cfg.cascade && (alu || d.k == K_BR) && c.inGroupAlu(r)))
+                        no = Stats::P_DEP;
                 if (no < 0 && mem(d.k) && c.gMem >= cfg.memPorts) no = Stats::P_MEM;
-                else if (no < 0 && ctl(d.k) && c.gCtl) no = Stats::P_CTL;
+                else if (no < 0 && ctl(d.k) && c.gCtl >= (cfg.brPair ? 2u : 1u)) no = Stats::P_CTL;
                 else if (no < 0 && mulc(d.k) && c.gMul) no = Stats::P_MUL;
                 else if (no < 0 && fpc(d.k) && c.gFp) no = Stats::P_FP;
             }
@@ -325,8 +334,14 @@ public:
         }
         if (t > tIssue && !fresh) c.st.wait[Stats::W_MEM] += t - tIssue;
         if (t == c.last && !fresh && c.slot) { c.slot++; c.st.pairs++; }
-        else { c.last = t; c.slot = 1; c.gN = 0; c.gMem = c.gCtl = c.gMul = c.gFp = 0; c.gSerial = c.gTaken = false; }
+        else { c.last = t; c.slot = 1; c.gN = 0; c.gAluN = 0; c.gMem = c.gCtl = c.gMul = c.gFp = 0; c.gSerial = c.gTaken = false; }
         if (d.rd > 0 && c.gN < 8) c.gRd[c.gN++] = (int8_t)d.rd;
+        // A cascaded result is not cascaded again.
+        if (d.rd > 0 && d.k == K_ALU && !late && c.gAluN < 8 && c.ready[d.rd] == t + 1) {
+            bool chained = false;
+            for (int r : d.rs) if (r > 0 && c.inGroupAlu(r)) chained = true;
+            if (!chained) c.gAluRd[c.gAluN++] = (int8_t)d.rd;
+        }
         c.gMem += mem(d.k);
         c.gCtl += ctl(d.k);
         c.gMul += mulc(d.k);
@@ -523,7 +538,9 @@ private:
         uint64_t ready[64] = {};
         bool fromLoad[64] = {}, fromFast[64] = {};  // who wrote each register last
         // The instructions issued in cycle `last`.
-        int8_t gRd[8] = {};
+        int8_t gRd[8] = {}, gAluRd[8] = {};
+        unsigned gAluN = 0;
+        bool inGroupAlu(int r) const { for (unsigned i = 0; i < gAluN; i++) if (gAluRd[i] == r) return true; return false; }
         unsigned gN = 0, gMem = 0, gCtl = 0, gMul = 0, gFp = 0;
         bool gSerial = false, gTaken = false, lastMiss = false;
         struct Stride { uint64_t pc = ~0ull, last = 0; int64_t stride = 0; uint8_t conf = 0; };
