@@ -55,6 +55,30 @@ for t in 1 3; do
 done
 cmp -s bench1.out bench3.out && ok "bench: the same on 1 and 3 threads" || bad "bench depends on the thread count"
 
+# -cpumodel xj-e2: the Xianji-E2 timing model. Each micro-benchmark's cycle
+# count is the one the E2 timing rules give by hand (xje2.c); four harts
+# share its L2 and give the same run twice.
+"$MVPLAT" "$E/xje2.elf" -cpumodel xj-e2 -q > xje2.out 2>&1; rc=$?
+expect "xj-e2: micro-benchmark cycle counts (dual issue, load use, MUL, FPU, L2, memory)" 0 xje2.out "xje2: all cycle counts exact"
+"$MVPLAT" "$E/xje2.elf" -q > xje2nm.out 2>&1; rc=$?
+expect "without -cpumodel every instruction is one cycle" 0 xje2nm.out "xje2: cycle counts differ"
+for r in 1 2; do
+  "$MVPLAT" "$E/smp64.elf" -harts 4 -cpumodel xj-e2 -cpumodel-stats tm$r.txt -q -trace tm$r.log > tm$r.out 2>&1; rc=$?
+  expect "xj-e2: 4 cores, atomics and LR/SC through the shared L2 (run $r)" 0 tm$r.out "harts 4 atomic 8000 locked 8000"
+done
+cmp -s tm1.log tm2.log && cmp -s tm1.txt tm2.txt && grep -q "snoops [1-9]" tm1.txt \
+  && ok "xj-e2: the same run twice, with snoops between the cores" || bad "xj-e2: runs differ or no coherence traffic"
+"$MVPLAT" "$E/xje2.elf" -cpumodel xj-e2,l2lat=20 -q > xje2l2.out 2>&1; rc=$?
+expect "xj-e2: a setting changes the timing (l2lat=20)" 0 xje2l2.out "^l2 176 (want 112)"
+"$MVPLAT" "$E/hello64.elf" -cpumodel xj-e2 -cpumodel-from 100000 -cpumodel-stats - -q > tmfrom.out 2>&1; rc=$?
+expect "-cpumodel-from: the model waits for N instructions" 0 tmfrom.out "never turned on"
+"$MVPLAT" "$E/hello64.elf" -cpumodel xj-e3 -q > tmbad.out 2>&1; rc=$?
+expect "-cpumodel refuses an unknown model" 2 tmbad.out "no model 'xj-e3'"
+"$MVPLAT" "$E/hello64.elf" -cpumodel xj-e2,l2kib=300 -q > tmbad2.out 2>&1; rc=$?
+expect "-cpumodel refuses a cache size that is not a power of two" 2 tmbad2.out "powers of two"
+"$MVPLAT" "$E/smp64.elf" -harts 2 -mt -cpumodel xj-e2 -q > tmbad3.out 2>&1; rc=$?
+expect "-cpumodel and -mt do not go together" 2 tmbad3.out "do not go together"
+
 # RV64: the same programs built as 64-bit ELF files run on 64-bit harts.
 "$MVPLAT" "$E/hello64.elf" -q > hello64.out 2>&1; rc=$?
 expect "RV64: hello" 0 hello64.out "hello from mvplat"
@@ -710,6 +734,12 @@ if [ -n "${MVPLAT_LINUX_KERNEL:-}" ] && [ -n "$BIOS" ]; then
     -append "console=ttyS0 rdinit=/init" -harts 4 -mt -q > linux_mt.out 2>&1; rc=$?
   expect "Linux on 4 harts with -mt (a thread each, one shared translator)" 0 linux_mt.out "mvplat-init: powering off"
   grep -q "smp: Brought up 1 node, 4 CPUs" linux_mt.out && ok "Linux -mt brought up 4 harts" || bad "Linux -mt SMP bring-up"
+  # The whole boot on the xj-e2 timing model: 4 cores, every instruction
+  # timed (about 40 s).
+  "$MVPLAT" -platform linux.json -bios "$BIOS" -kernel "$MVPLAT_LINUX_KERNEL" -initrd "$E/initramfs64.cpio" \
+    -append "console=ttyS0 rdinit=/init" -harts 4 -mhz 1200 -cpumodel xj-e2 -cpumodel-stats linux_tm.txt -q > linux_tm.out 2>&1; rc=$?
+  expect "Linux on 4 xj-e2 cores, cycle by cycle" 0 linux_tm.out "mvplat-init: powering off"
+  [ "$(grep -c '^xj-e2 core' linux_tm.txt)" = 4 ] && ok "xj-e2 counted all 4 cores under Linux" || bad "xj-e2 statistics under Linux"
   grep -q "^Linux version" linux.out && grep -q "smp: Brought up 1 node, 2 CPUs" linux.out &&
     ok "Linux brought up both harts and printed /proc/version" || bad "Linux SMP bring-up"
   # An rv64gc user space (floating point included): BusyBox's shell runs

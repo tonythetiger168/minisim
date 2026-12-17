@@ -7184,6 +7184,12 @@ struct Lowerer {
                 if (sizeBoth || shift) {
                     if (ctx.live && ctx.w > 0 && w != ctx.w)
                         return resize(std::move(out), ctx.w, false, ctx.tag);
+                    // Same width, other signedness: an unsigned operation under a
+                    // cast to a signed type, int'(u % 31) - k. The cast's
+                    // signedness is the value's (6.24.1), so a divide, shift or
+                    // compare above it sees a signed operand.
+                    if (ctx.live && ctx.w > 0 && ctx.tag != e.type->isSigned())
+                        return resize(std::move(out), w, false, ctx.tag);
                     return out;
                 }
                 return sized(out, (int)e.type->getBitWidth(), e.type->isSigned(), ctx);

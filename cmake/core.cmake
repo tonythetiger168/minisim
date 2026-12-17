@@ -170,7 +170,8 @@ set(MINISIM_CORE_VP_HEADERS
     x86pci.hpp
     x86vga.hpp
     x86sse.inc
-    x86sys.inc)
+    x86sys.inc
+    xj_e2.hpp)
 list(TRANSFORM MINISIM_CORE_VP_HEADERS PREPEND ${CMAKE_SOURCE_DIR}/src/vp/
      OUTPUT_VARIABLE MINISIM_CORE_VP_HEADER_PATHS)
 install(FILES ${MINISIM_CORE_VP_HEADER_PATHS}
