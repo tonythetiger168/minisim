@@ -709,9 +709,10 @@ not compile:
 non-zero status, such as a waveform file that cannot be written);
 `timeout` does not need `-maxtime-status`. A
 wall-clock limit is not msim's: run it under `timeout 300 msim ...` (status
-124) or use `mregress`, which records it. With `-compile` the compiled
-program writes its own output, so `uvm` is `null`, and the `-maxtime` note,
-`maxtime_reached` and status 4 do not apply.
+124) or use `mregress`, which records it. With `-compile` the verdict is the
+same: `simv` counts the UVM messages on its own output and reports them,
+`$finish` and `-maxtime` back to msim. Only when `simv` dies before it can
+(a crash) are the counts unknown, and then `uvm` is `null`, never zeros.
 
 slang is pinned to release **v12.1**. Mimalloc is off by default (`-mno-outline` is not a g++ flag); pass `-DSLANG_USE_MIMALLOC=ON` to turn it back on.
 

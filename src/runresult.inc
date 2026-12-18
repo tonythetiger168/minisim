@@ -9,96 +9,16 @@
 //   UVM_FATAL is above zero (and nothing gave a non-zero status first).
 // - -maxtime: when the limit stops a run that still has events pending,
 //   msim says so on standard error; with -maxtime-status it also exits
-//   with status 4 (without it the status stays 0, as before, and the same
-//   as with -compile).
+//   with status 4 (without it the status stays 0, as before).
+// - -compile: simv scans its own standard output the same way and writes
+//   what it saw to a file msim reads back (-runstate, runscan.hpp), so the
+//   counts, $finish and -maxtime are known in both modes. When simv dies
+//   before writing it, the counts are unknown: "uvm" is null, not zeros.
 // - -result FILE: a JSON object with the verdict and each cause on its own.
 #pragma once
-#include <cstdio>
-#include <fstream>
-#include <streambuf>
-#include <string>
+#include "runscan.hpp"
 
 namespace runres {
-
-struct Result {
-    std::string path;              // -result FILE
-    bool uvmStatus = false;        // -uvm-error-status
-    bool limitStatus = false;      // -maxtime-status
-    int phase = 0;                 // 0: options and compilation, 1: simulation started, 2: simulation ended
-    bool compiledMode = false;     // -compile: the run's output is not read here
-    bool scanned = false;          // standard output was read
-    long long msg[4] = {0, 0, 0, 0};   // UVM_INFO, UVM_WARNING, UVM_ERROR, UVM_FATAL messages seen
-    long long sum[4] = {-1, -1, -1, -1};   // the report summary's counts, -1 until printed
-    bool limitHit = false;         // -maxtime stopped the run
-    bool finishCalled = false;     // $finish (or $fatal) ended the run
-    int fatalStatus = 0;           // $fatal's status, 0 when not called
-    std::string endTime;           // simulation time at the end, with its unit
-    long long count(int k) const { return sum[k] >= 0 ? sum[k] : msg[k]; }
-    bool uvmFailed() const { return count(2) > 0 || count(3) > 0; }
-};
-inline Result& R() { static Result r; return r; }
-
-// A stream buffer in front of std::cout: passes everything on and looks at
-// the start of each line.
-struct ScanBuf : std::streambuf {
-    std::streambuf* out = nullptr;
-    std::string line;   // the current line, up to its first 64 characters
-    bool full = false;
-    void endLine() {
-        static const char* sev[4] = {"UVM_INFO", "UVM_WARNING", "UVM_ERROR", "UVM_FATAL"};
-        for (int k = 0; k < 4; k++) {
-            size_t n = std::char_traits<char>::length(sev[k]);
-            if (line.compare(0, n, sev[k]) != 0 || line.size() == n) continue;
-            char c = line[n];
-            if (c != ' ' && c != '\t') continue;
-            size_t p = line.find_first_not_of(" \t", n);
-            if (p != std::string::npos && line[p] == ':') {   // the summary: "UVM_ERROR :    2"
-                size_t q = line.find_first_not_of(" \t", p + 1);
-                if (q != std::string::npos && std::isdigit((unsigned char)line[q]))
-                    R().sum[k] = std::atoll(line.c_str() + q);
-            } else R().msg[k]++;
-        }
-        line.clear();
-        full = false;
-    }
-    void take(const char* s, std::streamsize n) {
-        for (std::streamsize i = 0; i < n; i++) {
-            if (s[i] == '\n') { endLine(); continue; }
-            if (!full) {
-                line.push_back(s[i]);
-                full = line.size() >= 64;
-            }
-        }
-    }
-    int_type overflow(int_type c) override {
-        if (traits_type::eq_int_type(c, traits_type::eof())) return out->pubsync() == 0 ? 0 : traits_type::eof();
-        char ch = traits_type::to_char_type(c);
-        take(&ch, 1);
-        return out->sputc(ch);
-    }
-    std::streamsize xsputn(const char* s, std::streamsize n) override {
-        take(s, n);
-        return out->sputn(s, n);
-    }
-    int sync() override { return out->pubsync(); }
-};
-
-// Start reading standard output (at the start of simulation).
-inline void scanStdout() {
-    static ScanBuf buf;
-    if (buf.out) return;
-    buf.out = std::cout.rdbuf();
-    std::cout.rdbuf(&buf);
-    R().scanned = true;
-}
-
-// "250ns" from a time in ticks and the tick ("1ns", "10ps").
-inline std::string timeText(uint64_t t, const std::string& tick) {
-    size_t d = 0;
-    while (d < tick.size() && std::isdigit((unsigned char)tick[d])) d++;
-    uint64_t mult = d ? std::stoull(tick.substr(0, d)) : 1;
-    return std::to_string(t * mult) + tick.substr(d);
-}
 
 inline std::string jsonStr(const std::string& s) {
     std::string o = "\"";
