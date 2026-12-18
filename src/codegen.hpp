@@ -396,6 +396,7 @@ public:
               : kernelObj ? "#define MINISIM_EXTERN_S   // defined in the kernel object\n#define MINISIM_CLIENT\n"
               : nf > 1 ? "#define MINISIM_EXTERN_S   // defined once, in design.cpp\n" : "") <<
              "#include \"minisim.cpp\"\n"
+             "#include \"runscan.hpp\"\n"
              "#include <cstdlib>\n"
              "#include <cstring>\n"
              "#include <thread>\n\n"
@@ -1071,6 +1072,7 @@ public:
         o << "int main(int argc, char** argv) {\n"
              "    uint64_t maxTime = ~0ULL;\n"
              "    const char* covOut = nullptr;\n"
+             "    const char* runState = nullptr;\n"
           << (upf ? "    const char* upfSnap = \"upf.snap\";\n" : "") <<
              "    S.vcdPath = \"\";\n"
              "    timeFmt().tickExp = timeFmt().units = " << precExp << ";\n"
@@ -1094,6 +1096,7 @@ public:
              "            uint64_t st = (std::strtoull(argv[++i], nullptr, 10) + 1) * 0x9E3779B97F4A7C15ull;\n"
              "            urandomState() = st ? st : 1;\n"
              "        }\n"
+             "        else if (!std::strcmp(argv[i], \"-runstate\") && i + 1 < argc) runState = argv[++i];   // for msim (runscan.hpp)\n"
              "        else if (argv[i][0] == '+') plusArgs().push_back(argv[i] + 1);\n"
           << (upf ? "        else if (!std::strcmp(argv[i], \"-upf_snap\") && i + 1 < argc) upfSnap = argv[++i];\n" : "") <<
              "    }\n"
@@ -1498,8 +1501,17 @@ public:
         if (upf) o << "    upfrt::rt().start();\n";
         if (mix) o << "    return 0;\n}\n";
         else {
-        o << "    S.run(maxTime);\n"
-             "    std::cout.flush();\n";
+        o << "    if (runState) runres::scanStdout();\n"
+             "    S.run(maxTime);\n"
+             "    std::cout.flush();\n"
+             "    if (runState) {\n"
+             "        auto& rr = runres::R();\n"
+             "        rr.limitHit = maxTime != ~0ULL && !S.finished && !S.wheel.empty();\n"
+             "        rr.finishCalled = S.finished;\n"
+             "        rr.fatalStatus = S.exitCode;\n"
+             "        rr.endTime = runres::timeText(S.now, S.timescale);\n"
+             "        runres::writeState(runState);\n"
+             "    }\n";
         if (upf)
             o << "    if (!upfrt::rt().covPath.empty() && !upfrt::rt().writeCoverage()) {\n"
                  "        std::cerr << \"simv: cannot write \" << upfrt::rt().covPath << \"\\n\";\n"
