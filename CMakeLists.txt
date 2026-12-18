@@ -673,7 +673,7 @@ install(FILES tools/mdebug_api.py DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/p
 # src/ file they #include, followed at configure time. A fixed list missed
 # cpu.hpp and others that minisim.cpp gained later, and the installed
 # package's msim -compile failed (Release smoke test, 2026-12-10).
-set(_kernel_srcs minisim.cpp prog.hpp expr.hpp exec.inc dpiconv.hpp svdpi_bits.inc
+set(_kernel_srcs minisim.cpp runscan.hpp prog.hpp expr.hpp exec.inc dpiconv.hpp svdpi_bits.inc
                  upf_rt.inc upf.hpp upf_impl.inc upf_vct.hpp tcl.hpp)   # the last five: msim -compile -upf
 set(_kernel_todo ${_kernel_srcs})
 set(_kernel_srcs "")

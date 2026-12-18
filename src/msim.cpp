@@ -3518,6 +3518,12 @@ static int runCompiled(const LowerResult& lowered, const std::string& dir, const
         return -2;
     }
     std::string run = runCmd();
+    // What simv saw (UVM counts, $finish, -maxtime), per run: parallel runs
+    // share the build (runscan.hpp).
+    std::string stateFile = dir + "/runstate." + std::to_string(::getpid());
+    struct RmState { std::string p; ~RmState() { std::filesystem::remove(p); } } rmState{stateFile};
+    std::filesystem::remove(stateFile);
+    run += " -runstate " + shq(stateFile);
     // -upf: the bound power intent, per run (parallel runs share the build);
     // MSIM_KEEP_SNAP keeps it, to run simv by hand.
     std::string snap = dir + "/upf.snap." + std::to_string(::getpid());
@@ -3533,6 +3539,13 @@ static int runCompiled(const LowerResult& lowered, const std::string& dir, const
     std::cout.flush();
     int st = std::system(run.c_str());
     if (st == -1) return 1;
+    if (runres::readState(stateFile)) {
+        runres::R().phase = 2;
+        if (runres::R().limitHit) {
+            std::cout.flush();
+            std::cerr << "msim: stopped by -maxtime at time " << runres::R().endTime << " with events still pending\n";
+        }
+    }
     if (g_cov && !readCompiledCov(covBin, covSlots)) {
         std::cerr << "msim: -compile: simv wrote no coverage (" << covBin << ")\n";
         return 1;
@@ -5509,7 +5522,7 @@ static int msimMain(int argc, char** argv) {
         phaseMark("slang AST freed");
     }
     if (compiled) {
-        runres::R().phase = 1;   // the compiled program writes its own output: no UVM counts, no -maxtime check
+        runres::R().phase = 1;   // simv reports its UVM counts and -maxtime back (-runstate)
         runres::R().compiledMode = true;
         g_workAfterRun = !saifPath.empty() || !runres::R().path.empty();
         int st = runCompiled(lowered, buildDir, cc, opt, vcdPath, maxTime, plC, threads, staticPart, twoState, cycle,
