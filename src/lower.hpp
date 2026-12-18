@@ -2546,14 +2546,24 @@ struct Lowerer {
         bool staged = false;
         for (size_t n = 1; n < args.size() && !staged; n++) staged = hasUserCall(*args[n]);
         std::vector<std::pair<int, int>> stagedSet;   // (formal, temporary)
+        std::vector<int> stagedTmp(args.size(), -1);
         for (size_t n = 0; n < args.size(); n++) {
             const auto& formal = sub->args[n];
             const Expression& a = *args[n];
             if (staged && !formal.arr && formal.dir == ArgumentDirection::In && a.kind != ExpressionKind::EmptyArgument) {
+                // A default (13.5.3) that names an earlier argument reads the
+                // value passed for it, still in its temporary.
+                const auto* fs = sub->sym && n < sub->sym->getArguments().size() ? sub->sym->getArguments()[n] : nullptr;
+                auto saveSubst = argSubst;
+                if (fs && fs->getDefaultValue() == &a)
+                    for (size_t k = 0; k < n; k++)
+                        if (stagedTmp[k] >= 0) argSubst[sub->sym->getArguments()[k]] = ref(stagedTmp[k], sub->args[k].sgn);
                 int tmp = fresh(formal.w);
                 Instr i; i.k = IK::Assign; i.sig = tmp; i.e = cloneConts(*a.type, expr(a));
+                argSubst = std::move(saveSubst);
                 prog.emit(i);
                 stagedSet.push_back({formal.sig, tmp});
+                stagedTmp[n] = tmp;
                 continue;
             }
             if (formal.dir == ArgumentDirection::Ref) {
@@ -3005,6 +3015,8 @@ struct Lowerer {
                     if (!curClass) unsupported("`this` outside a method");
                     return node(Op::This);
                 }
+                if (!argSubst.empty())   // an earlier argument, in a default (13.5.3)
+                    if (auto as = argSubst.find(&sym); as != argSubst.end()) return as->second;
                 int sg = sigFind(&sym);
                 if (sg < 0) unsupported("class handle with no signal");
                 return ref(sg);
