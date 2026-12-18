@@ -744,7 +744,9 @@ public:
             }
             o << SV << "const uint32_t ARMIN[] = {" << in << "};\n" << SV << "const uint32_t ARMOFF[] = {" << off << "};\n"
               << SV << "PSig ARMSNAP[" << n << "];\n" << SV << "uint8_t ARMST[" << armIns_.size() << "];   // 1 waiting, 2 done\n"
-              << SV << "uint32_t ARMLEFT = " << armIns_.size() << ";\n";
+              << SV << "uint32_t ARMLEFT = " << armIns_.size() << ";\n"
+              << SV << "uint32_t ARMPL[" << armIns_.size() << "];   // armChk: the arms not yet done, first ARMPN of them\n"
+              << SV << "uint32_t ARMPN = ~0u;\n";
             if (pure2State) {
                 // -2state-only: an input that starts X in 4-state would change
                 // to its first value at time 0 and wake the process; here it
@@ -6743,8 +6745,14 @@ private:
             o << "static void armSet(uint32_t k) {\n    switch (k) {\n";
             for (size_t k = 0; k < armSet_.size(); k++) o << "    case " << k << ":" << assign(*armSet_[k]) << "    break;\n";
             o << "    }\n    S.markFast();   // the block's comb pass runs again, now armed\n}\n";
+            // Only the arms still waiting are visited: one that is done
+            // (here or by its own wake) leaves the list.
             o << "static void armChk() {\n"
-                 "    for (uint32_t k = 0; k < " << armIns_.size() << "; k++) {\n"
+                 "    if (ARMPN == ~0u) { ARMPN = " << armIns_.size() << "; for (uint32_t k = 0; k < ARMPN; k++) ARMPL[k] = k; }\n"
+                 "    for (uint32_t i = 0; i < ARMPN;) {\n"
+                 "        const uint32_t k = ARMPL[i];\n"
+                 "        if (ARMST[k] == 2) { ARMPL[i] = ARMPL[--ARMPN]; continue; }\n"
+                 "        i++;\n"
                  "        if (ARMST[k] != 1) continue;\n"
                  << (pure2State ? "        if (ARMX[k]) { ARMST[k] = 2; ARMLEFT--; armSet(k); continue; }\n" : "") <<
                  "        for (uint32_t j = ARMOFF[k]; j < ARMOFF[k + 1]; j++) {\n"
