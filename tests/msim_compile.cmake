@@ -119,6 +119,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/selfchain.sv"
   "examples/evslice.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/evslice.sv"
+  "-x-assign 0 -x-initial 0 examples/armev.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/armev.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
@@ -365,9 +367,18 @@ foreach(c IN LISTS CASES)
       message(FATAL_ERROR "${c}: expected one rotated block and the interpreter's output\n${gote}\n${erre}")
     endif()
   endif()
+  # -2state-only by activity: the @* blocks arm where actQ sees an input
+  # change (armHit), not by armChk's scan.
+  if(c MATCHES "-2state-only.*armev")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 MSIM_WHYCYCLE=1 ${MSIM} -compile -o ${OUT}/c${n}v ${files}
+                    OUTPUT_VARIABLE gotv RESULT_VARIABLE rv ERROR_VARIABLE errv)
+    if(NOT rv EQUAL 0 OR NOT want STREQUAL gotv OR NOT errv MATCHES "4 @\\* arms, 4 armed by actQ")
+      message(FATAL_ERROR "${c}: expected 4 arms armed by actQ and the interpreter's output\n${gotv}\n${errv}")
+    endif()
+  endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart|armzero|mergegate|fullpart|selfchain|evslice")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart|armzero|mergegate|fullpart|selfchain|evslice|armev")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
