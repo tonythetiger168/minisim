@@ -70,6 +70,21 @@ cmp -s tm1.log tm2.log && cmp -s tm1.txt tm2.txt && grep -q "snoops [1-9]" tm1.t
   && ok "xj-e2: the same run twice, with snoops between the cores" || bad "xj-e2: runs differ or no coherence traffic"
 "$MVPLAT" "$E/xje2.elf" -cpumodel xj-e2,l2lat=20 -q > xje2l2.out 2>&1; rc=$?
 expect "xj-e2: a setting changes the timing (l2lat=20)" 0 xje2l2.out "^l2 176 (want 112)"
+"$MVPLAT" "$E/xje2.elf" -cpumodel xj-e2,loaduse=1,issue=3 -cpumodel-stats xje2w.txt -q > xje2w.out 2>&1; rc=$?
+expect "xj-e2: sizing settings (loaduse=1: a load chain at one cycle a load)" 0 xje2w.out "^ldchain 33 (want 64)"
+grep -q "no issue .* load use [1-9]" tm1.txt && grep -q "not paired: dependence [1-9]" tm1.txt \
+  && ok "xj-e2: stall and pairing reasons in -cpumodel-stats" || bad "xj-e2: no stall reasons"
+# The L1 D prefetcher speeds up streaming (memcpy over 1 MiB) and leaves a
+# random chase as it was; the branch predictors run the SMP program alike.
+"$MVPLAT" "$E/xje2mem.elf" -cpumodel xj-e2 -q > pf0.out 2>&1
+"$MVPLAT" "$E/xje2mem.elf" -cpumodel xj-e2,prefetch=1,pfdegree=4,pfqueue=8 -cpumodel-stats pf1.txt -q > pf1.out 2>&1
+a=$(awk '/^memcpy1m/{print $2}' pf0.out); b=$(awk '/^memcpy1m/{print $2}' pf1.out)
+[ -n "$a" ] && [ -n "$b" ] && [ "$b" -lt $((a / 3)) ] && grep -q "prefetches [1-9]" pf1.txt \
+  && ok "xj-e2: next-line prefetch, memcpy 1 MiB in $b cycles instead of $a" || { bad "xj-e2: prefetch"; cat pf0.out pf1.out; }
+for bp in "bp=0" "bp=2,loop=1" "bp=3,itc=256" "ras=0"; do
+  "$MVPLAT" "$E/smp64.elf" -harts 4 -cpumodel xj-e2,$bp -q > bp.out 2>&1; rc=$?
+  expect "xj-e2: 4 cores with $bp" 0 bp.out "harts 4 atomic 8000 locked 8000"
+done
 "$MVPLAT" "$E/hello64.elf" -cpumodel xj-e2 -cpumodel-from 100000 -cpumodel-stats - -q > tmfrom.out 2>&1; rc=$?
 expect "-cpumodel-from: the model waits for N instructions" 0 tmfrom.out "never turned on"
 "$MVPLAT" "$E/hello64.elf" -cpumodel xj-e3 -q > tmbad.out 2>&1; rc=$?
@@ -739,7 +754,7 @@ if [ -n "${MVPLAT_LINUX_KERNEL:-}" ] && [ -n "$BIOS" ]; then
   "$MVPLAT" -platform linux.json -bios "$BIOS" -kernel "$MVPLAT_LINUX_KERNEL" -initrd "$E/initramfs64.cpio" \
     -append "console=ttyS0 rdinit=/init" -harts 4 -mhz 1200 -cpumodel xj-e2 -cpumodel-stats linux_tm.txt -q > linux_tm.out 2>&1; rc=$?
   expect "Linux on 4 xj-e2 cores, cycle by cycle" 0 linux_tm.out "mvplat-init: powering off"
-  [ "$(grep -c '^xj-e2 core' linux_tm.txt)" = 4 ] && ok "xj-e2 counted all 4 cores under Linux" || bad "xj-e2 statistics under Linux"
+  [ "$(grep -c "^xj-e2 core.*IPC" linux_tm.txt)" = 4 ] && ok "xj-e2 counted all 4 cores under Linux" || bad "xj-e2 statistics under Linux"
   grep -q "^Linux version" linux.out && grep -q "smp: Brought up 1 node, 2 CPUs" linux.out &&
     ok "Linux brought up both harts and printed /proc/version" || bad "Linux SMP bring-up"
   # An rv64gc user space (floating point included): BusyBox's shell runs

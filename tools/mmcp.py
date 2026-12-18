@@ -51,7 +51,15 @@ LOG_TAIL = 60          # lines of a log returned with a result
 MAX_TEXT = 200_000     # characters of any one text field
 
 # Lines that mean a failure even when the simulator exits 0 (as mregress).
-ERROR_RX = re.compile(r"^(?:UVM_(?:ERROR|FATAL)\s*:\s*[1-9]|UVM_FATAL\b|Error-\[|\*E,|\*\* (?:Error|Fatal)|(?:Error|Fatal):|.*\$fatal\b|msim: .*(?:error|cannot)|.*:\d+:\d+: error:)")
+ERROR_RX = re.compile("|".join(f"(?:{p})" for p in [
+    r"^[ \t]*UVM_(?:ERROR|FATAL)\s*:\s*0*[1-9]",      # nonzero UVM totals
+    r"^[ \t]*UVM_FATAL\b(?![ \t]*:)",                  # a fatal report, not a zero total
+    r"^[ \t]*UVM_ERROR[ \t]+(?:.*[ \t]+)?@[ \t]*[^:\r\n]+:[^\r\n]*\[[^\]\r\n]+\]",  # a UVM error report
+    r"^Error-\[", r"^\*E,", r"^\*\* (?:Error|Fatal)",     # VCS, Xcelium, Questa
+    r"^(?i:error|fatal)\s*:",                           # generic, and a testbench's own ERROR: lines
+    r".*\b(?i:test\s+failed)\b",                         # a self-checking testbench's verdict line
+    r".*\$fatal\b", r"^msim: .*(?:error|cannot)", r"^msim: stopped by -maxtime\b",
+    r".*:\d+:\d+: error:"]))
 LOC_RX = re.compile(r"(?P<file>[^\s:]+\.(?:sv|svh|v|vh|vhd|vhdl)):(?P<line>\d+)(?::(?P<col>\d+))?")
 
 

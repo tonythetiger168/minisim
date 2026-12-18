@@ -46,6 +46,23 @@ module tb;
 endmodule
 """
 FATAL = 'module tb; initial begin #3 $fatal(1, "boom"); end endmodule\n'
+TBFAIL = """module tb;
+  initial begin
+    $display("ERROR: data mismatch @100");
+    $display("TEST FAILED: 1 errors");
+    $finish;
+  end
+endmodule
+"""
+
+TIMESCALED = """`timescale 1ns/1ps
+module tb;
+  logic clk = 0, rst = 1;
+  logic [3:0] q;
+  counter u(.clk(clk), .rst(rst), .q(q));
+endmodule
+"""
+
 BROKEN = "module tb;\n  logic a\n  initial a = 1;\nendmodule\n"
 LINTY = "module m(input logic [7:0] a, output logic [3:0] y);\n  logic [3:0] u;\n  always @(*) if (a[0]) y = a[3:0];\nendmodule\n"
 
@@ -193,6 +210,9 @@ class Engines(unittest.TestCase):
         (cls.root / "tb.sv").write_text(TB)
         (cls.root / "fatal.sv").write_text(FATAL)
         (cls.root / "broken.sv").write_text(BROKEN)
+        (cls.root / "tbfail.sv").write_text(TBFAIL)
+        (cls.root / "tbfail2.sv").write_text(TBFAIL.replace('$display("ERROR: data mismatch @100");', ""))
+        (cls.root / "ts.sv").write_text(TIMESCALED)
         (cls.root / "linty.sv").write_text(LINTY)
         cls.c = Client(cls.root)
         cls.c.rpc("initialize", {"protocolVersion": "2025-06-18"})
@@ -242,6 +262,18 @@ class Engines(unittest.TestCase):
         self.assertTrue(any(e.get("file", "").endswith("broken.sv") for e in r["errors"]), r["errors"])
         r, err = self.c.call("msim_run", files=["missing.sv"])
         self.assertTrue(err)
+        # A self-checking testbench's own ERROR: / TEST FAILED lines fail the
+        # run even though the simulator exits 0 (issue #862).
+        for f in ("tbfail.sv", "tbfail2.sv"):
+            r, _ = self.c.call("msim_run", files=[f], top="tb")
+            self.assertEqual(r["exit_status"], 0, r)
+            self.assertFalse(r["passed"], r)
+            self.assertEqual(r["status"], "error", r)
+
+    def test_debug_mixed_timescale(self):
+        # Only some files carry `timescale: mdebug defaults the rest as msim does.
+        d, err = self.c.call("mdebug_query", files=["rtl/counter.sv", "ts.sv"], top="tb", commands=["drivers tb.q"])
+        self.assertFalse(err, d)
 
     def test_lint(self):
         r, err = self.c.call("mlint_check", files=["linty.sv"], top="m")
