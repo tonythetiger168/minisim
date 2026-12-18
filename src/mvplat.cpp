@@ -404,6 +404,7 @@ void build(Machine& m, const json::Value& pl, const fs::path& dir, const Options
             auto r = std::make_unique<Ram>(d.get("size")->u64(), type == "ram");
             r->name = name;
             r->base = base();
+            r->boot = d.get("boot") && d.get("boot")->u64();
             if (d.get("file")) r->loadFile(rel(d.get("file")->str()), d.get("offset") ? d.get("offset")->u64() : 0);
             dev = std::move(r);
         } else if (type == "uart16550" || type == "uart") {
@@ -606,6 +607,10 @@ bool bootOs(Machine& m, const Options& o) {
     Device* ram = nullptr;
     for (auto& d : m.bus.devices())
         if (d->type == "ram" && (!ram || d->base < ram->base)) ram = d.get();
+    // A RAM marked "boot" wins over the lowest one (an on-chip SRAM at 0
+    // with the DRAM above it).
+    for (auto& d : m.bus.devices())
+        if (d->type == "ram" && static_cast<Ram*>(d.get())->boot) { ram = d.get(); break; }
     if (!ram) throw std::runtime_error("the platform has no RAM to boot from");
     auto isElf = [](const std::vector<uint8_t>& b) { return b.size() >= 4 && !memcmp(b.data(), "\x7f" "ELF", 4); };
 
@@ -632,7 +637,9 @@ bool bootOs(Machine& m, const Options& o) {
             // linked at 0) runs from the start of RAM.
             uint64_t lo = UINT64_MAX;
             for (auto& s : e.segs) lo = std::min(lo, s.addr);
-            uint64_t off = lo != UINT64_MAX && !m.bus.find(lo) ? ram->base - lo : 0;
+            bool bootRam = static_cast<Ram*>(ram)->boot;
+            bool inRam = lo >= ram->base && lo - ram->base < ram->size;
+            uint64_t off = lo != UINT64_MAX && (!m.bus.find(lo) || (bootRam && !inRam)) ? ram->base - lo : 0;
             for (auto& s : e.segs) m.poke(s.addr + off, s.data.data(), s.data.size());
             entry = e.entry + off;
             rv64 = e.is64;

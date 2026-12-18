@@ -36,6 +36,7 @@ inline void wrLE(uint8_t* p, unsigned n, uint64_t v) { memcpy(p, &v, n); }
 class Ram : public Device {
 public:
     Ram(uint64_t sz, bool rw) : mem_(sz), rw_(rw) { size = sz; type = rw ? "ram" : "rom"; }
+    bool boot = false;  // "boot": true: the RAM firmware, kernel and device tree go in
     Acc read(uint64_t off, unsigned n, uint64_t& v, const Who&) override {
         v = rdLE(&mem_[off], n);
         return Acc::Ok;

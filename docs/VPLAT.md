@@ -242,7 +242,7 @@ it). It is the address map most RISC-V bare-metal software already targets.
 
 | Device | Registers | Notes |
 | --- | --- | --- |
-| `ram`, `rom` | plain memory | `file` (and `offset`) preloads it; a ROM refuses writes with an access fault |
+| `ram`, `rom` | plain memory | `file` (and `offset`) preloads it; a ROM refuses writes with an access fault. `"boot": true` on a RAM makes it the one `-bios`, `-kernel` and the device tree go in (default: the lowest RAM), for a SoC with an on-chip SRAM below its DRAM |
 | `uart16550` | 16550 at `base + (index << shift)` | transmit goes to stdout; `input` (or `-input` for the first UART) is what it receives; interrupt on receive data and on THR empty |
 | `clint` | `msip` at `4*h`, `mtimecmp` at `0x4000 + 8*h`, `mtime` at `0xbff8` | `mtime` follows the asking hart's cycle count |
 | `plic` | priorities, pending, per-hart enables, threshold, claim/complete | one M-mode context per hart; level-triggered sources |
