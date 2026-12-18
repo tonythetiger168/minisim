@@ -2235,6 +2235,7 @@ private:
     int fxWDepth_ = 0;
     bool actOn_ = false;   // the cycle domain's 2-state pass runs by activity (actQ)
     std::vector<int> actTid_;   // actOn_: signal -> its tracked index, or -1
+    std::vector<char> armEv_;   // per arm: armed from actQ's change marks (armHit), not scanned by armChk
     std::vector<char> directSig_;   // emitCycle: registers stored at their NBA (directNba); their stores mark PDL
     const bool noDirMark_ = std::getenv("MSIM_NODIRMARK") != nullptr;   // scan them in actQ instead
     std::vector<int> actExt_;   // actOn_: the outside signals; a change wakes actExt, which lists it (apend)
@@ -6759,8 +6760,9 @@ private:
             o << "    }\n    S.markFast();   // the block's comb pass runs again, now armed\n}\n";
             // Only the arms still waiting are visited: one that is done
             // (here or by its own wake) leaves the list.
+            o << "static uint32_t armPLInit();\n";
             o << "static void armChk() {\n"
-                 "    if (ARMPN == ~0u) { ARMPN = " << armIns_.size() << "; for (uint32_t k = 0; k < ARMPN; k++) ARMPL[k] = k; }\n"
+                 "    if (ARMPN == ~0u) ARMPN = armPLInit();\n"
                  "    for (uint32_t i = 0; i < ARMPN;) {\n"
                  "        const uint32_t k = ARMPL[i];\n"
                  "        if (ARMST[k] == 2) { ARMPL[i] = ARMPL[--ARMPN]; continue; }\n"
@@ -7663,6 +7665,22 @@ private:
             // after achk): a private output of -2state-only against its shadow
             // with its readers named, no table walk (MSIM_NOINLCHK=1: actQ
             // walks ACO as before).
+            // An @* arming process whose inputs are all tracked here is armed
+            // where actQ sees one of them change (armHit), instead of armChk
+            // comparing its inputs on every pass (C910: 1765 arms that never
+            // arm, 8222 inputs, 8% of the run). MSIM_NOARMEV=1: all scanned.
+            std::vector<std::vector<int>> armOfT(tsig.size());
+            armEv_.assign(armIns_.size(), 0);
+            // -2state-only only: in 4-state an input can go from X back to the
+            // value its shadow already holds (armzero.sv), a change actQ never sees.
+            if (pure2State && !std::getenv("MSIM_NOARMEV"))
+                for (size_t k = 0; k < armIns_.size(); k++) {
+                    bool ev = !armPubX_[k] && !armIns_[k].empty();
+                    for (int x : armIns_[k]) ev = ev && x < (int)tid.size() && tid[x] >= 0 && !readers[tid[x]].empty();
+                    if (!ev) continue;
+                    armEv_[k] = 1;
+                    for (int x : armIns_[k]) armOfT[tid[x]].push_back((int)k);
+                }
             const bool inlChk = !std::getenv("MSIM_NOINLCHK");
             std::string qw;
             for (size_t c = 0; c < NC; c++) {
@@ -7674,6 +7692,7 @@ private:
                         const auto& rd = readers[t];
                         if (pure2State && isPriv(sg) && rd.size() <= 8) {
                             qw += " { ASh& h = ASH[" + std::to_string(t) + "]; const uint64_t v = P" + std::to_string(sg) + ".v; if (v != h.v) { h.v = v;";
+                            if ((size_t)t < armOfT.size()) for (int k : armOfT[t]) qw += " armHit(" + std::to_string(k) + ");";
                             // Not its own call when that writes it before any read (selfOk).
                             std::map<int, uint64_t> wm;
                             for (int r : rd)
@@ -7695,6 +7714,23 @@ private:
             qw += "static void (*const QF[])() = {";
             for (size_t c = 0; c < NC; c++) qw += (c ? ", QW" : "QW") + std::to_string(c);
             qw += "};\n";
+            if (!armIns_.empty()) {
+                // armHit: an input of arm k changed; it arms when some input
+                // differs from its value at the start of the wait (as armChk).
+                o << "static void armHit(uint32_t k) {\n"
+                     "    if (ARMST[k] != 1) return;\n"
+                     "    for (uint32_t j = ARMOFF[k]; j < ARMOFF[k + 1]; j++) {\n"
+                     "        const PSig& a = PA[ARMIN[j]]; const PSig& b = ARMSNAP[j];\n"
+                     "        if (a.v != b.v || a.x != b.x || a.z != b.z) { ARMST[k] = 2; ARMLEFT--; armSet(k); return; }\n"
+                     "    }\n}\n";
+                std::string r0 = "0", rk;
+                size_t n = 0;
+                for (size_t t = 0; t < armOfT.size(); t++) {
+                    for (int k : armOfT[t]) rk += (n++ ? "," : "") + std::to_string(k);
+                    r0 += "," + std::to_string(n);
+                }
+                o << "static const uint32_t ARMR0[] = {" << r0 << "};\nstatic const uint32_t ARMRK[] = {" << (n ? rk : "0") << "};\n";
+            }
             o << "struct ATr { PSig* p; int32_t s; int32_t w; uint32_t r0, r1; };\nstatic const ATr AT[] = {";
             std::string rd;
             size_t nr = 0;
@@ -7816,6 +7852,7 @@ private:
                 for (int c : always) al += (al.empty() ? "" : ",") + std::to_string(c);
                 o << "static const uint32_t AALW[] = {" << (al.empty() ? "0" : al) << "};\nstatic const uint32_t AALWN = " << always.size() << ";\n";
             }
+            const std::string armM = armIns_.empty() ? "" : std::string(" for (uint32_t r = ARMR0[t]; r < ARMR0[t + 1]; r++) armHit(ARMRK[r]);");
             o << "static bool ACTOK = false;\n"
                  // Woken by one outside signal (ctx: its number), before combAll.
                  "static void actExt(const void* c) { apend((long)(intptr_t)c); }\n"
@@ -7847,8 +7884,8 @@ private:
                              : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
                  "    return achkSlow(t);\n"
                  "}\n"
-                 + (cdBits ? "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CDW[AWM[r].w] |= AWM[r].m; }\n"
-                           : "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) cdset(ARD[r]); }\n")
+                 + (cdBits ? "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) CDW[AWM[r].w] |= AWM[r].m;" + armM + " }\n"
+                           : "static inline void amark(uint32_t t) { for (uint32_t r = AT[t].r0; r < AT[t].r1; r++) cdset(ARD[r]);" + armM + " }\n")
                  << qw
                  // The 2-state pass by activity. False: a statement bailed (cdirty), the 4-state pass follows.
                  << (std::getenv("MSIM_ACTSTAT") ? "static uint64_t AQ_pass, AQ_full, AQ_run, AQ_bail, AQ_src;\n"
@@ -7905,6 +7942,15 @@ private:
                  "    }\n" : "") <<
                  "    return true;\n"
                  "}\n";
+        }
+        if (!armIns_.empty()) {   // armChk's list: the arms actQ does not arm (armHit)
+            if (!actOn_) armEv_.assign(armIns_.size(), 0);
+            if (std::getenv("MSIM_WHYCYCLE"))
+                std::fprintf(stderr, "cycle domain: %zu @* arms, %zu armed by actQ\n", armIns_.size(), (size_t)std::count(armEv_.begin(), armEv_.end(), 1));
+            std::string ev;
+            for (size_t k = 0; k < armIns_.size(); k++) ev += (k ? (k % 64 ? "," : ",\n") : "") + std::string(k < armEv_.size() && armEv_[k] ? "1" : "0");
+            o << "static const uint8_t ARMEV[] = {" << ev << "};\n"
+                 "static uint32_t armPLInit() { uint32_t n = 0; for (uint32_t k = 0; k < " << armIns_.size() << "; k++) if (" << (pure2State ? "!ARMEV[k] || ARMX[k]" : "!ARMEV[k]") << ") ARMPL[n++] = k; return n; }\n";
         }
         if (std::getenv("MSIM_WHYSHARE"))
             std::fprintf(stderr, "shared comb code: %zu of %zu bytes are calls to another instance's copy\n", shareSaved_, shareTotal_);
