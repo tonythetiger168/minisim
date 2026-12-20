@@ -2761,6 +2761,31 @@ private:
                     fi = {w, false};
                     return true;
                 }
+                // Up to 64 bits of an element of an array of wide elements in
+                // S.sigs (a[i][hi:lo]): from the element's limbs in place, not a
+                // copy of it. A memory read port cut into pieces (Rocket's cache
+                // and queue RAMs, 65 to 126 bits) reads each piece this way.
+                if (r && r->op == Op::ArrRead && !r->at && e->lo >= 0 && w >= 1 && w <= 64 && !std::getenv("MSIM_NOWIDEARR")) {
+                    const ArrShape* a = r->arr.get();
+                    if (a && a->base >= 0 && !a->dynElem && a->dims.size() == 1 && r->kids.size() == 1 && a->elemW > 64 && e->hi < a->elemW &&
+                        a->count >= 1) {
+                        bool ok = true;
+                        for (int k = 0; k < a->count && ok; k++)
+                            ok = !isPriv(a->base + k) && a->base + k < (int)sigW_.size() && sigW_[a->base + k] == a->elemW;
+                        std::string I;
+                        FastInfo fa{};
+                        if (ok && fx(r->kids[0], I, fa, refs)) {
+                            auto [l, rr] = a->dims[0];
+                            std::string off = l <= rr ? "((uint64_t)(" + I + ") - (uint64_t)" + std::to_string(l) + "LL)"
+                                                      : "((uint64_t)" + std::to_string(l) + "LL - (uint64_t)(" + I + "))";
+                            std::string val = "S.sigs[" + std::to_string(a->base) + " + (" + off + " < " + std::to_string(a->count) + " ? " + off + " : 0)].val";
+                            fxOor_.push_back("(" + off + " >= " + std::to_string(a->count) + " || bitsXZ(" + val + ", " + std::to_string(e->lo) + ", " + std::to_string(w) + "))");
+                            out = "bitsV(" + val + ", " + std::to_string(e->lo) + ", " + std::to_string(w) + ")";
+                            fi = {w, false};
+                            return true;
+                        }
+                    }
+                }
                 // (v >> i)[hi:lo], (v << i)[hi:lo] and (v >>> i)[hi:lo] of a vector
                 // wider than 64 bits (a concatenation of narrow fields, a wide
                 // constant, a wide signal in S.sigs): the vector as words, the
@@ -5756,6 +5781,7 @@ private:
             case Op::Const: return e->k.w;
             case Op::Ref: return e->sig >= 0 && (size_t)e->sig < sigW_.size() ? sigW_[e->sig] : -1;
             case Op::Slice: return e->hi - e->lo + 1;
+            case Op::ArrRead: return e->arr && e->arr->elemW > 0 ? e->arr->elemW : -1;
             case Op::Resize: return e->hi;
             case Op::Concat: { int w = 0; for (auto& k : e->kids) { int x = widthOf(k); if (x < 0) return -1; w += x; } return w; }
             case Op::Mux: { int a = widthOf(e->kids[1]), b = widthOf(e->kids[2]); return a == b ? a : -1; }
@@ -5834,7 +5860,9 @@ private:
             for (auto& a : in.args) each(a, f);
             for (auto& a : in.aidx) each(a, f);
         };
-        auto drop = [&](int x) { if (isW(x)) W[x] = 0; };
+        std::vector<int> whyW(ns, 0);
+        auto dropL = [&](int x, int l) { if (isW(x)) { W[x] = 0; whyW[x] = l; } };
+#define drop(x) dropL((x), __LINE__)
         auto dropAll = [&](const Instr& in) {
             exprs(in, [&](const Expr& x, bool sl) { drop(sl ? x.kids[0]->sig : x.sig); });
             drop(in.sig); drop(in.dres); drop(in.dkey); drop(in.dsrc); drop(in.dyn);
@@ -5850,7 +5878,7 @@ private:
         static const std::set<Op> pure = {Op::Const, Op::Ref, Op::Not, Op::And, Op::Or, Op::Xor, Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod,
                                           Op::Eq, Op::Ne, Op::CaseEq, Op::CaseZEq, Op::CaseXEq, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Shl, Op::Shr,
                                           Op::Asr, Op::Resize, Op::LogNot, Op::LogAnd, Op::LogOr, Op::RedAnd, Op::RedOr, Op::RedXor, Op::Slice,
-                                          Op::Index, Op::Concat, Op::Mux, Op::WildEq};
+                                          Op::Index, Op::Concat, Op::Mux, Op::WildEq, Op::ArrRead};
         std::function<bool(const E&)> isPure = [&](const E& e) {
             if (!e) return true;
             if (e->at || !pure.count(e->op)) return false;
@@ -5890,6 +5918,10 @@ private:
                 });
             }
         }
+#undef drop
+        if (std::getenv("MSIM_WHYWIDE"))
+            for (size_t x = 0; x < ns; x++)
+                if (wide_[x] && !W[x]) std::fprintf(stderr, "wide kept whole: %s (%d bits), codegen.hpp line %d\n", sigName_[x].c_str(), sigW_[x], whyW[x]);
         for (size_t x = 0; x < ns; x++) {
             if (!W[x]) continue;
             std::set<int>& c = cuts[(int)x];
@@ -5906,6 +5938,7 @@ private:
                 priv_.push_back(1);
                 pieceOf_.push_back((int)x);
             }
+            if (std::getenv("MSIM_WHYWIDE")) std::fprintf(stderr, "wide in pieces: %s (%d bits, %zu pieces)\n", sigName_[x].c_str(), sigW_[x], ps.size());
             pieces_[(int)x] = std::move(ps);
         }
         if (std::getenv("MSIM_WHYCYCLE")) {
@@ -6084,8 +6117,15 @@ private:
             size_t nAlias = 0;
             for (size_t a = 0; a < ns; a++) nAlias += alias[a] >= 0;
             auto rw = [&](Expr& x) { if (ok(x.sig) && alias[x.sig] >= 0) { undo_.push_back({&x, x}); x.sig = root(x.sig); } };
+            // The kernel prints from S.sigs, where a piece of a wide signal
+            // has no entry: a $display keeps naming the copy (Rocket's testbench
+            // prints a port that copies 64 bits of a queue RAM's read data).
+            auto rwSys = [&](Expr& x) { if (ok(x.sig) && alias[x.sig] >= 0 && (size_t)root(x.sig) < realSigs_) { undo_.push_back({&x, x}); x.sig = root(x.sig); } };
             for (size_t i = 0; i < procs.size(); i++)
-                if (mine[i]) for (auto& in : procs[i].prog->code) exprs(in, rw);
+                if (mine[i])
+                    for (auto& in : procs[i].prog->code)
+                        if (in.k == IK::Display || in.k == IK::Strobe || in.k == IK::Monitor) exprs(in, rwSys);
+                        else exprs(in, rw);
             // A private wire one straight comb assign writes (a = E) and one
             // comb statement reads, once: the reader computes E in its place
             // and the write goes to combDead below (nothing live reads it),

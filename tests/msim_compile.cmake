@@ -121,6 +121,10 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/evslice.sv"
   "-x-assign 0 -x-initial 0 examples/armev.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/armev.sv"
+  "-x-assign 0 -x-initial 0 examples/widearr.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/widearr.sv"
+  "-x-assign 0 -x-initial 0 examples/widecopy.sv"
+  "-2state-only -x-assign 0 -x-initial 0 examples/widecopy.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
@@ -376,9 +380,24 @@ foreach(c IN LISTS CASES)
       message(FATAL_ERROR "${c}: expected 4 arms armed by actQ and the interpreter's output\n${gotv}\n${errv}")
     endif()
   endif()
+  # A wide memory read port becomes private pieces, each read from its
+  # slice of the array element in place (bitsV), not a copy of the element.
+  if(c MATCHES "-2state-only.*widearr")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_WHYCYCLE=1 ${MSIM} -compile -o ${OUT}/c${n}w ${files}
+                    OUTPUT_VARIABLE gotw RESULT_VARIABLE rw ERROR_VARIABLE errw)
+    file(GLOB wsrc ${OUT}/c${n}w/*.cpp)
+    set(wgen "")
+    foreach(f ${wsrc})
+      file(READ ${f} t)
+      string(APPEND wgen "${t}")
+    endforeach()
+    if(NOT rw EQUAL 0 OR NOT want STREQUAL gotw OR NOT errw MATCHES "2 wide signals kept as 6 pieces" OR NOT wgen MATCHES "bitsV\\(S\\.sigs\\[")
+      message(FATAL_ERROR "${c}: expected both read ports in pieces read in place, and the interpreter's output\n${gotw}\n${errw}")
+    endif()
+  endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
   # every design here with one unit per call: the same output as above.
-  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart|armzero|mergegate|fullpart|selfchain|evslice|armev")
+  if(c MATCHES "^bench/|xinit|wiresub|domain|cycle|clk|gate|dirmark|actwide|conerst|actchain|widefw|widepart|armzero|mergegate|fullpart|selfchain|evslice|armev|widearr|widecopy")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_COMBACTMIN=1 MSIM_QCHUNK=1 ${MSIM} -compile -O1 -o ${OUT}/c${n}a ${files}
                     OUTPUT_VARIABLE gota RESULT_VARIABLE ra ERROR_VARIABLE erra)
     if(NOT ra EQUAL 0 OR NOT want STREQUAL gota)
