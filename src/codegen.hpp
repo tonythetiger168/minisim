@@ -7795,7 +7795,12 @@ private:
             else o << "};\nstatic const uint32_t ARD[] = {" << (nr ? rd : "0") << "};\n";
             // Each tracked signal's shadow, with its PSig pointer beside it (copied
             // from AT once): a private signal's check touches one line, not four.
-            o << "struct ASh { PSig* p; const Val* q; uint64_t v, x, z; };\nstatic ASh ASH[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
+            // -2state-only: the hot part (pointer, value) is 16 bytes and the
+            // public signals' x, z and Val pointer sit in ASC: Rocket's actQ
+            // missed the data cache on 40-byte entries (80k of them).
+            o << (pure2State ? "struct ASh { PSig* p; uint64_t v; };\nstruct ASc { const Val* q; uint64_t x, z; };\n"
+                             : "struct ASh { PSig* p; uint64_t v, x, z; };\nstruct ASc { const Val* q; };\n")
+              << "static ASh ASH[" << tsig.size() << "];\nstatic ASc ASC[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
             std::string src;
             size_t nsrc = 0, next = 0;
             std::vector<std::pair<int, int>> srcP;   // (signal, t) of the scanned private signals
@@ -7901,13 +7906,14 @@ private:
                  // The private one inline; the rest out of line, so the common
                  // path saves no registers (Rocket: a billion checks).
                  "static __attribute__((noinline)) bool achkSlow(uint32_t t) {\n"
-                 "    ASh& h = ASH[t];\n"
-                 "    if (h.p) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"   // x and z are always 0
-                                : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
-                 "    if (h.q && h.q->hi.empty()) { const Val& q = *h.q; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[1]++; AK_c[1] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    ASh& h = ASH[t]; ASc& c = ASC[t];\n"
+                 + std::string(pure2State ? "    uint64_t& hx = c.x; uint64_t& hz = c.z;\n" : "    uint64_t& hx = h.x; uint64_t& hz = h.z;\n") +
+                 "    if (h.p) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == hx && q.z == hz)); " : "") + (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"   // x and z are always 0
+                                : "if (q.v == h.v && q.x == hx && q.z == hz) return false; h.v = q.v; hx = q.x; hz = q.z; return true; }\n") +
+                 "    if (c.q && c.q->hi.empty()) { const Val& q = *c.q; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[1]++; AK_c[1] += (!(q.v == h.v && q.x == hx && q.z == hz)); " : "") + "if (q.v == h.v && q.x == hx && q.z == hz) return false; h.v = q.v; hx = q.x; hz = q.z; return true; }\n"
                  "    const ATr& a = AT[t];\n"
                  "    const Val& q = S.sigs[a.s].val;\n"
-                 "    if (a.w <= 64 && q.hi.empty()) { " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[2]++; AK_c[2] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (a.w <= 64 && q.hi.empty()) { " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[2]++; AK_c[2] += (!(q.v == h.v && q.x == hx && q.z == hz)); " : "") + "if (q.v == h.v && q.x == hx && q.z == hz) return false; h.v = q.v; hx = q.x; hz = q.z; return true; }\n"
                  "    " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[3]++;" : "") + "\n"
                  // Same limb count (the usual case): one memcmp of the limbs.
                  "    const Val& sw = ASW[t];\n"
@@ -7919,7 +7925,7 @@ private:
                  "}\n"
                  "static inline bool achk(uint32_t t) {\n"
                  "    ASh& h = ASH[t];\n"
-                 "    if (__builtin_expect(h.p != nullptr, 1)) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") +
+                 "    if (__builtin_expect(h.p != nullptr, 1)) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (q.v != h.v); " : "") +
                  (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"
                              : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
                  "    return achkSlow(t);\n"
@@ -7934,7 +7940,7 @@ private:
                  "static bool actQ() {\n"
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
                  "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) { ASH[t].p = AT[t].p;"
-                 " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; }"
+                 " ASC[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; }"
                  " for (auto& x : PAT) x = -1;" << (std::getenv("MSIM_ACTSTAT") ? " std::atexit(AK_print);" : "") << " for (uint32_t i = 0; i < ADLN; i++) PAT[AT[ADL[i]].p - PA] = (int32_t)ADL[i]; return true; }();\n"
                  "    (void)ahInit;\n"
                  << (cdBits ? "    if (!ACTOK) { std::memset(CDW, 0xff, sizeof CDW); if (ACN & 63) CDW[ACW - 1] = (1ULL << (ACN & 63)) - 1; }\n"
