@@ -72,7 +72,14 @@ using Handle = coroutine_handle<>;
 #ifdef MINISIM_FST
 #include "fstapi.h"
 #endif
-struct Sig { string name; int w; Val val; vector<Drv> drv; bool net; bool hide = false; uint8_t kind = NR_WIRE; uint8_t fl = 0; uint8_t p0 = 2; uint64_t at = ~0ULL; };  // p0, at: bit 0 before the last change and its time (msim -xprop edges)  // fl: SF_HELD / SF_LISTEN (force, 10.6)  // hide: array element, kept out of the VCD  // drv: one contribution per driver; net: wire, else reg
+// The value and width first: they and the flags fill the first 64 bytes, so
+// reading a signal touches one cache line. With the name first the value
+// straddled two (OpenC910 in event mode: 1 L1 miss per 40 instructions).
+// msim -xprop's edge record (bit 0 before the last change and its time) is
+// in Sim::edgeP0 / edgeAt, kept only with edgeTrack: Sig is 128 bytes, two
+// whole lines.
+struct alignas(64) Sig { Val val; int w; bool net; bool hide = false; uint8_t kind = NR_WIRE; uint8_t fl = 0; vector<Drv> drv; string name; };
+static_assert(offsetof(Sig, drv) <= 64 && sizeof(Sig) == 128, "Sig: value, width and flags in the first line");  // fl: SF_HELD / SF_LISTEN (force, 10.6)  // hide: array element, kept out of the VCD  // drv: one contribution per driver; net: wire, else reg
 // `fired` is shared by all waiters of one multi-event wait: the first hit sets it,
 // the others become stale and are dropped. Null for a plain single-event wait.
 struct Waiter { Handle h; Edge e; shared_ptr<bool> fired; bool late = false; };
@@ -1519,6 +1526,8 @@ struct Sim {
     // msim -xprop (SF_XPROP_EDGE): set() keeps each signal's bit 0 from
     // before its last change and the time of that change (Sig::p0, at).
     bool edgeTrack = false;
+    vector<uint8_t> edgeP0;    // per signal, with edgeTrack: bit 0 before its last change (2 = x)
+    vector<uint64_t> edgeAt;   // ...and the time of that change
     uint64_t xAt = ~0ULL;   // the last time step in which bit 0 of a signal changed from or to x (kept with edgeTrack)
     int sig(const string& n, int w, bool net = false);   // kernel object (MSIM_KDEF below)
     void spawn(Task t) { all.push_back(t.h); wheel[now].push_back(t.h); }
@@ -3532,7 +3541,8 @@ struct Sim {
         }
         if (__builtin_expect(!pathIn.empty(), 0) && (size_t)s < pathIn.size() && pathIn[s]) lastChg[s] = now;
         if (__builtin_expect(edgeTrack, 0)) {   // msim -xprop
-            g.p0 = (uint8_t)o; g.at = now;
+            if (edgeP0.size() < sigs.size()) { edgeP0.resize(sigs.size(), 2); edgeAt.resize(sigs.size(), ~0ULL); }
+            edgeP0[s] = (uint8_t)o; edgeAt[s] = now;
             if (o == 2 || n == 2) xAt = now;
         }
         if (observed) dump(s);   // a VCD or FST open sets observed (dumpvars)
@@ -4068,7 +4078,8 @@ MSIM_KDEF int Sim::sig(const string& n, int w, bool net) {
     // one, blk[2].x (a signal in a generate block) is not.
     size_t dot = n.rfind('.');
     bool elem = n.find('[', dot == string::npos ? 0 : dot + 1) != string::npos;
-    sigs.push_back({n, w, init, {}, net, elem || n.find('$') != string::npos});
+    sigs.emplace_back();
+    { Sig& g = sigs.back(); g.name = n; g.w = w; g.val = init; g.net = net; g.hide = elem || n.find('$') != string::npos; }
     if (n.starts_with("_xp$")) edgeTrack = edgeOff = true;   // a temporary of msim -xprop: the design asks about edges
     waiters.emplace_back();
     return (int)sigs.size() - 1;
@@ -4110,8 +4121,8 @@ inline Sim S;
 inline int edgeClassNow(int s, bool neg, bool level) {
     if (s < 0 || (size_t)s >= S.sigs.size()) return 0;
     const Sig& g = S.sigs[s];
-    if (g.at != S.now) return 0;
-    int o = g.p0, n = Sim::bit0(g.val), from = neg ? 1 : 0, to = 1 - from;
+    if ((size_t)s >= S.edgeAt.size() || S.edgeAt[s] != S.now) return 0;
+    int o = S.edgeP0[s], n = Sim::bit0(g.val), from = neg ? 1 : 0, to = 1 - from;
     if (level) return n == to && o != to ? 1 : o == from && n == 2 ? 2 : 0;
     if (o == from && n == to) return 1;
     return (o == 2 && n == to) || (o == from && n == 2) ? 2 : 0;
