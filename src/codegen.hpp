@@ -455,7 +455,13 @@ public:
              "        for (int i = 0; i < n; i++) { v = (v << a.w) | a.v; x = (x << a.w) | a.x; z = (z << a.w) | a.z; }\n"
              "        return make(v, x, a.w * n, z);\n"
              "    }\n"
-             "    Val r{0, 0, 0}; for (int i = 0; i < n; i++) r = cat1(r, a); return r;\n"
+             // Wide: each copy put into place once. cat1 in a loop copied the
+             // growing result every time (C910's {535{sel}} masks: O(n^2)).
+             "    if (a.w <= 0 || n <= 0) return Val{0, 0, 0};\n"
+             "    if (n == 1) { Val r = a; r.sgn = false; return r; }\n"
+             "    Val r = make(0, 0, a.w * n);\n"
+             "    for (int i = 0; i < n; i++) copyBits(r, i * a.w, a, 0, a.w);\n"
+             "    return r;\n"
              "}\n"
              "static E X(Op op, Val k, int sig, int hi, int lo, bool sg, std::vector<E> kids) {\n"
              "    E e = node(op, std::move(kids)); e->k = k; e->sig = sig; e->hi = hi; e->lo = lo; e->sgn = sg; return e;\n"

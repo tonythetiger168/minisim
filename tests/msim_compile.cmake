@@ -125,6 +125,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/widearr.sv"
   "-x-assign 0 -x-initial 0 examples/widecopy.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/widecopy.sv"
+  "examples/repwide.sv"
+  "-2state-only examples/repwide.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
