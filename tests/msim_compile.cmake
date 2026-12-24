@@ -383,7 +383,7 @@ foreach(c IN LISTS CASES)
   # A wide memory read port becomes private pieces, each read from its
   # slice of the array element in place (bitsV), not a copy of the element.
   if(c MATCHES "-2state-only.*widearr")
-    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_WHYCYCLE=1 ${MSIM} -compile -o ${OUT}/c${n}w ${files}
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env MSIM_WHYCYCLE=1 MSIM_PASTAT=1 ${MSIM} -compile -o ${OUT}/c${n}w ${files}
                     OUTPUT_VARIABLE gotw RESULT_VARIABLE rw ERROR_VARIABLE errw)
     file(GLOB wsrc ${OUT}/c${n}w/*.cpp)
     set(wgen "")
@@ -393,6 +393,12 @@ foreach(c IN LISTS CASES)
     endforeach()
     if(NOT rw EQUAL 0 OR NOT want STREQUAL gotw OR NOT errw MATCHES "2 wide signals kept as 6 pieces" OR NOT wgen MATCHES "bitsV\\(S\\.sigs\\[")
       message(FATAL_ERROR "${c}: expected both read ports in pieces read in place, and the interpreter's output\n${gotw}\n${errw}")
+    endif()
+    # PA holds the private signals only (codegen.hpp slotOf), not a slot
+    # for every signal number.
+    string(REGEX MATCH "PA: ([0-9]+) slots, ([0-9]+) private" pam "${errw}")
+    if(NOT pam OR NOT CMAKE_MATCH_1 EQUAL CMAKE_MATCH_2)
+      message(FATAL_ERROR "${c}: PA is not compact: ${pam}")
     endif()
   endif()
   # The cycle domain's 2-state pass by activity (codegen.hpp actQ), on
