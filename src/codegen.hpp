@@ -703,15 +703,19 @@ public:
         // One array, indexed by signal: shared comb code (shareChunks) reaches
         // the private signals of another instance at a constant distance.
         {
-            size_t np = 0;
-            for (size_t x = 0; x < priv_.size(); x++) if (priv_[x]) np = x + 1;
+            const size_t np = slotCount();
+            if (std::getenv("MSIM_PASTAT")) {
+                size_t npv = 0;
+                for (size_t x = 0; x < priv_.size(); x++) npv += priv_[x] != 0;
+                std::fprintf(stderr, "PA: %zu slots, %zu private, %zu signals\n", np, npv, sigs.size());
+            }
             o << SV << "PSig PA[" << std::max<size_t>(np, 1) << "];\n";
             // Direct NBAs that changed a register (PDM, see directNba): actQ
             // checks these instead of scanning every direct register.
             o << SV << "uint8_t PDF[" << std::max<size_t>(np, 1) << "];\n" << SV << "uint32_t PDL[" << std::max<size_t>(np, 1) << "];\n" << SV << "uint32_t PDN;\n"
                  "#define PDM(p) do { const uint32_t ix_ = (uint32_t)(&(p) - PA); if (!PDF[ix_]) { PDF[ix_] = 1; PDL[PDN++] = ix_; } } while (0)\n";
             for (size_t x = 0; x < priv_.size(); x++)
-                if (priv_[x]) o << SV << "PSig& P" << x << " = PA[" << x << "];\n";
+                if (priv_[x]) o << SV << "PSig& P" << x << " = PA[" << slotOf((long long)x) << "];\n";
             // A variable known before time 0 (CodegenSig::init: -x-initial 0, an
             // arming flag) starts with that value.
             o << "struct PInitRow { uint32_t s; uint64_t v, x, z; };\nstatic const PInitRow PINIT[] = {";
@@ -721,20 +725,20 @@ public:
                 if (priv_[x]) {
                     const bool k = x < sigs.size() && sigs[x].init && !sigNet_[x];
                     if (!k && g_xInit0 && !sigNet_[x]) {   // -x-initial 0
-                        o << (c++ ? ", " : "") << "{" << x << ", 0, 0, 0}";
+                        o << (c++ ? ", " : "") << "{" << slotOf((long long)x) << ", 0, 0, 0}";
                         continue;
                     }
                     if (auto ci = constInit_.find((int)x); ci != constInit_.end()) {   // a constant continuous assign (privateSigs)
-                        o << (c++ ? ", " : "") << "{" << x << ", " << ci->second << "ULL, 0, 0}";
+                        o << (c++ ? ", " : "") << "{" << slotOf((long long)x) << ", " << ci->second << "ULL, 0, 0}";
                         continue;
                     }
                     if (sigNet_[x] && x < sigs.size() && g_xInit0) {   // -x-initial 0: a net (or the bits of one) nothing drives starts at 0 (msim.cpp xInitialZero)
                         const Val* iv = nullptr;
                         for (auto& [who, v] : sigs[x].netInit) if (who < 0 && v.hi.empty()) iv = &v;
-                        if (iv) { o << (c++ ? ", " : "") << "{" << x << ", " << iv->v << "ULL, " << iv->x << "ULL, " << iv->z << "ULL}"; continue; }
+                        if (iv) { o << (c++ ? ", " : "") << "{" << slotOf((long long)x) << ", " << iv->v << "ULL, " << iv->x << "ULL, " << iv->z << "ULL}"; continue; }
                     }
                     pinitX_[x] = !k || sigs[x].x != 0;
-                    o << (c++ ? ", " : "") << "{" << x << ", " << (k ? std::to_string(sigs[x].v) + "ULL" : "0") << ", "
+                    o << (c++ ? ", " : "") << "{" << slotOf((long long)x) << ", " << (k ? std::to_string(sigs[x].v) + "ULL" : "0") << ", "
                       << (k ? std::to_string(sigs[x].x) + "ULL" : M(sigW_[x])) << ", "
                       << (k ? std::to_string(sigs[x].z) + "ULL" : sigNet_[x] ? M(sigW_[x]) : "0") << "}";
                 }
@@ -746,7 +750,7 @@ public:
             std::string in, off = "0";
             size_t n = 0;
             for (auto& a : armIns_) {
-                for (int x : a) in += (n++ ? ", " : "") + std::to_string(x);
+                for (int x : a) in += (n++ ? ", " : "") + std::to_string(slotOf(x));
                 off += ", " + std::to_string(n);
             }
             o << SV << "const uint32_t ARMIN[] = {" << in << "};\n" << SV << "const uint32_t ARMOFF[] = {" << off << "};\n"
@@ -1847,6 +1851,35 @@ private:
    // regWrite stores without comparing first   // a one-bit write goes through set()
     std::map<int, uint64_t> constInit_;   // privateSigs: private signals driven by a constant only, and the constant
     bool isPriv(int s) const { return s >= 0 && s < (int)priv_.size() && priv_[s]; }
+    // PA holds the private signals only, in signal order (slotOf): indexed by
+    // signal it was mostly holes (Rocket: 16k private of 97k numbers, 770 KB
+    // for 130 KB of values), and the domain missed the data cache all the
+    // time. Elements of a private array stay next to each other. MSIM_PASPARSE=1:
+    // PA indexed by signal, as before.
+    mutable std::vector<int32_t> slot_, unslot_;
+    mutable size_t slotFor_ = (size_t)-1;
+    void slotsBuild() const {
+        if (slotFor_ == priv_.size()) return;
+        static const bool sparse = std::getenv("MSIM_PASPARSE") != nullptr;
+        slot_.assign(priv_.size(), -1);
+        unslot_.clear();
+        for (size_t x = 0; x < priv_.size(); x++)
+            if (priv_[x]) {
+                if (sparse) while (unslot_.size() < x) unslot_.push_back(-1);
+                slot_[x] = (int32_t)unslot_.size();
+                unslot_.push_back((int32_t)x);
+            }
+        slotFor_ = priv_.size();
+    }
+    long long slotOf(long long x) const {
+        slotsBuild();
+        return x >= 0 && (size_t)x < slot_.size() && slot_[(size_t)x] >= 0 ? slot_[(size_t)x] : x;
+    }
+    long long unslotOf(long long n) const {
+        slotsBuild();
+        return n >= 0 && (size_t)n < unslot_.size() && unslot_[(size_t)n] >= 0 ? unslot_[(size_t)n] : -1;
+    }
+    size_t slotCount() const { slotsBuild(); return unslot_.size(); }
     // Found while emitting: a private signal used where only S.sigs works (an
     // interpreted operator, an assertion). run() ends with CodegenRetry and
     // the next pass keeps these in S.sigs (noPriv).
@@ -3414,7 +3447,7 @@ private:
                 if (!m || !priv_.size() || (size_t)n >= priv_.size() || !priv_[(size_t)n]) return;
                 r.append(t, last, start - last);
                 std::string sym = "PV_" + *m;
-                use(sym, "PA+" + std::to_string(n) + "*%c1");
+                use(sym, "PA+" + std::to_string(slotOf(n)) + "*%c1");
                 r += sym;
                 last = e;
                 return;
@@ -3458,13 +3491,14 @@ private:
                 std::isdigit((unsigned char)r[i + 3])) {
                 size_t e = i + 3;
                 while (e < r.size() && std::isdigit((unsigned char)r[e])) e++;
-                long long n = std::strtoll(r.c_str() + i + 3, nullptr, 10);
+                const long long ps = std::strtoll(r.c_str() + i + 3, nullptr, 10);   // a slot of PA (refParam)
+                const long long n = unslotOf(ps);
                 const std::string* m = stem(n);
                 size_t close = r.find(']', e);
                 if (m && (size_t)n < priv_.size() && priv_[(size_t)n] && close != std::string::npos &&
                     r.substr(e, close - e).find_first_of("[(") == std::string::npos) {
                     std::string sym = "PV_" + *m;
-                    use(sym, "PA+" + std::to_string(n) + "*%c1");
+                    use(sym, "PA+" + std::to_string(ps) + "*%c1");
                     o += "(&" + sym + ")[0" + r.substr(e, close - e) + "]";
                     i = close + 1;
                     continue;
@@ -4793,8 +4827,10 @@ private:
     // signals (numbers past the signal table).
     // 6: an NBA slot of the cycle domain (refToks moves them past kSlotRef).
     // 7, 8: an assertion (AI<k>) and its process (CC<n>, CIVA[n], CIP[n]).
-    static constexpr int kRefCls = 9;
-    static constexpr long long kSlotRef = 1LL << 40, kAIRef = 2LL << 40, kCCRef = 3LL << 40;
+    // 9 to 13: a private signal P<N> of class 0 to 4, moved by its distance
+    // in PA (slotOf), which differs from the distance between signal numbers.
+    static constexpr int kRefCls = 14;
+    static constexpr long long kSlotRef = 1LL << 40, kAIRef = 2LL << 40, kCCRef = 3LL << 40, kPRef = 4LL << 40;
     // -1: a signal outside the instance `key` (a top-level clock, say): the
     // same number in every copy. 5: an array shape (refToks makes them negative).
     // The instance a signal belongs to, for sharing one copy of the code
@@ -4818,6 +4854,7 @@ private:
         return end == std::string::npos ? m.substr(0, d) : m.substr(0, end);
     }
     int refCls(long long n, const std::string& key) const {
+        if (n >= kPRef) { const int c = refCls(n - kPRef, key); return c < 0 ? -1 : c <= 4 ? 9 + c : c; }
         if (n < 0) return 5;
         if (n >= kCCRef) return 8;
         if (n >= kAIRef) return 7;
@@ -4857,7 +4894,7 @@ private:
         size_t last = 0;
         refScan(t, [&](size_t, size_t at, size_t e, long long n, int kind) {
             r.piece.push_back(refPiece(t.substr(last, at - last)));
-            r.num.push_back(kind == 2 ? -1 - n : kind == 3 ? kSlotRef + n : kind == 4 ? kAIRef + n : kind == 5 || kind == 7 ? kCCRef + n : n);   // array shapes, slots: classes of their own
+            r.num.push_back(kind == 2 ? -1 - n : kind == 3 ? kSlotRef + n : kind == 4 ? kAIRef + n : kind == 5 || kind == 7 ? kCCRef + n : kind == 1 ? kPRef + n : n);   // array shapes, slots: classes of their own
             last = e;
         });
         r.piece.push_back(refPiece(t.substr(last)));
@@ -4871,7 +4908,7 @@ private:
         for (size_t k = 0; k < a.num.size(); k++) {
             int c = refCls(a.num[k], tk);
             if (c != refCls(b.num[k], gk)) return false;
-            long long d = c == 5 ? a.num[k] - b.num[k] : b.num[k] - a.num[k];   // shapes are stored as -1 - n
+            long long d = c == 5 ? a.num[k] - b.num[k] : c >= 9 && c <= 13 ? slotOf(b.num[k] - kPRef) - slotOf(a.num[k] - kPRef) : b.num[k] - a.num[k];   // shapes are stored as -1 - n
             if (c < 0) { if (d) return false; continue; }
             if (!set[c]) { set[c] = true; D[c] = d; }
             else if (D[c] != d) return false;
@@ -4890,10 +4927,10 @@ private:
                 last = e;
                 return;
             }
-            int c = kind == 3 ? 6 : kind == 7 ? 8 : refCls(n, key);
+            int c = kind == 3 ? 6 : kind == 7 ? 8 : refCls(kind == 1 ? kPRef + n : n, key);
             if (c < 0) return;   // the same in every copy: left as it is
             std::string d = "D" + std::to_string(c);
-            if (kind == 1) { r.append(t, last, start - last); r += "PA[" + std::to_string(n) + " + " + d + "]"; }
+            if (kind == 1) { r.append(t, last, start - last); r += "PA[" + std::to_string(slotOf(n)) + " + " + d + "]"; }
             else { r.append(t, last, at - last); r += std::to_string(n) + " + " + d; }
             last = e;
         });
@@ -5505,6 +5542,7 @@ static std::string actStatDef(bool hasCN) {
         }
         for (int s : noPriv) if (s >= 0 && (size_t)s < ns) bad[(size_t)s] = 1;
         priv_.assign(ns, 0);
+        slotFor_ = (size_t)-1;   // slotOf: built again from the new set
         // An element of an unpacked array or a signal in a generate loop
         // (a name with '[') is private too, unless a run-time index reaches
         // it (above). MSIM_NOPRIVBR: the old rule, never private.
@@ -7183,7 +7221,7 @@ private:
             for (int e : ext) if (!scratch(e)) o << ", " << e;
         o << "};\n    for (int e : E) if (e >= 0) { const Val& v = S.sigs[e].val; uint64_t x = v.x; for (auto& h : v.hi) x |= h.x; if (x) std::fprintf(stderr, \"4-state: %s\\n\", S.sigs[e].name.c_str()); }\n";
         o << "    static const int Q[][2] = {{-1, 0}";
-        for (int s : privs) if (!scratch(s) && !deadSig[s]) o << ", {" << s << ", " << origOf(s) << "}";
+        for (int s : privs) if (!scratch(s) && !deadSig[s]) o << ", {" << slotOf(s) << ", " << origOf(s) << "}";
         o << "};\n    for (auto& q : Q) if (q[0] >= 0 && PA[q[0]].x) std::fprintf(stderr, \"4-state (private): %s\\n\", S.sigs[q[1]].name.c_str());\n";
         o << "}\n";
         // While some register keeps an unknown value (one without a reset),
@@ -7801,7 +7839,12 @@ private:
             else o << "};\nstatic const uint32_t ARD[] = {" << (nr ? rd : "0") << "};\n";
             // Each tracked signal's shadow, with its PSig pointer beside it (copied
             // from AT once): a private signal's check touches one line, not four.
-            o << "struct ASh { PSig* p; const Val* q; uint64_t v, x, z; };\nstatic ASh ASH[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
+            // -2state-only: the hot part (pointer, value) is 16 bytes and the
+            // public signals' x, z and Val pointer sit in ASC: Rocket's actQ
+            // missed the data cache on 40-byte entries (80k of them).
+            o << (pure2State ? "struct ASh { PSig* p; uint64_t v; };\nstruct ASc { const Val* q; uint64_t x, z; };\n"
+                             : "struct ASh { PSig* p; uint64_t v, x, z; };\nstruct ASc { const Val* q; };\n")
+              << "static ASh ASH[" << tsig.size() << "];\nstatic ASc ASC[" << tsig.size() << "];\nstatic Val ASW[" << tsig.size() << "];\n";
             std::string src;
             size_t nsrc = 0, next = 0;
             std::vector<std::pair<int, int>> srcP;   // (signal, t) of the scanned private signals
@@ -7873,13 +7916,22 @@ private:
             o << "};\nstatic uint32_t APL[" << std::max<size_t>(tsig.size(), 1) << "];\nstatic uint8_t APF[" << std::max<size_t>(tsig.size(), 1)
               << "];\nstatic uint32_t APN;\n"
                  "static inline void apend(long s) { if (s < 0 || s >= (long)(sizeof(ATS) / sizeof(ATS[0]))) return; const int32_t t = ATS[s]; if (t >= 0 && !APF[t]) { APF[t] = 1; APL[APN++] = (uint32_t)t; } }\n";
+            {   // The same by a slot of PA (a commit list entry's pointer): its signal's tracked number.
+                o << "static const int32_t ATP[] = {";
+                const size_t ns2 = slotCount();
+                for (size_t k = 0; k < ns2; k++) {
+                    const long long x = unslotOf((long long)k);
+                    o << (k ? (k % 32 ? "," : ",\n") : "") << (x >= 0 && (size_t)x < tid.size() ? tid[(size_t)x] : -1);
+                }
+                if (!ns2) o << "-1";
+                o << "};\nstatic inline void apendP(long k) { if (k < 0 || k >= (long)(sizeof(ATP) / sizeof(ATP[0]))) return; const int32_t t = ATP[k]; if (t >= 0 && !APF[t]) { APF[t] = 1; APL[APN++] = (uint32_t)t; } }\n";
+            }
             o << "static const uint32_t ASRC[] = {" << (nsrc ? src : "0") << "};\nstatic const uint32_t ASRCN = " << nsrc << ";\n";
             o << "static const uint32_t ASP[] = {";
             for (size_t i = 0; i < srcP.size(); i++) o << (i ? (i % 32 ? "," : ",\n") : "") << srcP[i].second;
             if (srcP.empty()) o << "0";
             o << "};\nstatic const uint32_t ASPN = " << srcP.size() << ";\n";
-            size_t npa = 0;   // PA's length (see the private signals)
-            for (size_t x = 0; x < priv_.size(); x++) if (priv_[x]) npa = x + 1;
+            const size_t npa = slotCount();   // PA's length (see the private signals)
             o << "static const uint32_t ADL[] = {";
             for (size_t i = 0; i < dirT.size(); i++) o << (i ? (i % 32 ? "," : ",\n") : "") << dirT[i];
             if (dirT.empty()) o << "0";
@@ -7907,13 +7959,14 @@ private:
                  // The private one inline; the rest out of line, so the common
                  // path saves no registers (Rocket: a billion checks).
                  "static __attribute__((noinline)) bool achkSlow(uint32_t t) {\n"
-                 "    ASh& h = ASH[t];\n"
-                 "    if (h.p) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"   // x and z are always 0
-                                : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
-                 "    if (h.q && h.q->hi.empty()) { const Val& q = *h.q; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[1]++; AK_c[1] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    ASh& h = ASH[t]; ASc& c = ASC[t];\n"
+                 + std::string(pure2State ? "    uint64_t& hx = c.x; uint64_t& hz = c.z;\n" : "    uint64_t& hx = h.x; uint64_t& hz = h.z;\n") +
+                 "    if (h.p) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == hx && q.z == hz)); " : "") + (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"   // x and z are always 0
+                                : "if (q.v == h.v && q.x == hx && q.z == hz) return false; h.v = q.v; hx = q.x; hz = q.z; return true; }\n") +
+                 "    if (c.q && c.q->hi.empty()) { const Val& q = *c.q; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[1]++; AK_c[1] += (!(q.v == h.v && q.x == hx && q.z == hz)); " : "") + "if (q.v == h.v && q.x == hx && q.z == hz) return false; h.v = q.v; hx = q.x; hz = q.z; return true; }\n"
                  "    const ATr& a = AT[t];\n"
                  "    const Val& q = S.sigs[a.s].val;\n"
-                 "    if (a.w <= 64 && q.hi.empty()) { " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[2]++; AK_c[2] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") + "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n"
+                 "    if (a.w <= 64 && q.hi.empty()) { " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[2]++; AK_c[2] += (!(q.v == h.v && q.x == hx && q.z == hz)); " : "") + "if (q.v == h.v && q.x == hx && q.z == hz) return false; h.v = q.v; hx = q.x; hz = q.z; return true; }\n"
                  "    " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[3]++;" : "") + "\n"
                  // Same limb count (the usual case): one memcmp of the limbs.
                  "    const Val& sw = ASW[t];\n"
@@ -7925,7 +7978,7 @@ private:
                  "}\n"
                  "static inline bool achk(uint32_t t) {\n"
                  "    ASh& h = ASH[t];\n"
-                 "    if (__builtin_expect(h.p != nullptr, 1)) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (!(q.v == h.v && q.x == h.x && q.z == h.z)); " : "") +
+                 "    if (__builtin_expect(h.p != nullptr, 1)) { const PSig& q = *h.p; " + std::string(std::getenv("MSIM_ACTSTAT") ? "AK_n[0]++; AK_c[0] += (q.v != h.v); " : "") +
                  (pure2State ? "if (q.v == h.v) return false; h.v = q.v; return true; }\n"
                              : "if (q.v == h.v && q.x == h.x && q.z == h.z) return false; h.v = q.v; h.x = q.x; h.z = q.z; return true; }\n") +
                  "    return achkSlow(t);\n"
@@ -7940,7 +7993,7 @@ private:
                  "static bool actQ() {\n"
                  "    AQST({ static bool reg = (std::atexit(AQ_print), true); (void)reg; AQ_pass++; if (!ACTOK) AQ_full++; })\n"
                  "    static const bool ahInit = [] { for (size_t t = 0; t < sizeof(AT) / sizeof(AT[0]); t++) { ASH[t].p = AT[t].p;"
-                 " ASH[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; }"
+                 " ASC[t].q = !AT[t].p && AT[t].w <= 64 ? &S.sigs[AT[t].s].val : nullptr; }"
                  " for (auto& x : PAT) x = -1;" << (std::getenv("MSIM_ACTSTAT") ? " std::atexit(AK_print);" : "") << " for (uint32_t i = 0; i < ADLN; i++) PAT[AT[ADL[i]].p - PA] = (int32_t)ADL[i]; return true; }();\n"
                  "    (void)ahInit;\n"
                  << (cdBits ? "    if (!ACTOK) { std::memset(CDW, 0xff, sizeof CDW); if (ACN & 63) CDW[ACW - 1] = (1ULL << (ACN & 63)) - 1; }\n"
@@ -8275,7 +8328,7 @@ private:
         o << actStatDef(true);
         o << "static void fcommit() { DAHEAD = false;" << (multi ? " dpend = false;" : "");
         if (actOn_)   // what this commit writes, for the next activity pass
-            o << " for (uint32_t j = 0; j < C0N; j++) apend(C0L[j].p - PA);"
+            o << " for (uint32_t j = 0; j < C0N; j++) apendP(C0L[j].p - PA);"
                  " for (uint32_t j = 0; j < C1N; j++) apend(C1L[j].s);"
                  " if (CLOVF) ACTOK = false; else for (uint32_t j = 0; j < CN; j++) apend(CTAB[CL[j]].sig);";
         o << " const bool obs = S.observed;"
