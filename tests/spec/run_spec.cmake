@@ -8,6 +8,8 @@
 # Each test runs in its own directory, so a data file is a relative path.
 # "//! icarus-vpi: <file.c> ..." builds those C files into a VPI module
 # with iverilog-vpi for the Icarus run (iverilog -m names it, vvp -M finds it).
+# -DMSIM_ARGS="<words>": more msim arguments from the caller (e.g. -compile,
+# to run the same test compiled).
 # -DTIMEOUT=<s>: how long the run may take (default 20 s); the datapath
 # benches, which sweep whole input spaces, pass more so a loaded machine
 # (ctest -j8) does not time them out.
@@ -75,7 +77,8 @@ if(VVP)
   string(REGEX REPLACE "VCD info:[^\n]*\n" "" got "${got}")
   string(REGEX REPLACE "WARNING: [^\n]*\n" "" got "${got}")   # vvp's warnings go to stdout
 else()
-  execute_process(COMMAND ${SIM} ${base} ${extra} OUTPUT_VARIABLE got ERROR_VARIABLE err
+  separate_arguments(caller UNIX_COMMAND "${MSIM_ARGS}")
+  execute_process(COMMAND ${SIM} ${caller} ${base} ${extra} OUTPUT_VARIABLE got ERROR_VARIABLE err
                   RESULT_VARIABLE rc TIMEOUT ${TIMEOUT} WORKING_DIRECTORY ${dir})
   if(NOT rc STREQUAL want_rc)
     message(FATAL_ERROR "msim exited ${rc} (expected ${want_rc}) on ${SV}:\n${err}")
