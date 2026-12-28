@@ -182,7 +182,8 @@ defines `magent_gates(ctx, a)`, returning gate objects, and optionally
 it can add (so a run that leaves one out is not a full flow). A gate has a `name`, `strict` (its score may never go down), the mmcp `tools`
 the model may call to study it, and `measure(ctx)`, returning `pass`,
 `score` (higher is better), `summary` and `failures`, or `skipped` with a
-reason when it cannot run here. `local_tools(ctx)` may give the model tools
+reason when it cannot run here (a gate whose program is not installed should
+be returned as skipped, not left out, so the run cannot close without it). `local_tools(ctx)` may give the model tools
 of the gate's own that change something through `ctx.attempt(apply, undo,
 reason, what)`, so the change is judged like an edit. `ctx` has the copy's
 server (`ctx.srv`), the design files, the top, the lists, a cache shared by
