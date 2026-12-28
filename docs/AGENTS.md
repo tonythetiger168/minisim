@@ -12,6 +12,7 @@ measurements, so a run can be scored without reading the model's prose.
 magent triage   -results regress.d                          # explain each failure group
 magent lintfix  rtl/*.sv -top core -only LAT001,W001 -regress tests.list
 magent covclose rtl/*.sv -tb tb/tb.sv -tb-top tb -goal line=100,branch=95
+magent fix      rtl/*.sv -top core -regress tests.list -cov-goal line=95   # the closed loop
 ```
 
 The model calls the same tools as any MCP client of `mmcp` (docs/MCP.md),
@@ -111,6 +112,63 @@ and after (line, branch, condition, FSM, functional, assertion), tests kept
 and dropped. Toggle coverage is not scored: it is named by hierarchy, so a
 new testbench top would count as new toggles. The testbenches themselves are
 left out of the score (`-exclude` to change that).
+
+## fix: the closed loop
+
+`magent fix` changes the design until every gate passes. A gate is one
+engine's verdict on the whole design, measured in a fixed order:
+
+| gate | passes when | engine |
+|---|---|---|
+| `regress` | every test of the `-regress` lists passes | mregress, msim |
+| `lint` | no mlint error or warning (lint, CDC / RDC; the UPF rules with `-upf FILE`) | mlint |
+| `coverage` | merged coverage of the regression meets `-cov-goal` (only with it) | mcov |
+
+Installed add-ons add more gates after these (synthesis, gate-level
+simulation, timing and power in every corner, FPGA, analog, DFT, place and
+route, physical checks); `magent fix -h` lists their options, and the
+report names every gate that ran. All gates whose tools are installed run;
+`-stages regress,lint` keeps only those named.
+
+The agent works on a copy of the root. It gets the state of every gate and
+the failures of the first one that fails (failure groups with the log tail,
+findings, uncovered items), studies them with the engines, and changes the
+design with `edit_files` (exact old / new replacements in the design files,
+applied together). The coverage gate also offers `add_test`, which adds a
+new testbench to the first list. Each change is measured by every gate, in
+order, and kept only when
+
+- no gate that passed before fails now, and
+- the first gate whose score changed went up (the regression fails fewer
+  runs, lint has fewer findings, coverage is closer to the goal ...).
+
+Otherwise it is undone; measuring stops at the first gate that loses, so a
+bad change costs only the gates before it. Only the design files (and tests
+the agent added) can be changed: tests, lists, constraints and waivers
+cannot, so a gate cannot be passed by weakening it. The loop ends when every
+gate passes (a design that already passes costs no model call), when the
+model calls `finish` with what is left and why, or after `-max-steps` turns
+(default 80).
+
+Output: `fix.patch`, every gate before and after, the accepted and rejected
+changes with each measurement; `-apply` copies the changed files back. The
+exit status is 0 when every gate passes, 1 when not.
+
+### Gates from plug-ins
+
+An mmcp plug-in (docs/MCP.md) can add gates: beside `register(srv)` it
+defines `magent_gates(ctx, a)`, returning gate objects, and optionally
+`magent_args(parser)` for its options. A gate has a `name`, the mmcp `tools`
+the model may call to study it, and `measure(ctx)`, returning `pass`,
+`score` (higher is better), `summary` and `failures`, or `skipped` with a
+reason when it cannot run here. `local_tools(ctx)` may give the model tools
+of the gate's own that change something through `ctx.attempt(apply, undo,
+reason, what)`, so the change is judged like an edit. `ctx` has the copy's
+server (`ctx.srv`), the design files, the top, the lists, a cache shared by
+the gates of one measurement (`ctx.cache["regress"]` holds the regression
+result) and `ctx.derive_list(files, extra_args)`, which rewrites the lists to
+run the same tests on another view of the design, such as a netlist and its
+cell models.
 
 ## Cost and safety
 

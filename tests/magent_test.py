@@ -152,6 +152,146 @@ class LintFix(unittest.TestCase):
             self.assertNotIn("logic [3:0] u;", Path(root, "m.sv").read_text())
 
 
+BUGGY = DUT.replace("else if (load) q <= d;", "else if (load) q <= d + 1;")
+COUNT_TEST = """\
+module tb_count;
+  logic clk = 0, rst = 1, load = 0;
+  logic [3:0] d = 0, q;
+  dut u(.clk, .rst, .load, .d, .q);
+  always #5 clk = ~clk;
+  initial begin
+    #22 rst = 0;
+    #30 if (q !== 4'd3) $fatal(1, "count failed: q=%0d", q);
+    $display("TEST PASSED");
+    $finish;
+  end
+endmodule
+"""
+FIX_LIST = "count: ../rtl/dut.sv tb_count.sv -top tb_count\nload: ../rtl/dut.sv tb_load.sv -top tb_load\n"
+
+
+def fix_tree(root, rtl=BUGGY):
+    Path(root, "rtl").mkdir()
+    Path(root, "tb").mkdir()
+    Path(root, "rtl", "dut.sv").write_text(rtl)
+    Path(root, "tb", "tb_count.sv").write_text(COUNT_TEST)
+    Path(root, "tb", "tb_load.sv").write_text(LOAD_TEST)
+    Path(root, "tb", "tests.list").write_text(FIX_LIST)
+
+
+@unittest.skipUnless(HAVE and BIN and (BIN / "mregress").exists() or HAVE and (SRC / "tools" / "mregress.py").exists(),
+                     "needs msim and mregress")
+class Fix(unittest.TestCase):
+    def argv(self, root, *extra):
+        return ["fix", "rtl/dut.sv", "-top", "dut", "-regress", "tb/tests.list", "-root", root,
+                "-bin", str(BIN), "-bin", str(SRC / "tools")] + list(extra)
+
+    def test_loop_closes_the_regression(self):
+        with tempfile.TemporaryDirectory() as root:
+            fix_tree(root)
+            steps = [
+                [("gate_status", {})],
+                [("edit_files", {"edits": [{"file": "rtl/dut.sv", "old": "q <= q + 1;", "new": "q <= q + 2;"}],
+                                 "reason": "breaks the passing test too"})],
+                [("edit_files", {"edits": [{"file": "rtl/dut.sv", "old": "q <= d + 1;", "new": "q <= d;"}],
+                                 "reason": "load takes d as it is"})],
+                [("finish", {"summary": "fixed the load value"})],
+            ]
+            b = Scripted(steps)
+            rc, r = run(self.argv(root), b)
+            self.assertEqual(rc, 0, r)
+            self.assertTrue(r["closed"], r)
+            first = json.loads(b.text)
+            self.assertEqual(first["first_failing"], "regress")
+            self.assertEqual(first["gates"]["regress"]["failed"], 1)
+            self.assertIn("load failed", json.dumps(first["failures"]))
+            self.assertIn("edit_files", b.tool_names)
+            self.assertEqual(r["metrics"]["edits_accepted"], 1, r)
+            self.assertEqual(r["metrics"]["edits_rejected"], 1)
+            self.assertIn("regress", r["rejected"][0]["why"])
+            self.assertTrue(b.seen[2][0]["all_pass"])
+            reg = next(g for g in r["gates"] if g["gate"] == "regress")
+            self.assertEqual((reg["before"]["failed"], reg["after"]["failed"]), (1, 0))
+            patch = Path(root, r["patch"]).read_text()
+            self.assertIn("+    else if (load) q <= d;", patch)
+            self.assertIn("d + 1", Path(root, "rtl", "dut.sv").read_text())        # no -apply: untouched
+
+    def test_apply_and_not_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            fix_tree(root)
+            b = Scripted([[("edit_files", {"edits": [{"file": "tb/tb_load.sv", "old": "4'd7)", "new": "4'd8)"}],
+                                           "reason": "weaken the test"})],
+                          [("finish", {"left": ["gave up"]})]])
+            rc, r = run(self.argv(root, "-apply"), b)
+            self.assertEqual(rc, 1, r)
+            self.assertFalse(r["closed"])
+            self.assertIn("only the design files", json.dumps(b.seen[0]))
+            self.assertEqual(r["applied"], [])
+            b = Scripted([[("edit_files", {"edits": [{"file": "rtl/dut.sv", "old": "q <= d + 1;", "new": "q <= d;"}],
+                                           "reason": "fix"})], [("finish", {})]])
+            rc, r = run(self.argv(root, "-apply"), b)
+            self.assertEqual((rc, r["applied"]), (0, ["rtl/dut.sv"]), r)
+            self.assertNotIn("d + 1", Path(root, "rtl", "dut.sv").read_text())
+
+    def test_nothing_to_do(self):
+        with tempfile.TemporaryDirectory() as root:
+            fix_tree(root, DUT)
+            b = Scripted([])
+            rc, r = run(self.argv(root), b)
+            self.assertEqual((rc, r["closed"], b.calls), (0, True, 0), r)
+
+    def test_coverage_gate_takes_new_tests(self):
+        with tempfile.TemporaryDirectory() as root:
+            fix_tree(root, DUT)
+            Path(root, "tb", "tests.list").write_text("count: ../rtl/dut.sv tb_count.sv -top tb_count\n")
+            b = Scripted([[("add_test", {"name": "same", "source": COUNT_TEST.replace("tb_count", "tb_same"), "top": "tb_same"})],
+                          [("add_test", {"name": "load", "source": LOAD_TEST, "top": "tb_load"})],
+                          [("finish", {})]])
+            rc, r = run(self.argv(root, "-cov-goal", "branch=100", "-stages", "regress,coverage"), b)
+            self.assertTrue(r["closed"], r)
+            self.assertEqual(r["metrics"]["edits_accepted"], 1, r)
+            self.assertIn("no gate improved", r["rejected"][0]["why"])
+            cov = next(g for g in r["gates"] if g["gate"] == "coverage")
+            self.assertLess(cov["before"]["pct"]["branch"], 100)
+            self.assertEqual(cov["after"]["pct"]["branch"], 100)
+            self.assertIn("magent_load:", Path(root, r["work"], "tree", "tb", "tests.list").read_text())
+            self.assertIn("tb/magent_tests/load.sv", Path(root, r["patch"]).read_text())
+
+    def test_derive_list(self):
+        with tempfile.TemporaryDirectory() as root:
+            fix_tree(root)
+            srv = ma.mmcp.Server(root, [str(BIN)])
+            a = ma.build_parser().parse_args(self.argv(root))
+            ctx = ma.FixContext(srv, srv, a, ["rtl/dut.sv"], ["tb/tests.list"], root, None)
+            rel = ctx.derive_list(["/n/net.v", "/n/cells.v"], ["+define+GATE"], tag="gl")
+            text = Path(root, rel).read_text()
+            self.assertNotIn("rtl/dut.sv", text)
+            self.assertIn("count: /n/net.v /n/cells.v " + str(Path(root, "tb", "tb_count.sv").resolve()), text)
+            self.assertIn("-top tb_load +define+GATE", text)
+
+    def test_plugin_gate(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as plug:
+            fix_tree(root, DUT)
+            Path(plug, "extra_gate.py").write_text(
+                "import os\n"
+                "def register(srv):\n    pass\n"
+                "def magent_args(p):\n    p.add_argument('-budget', type=int, default=0)\n"
+                "class G:\n    name = 'size'\n    tools = ()\n"
+                "    def __init__(self, n): self.n = n\n"
+                "    def measure(self, ctx):\n"
+                "        s = os.path.getsize(ctx.srv.path(ctx.files[0]))\n"
+                "        return {'pass': s <= self.n, 'score': -s, 'summary': {'bytes': s}, 'failures': {}}\n"
+                "    def local_tools(self, ctx):\n        return {}\n"
+                "def magent_gates(ctx, a):\n    return [G(a.budget)] if a.budget else []\n")
+            src = len(DUT)
+            b = Scripted([[("edit_files", {"edits": [{"file": "rtl/dut.sv", "old": "begin\n    if", "new": "begin if"}],
+                                           "reason": "shorter"})], [("finish", {})]])
+            rc, r = run(self.argv(root, "-plugin", plug, "-budget", str(src - 3), "-no-lint"), b)
+            self.assertIn("size", b.text)
+            self.assertEqual([g["gate"] for g in r["gates"]], ["regress", "size"])
+            self.assertTrue(r["closed"], r)
+
+
 @unittest.skipUnless(HAVE, "needs msim")
 class CovClose(unittest.TestCase):
     def test_tests_kept_only_when_they_add(self):

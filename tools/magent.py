@@ -10,6 +10,7 @@ measurement, so a run can be scored without reading what the model wrote.
     magent triage   -results regress.d [-root .]                 # explain every failure group
     magent lintfix  rtl/*.sv -top core [-only LAT001,W001] [-regress tests.list] [-apply]
     magent covclose rtl/*.sv -top core -tb tb/tb.sv [-goal line=95,branch=90] [-rounds 5]
+    magent fix rtl/*.sv -top core -regress tests.list [-cov-goal line=95] [-apply]   # the closed loop
 
 Models. -model picks one: claude-opus-5-5 (the default; Anthropic SDK,
 ANTHROPIC_API_KEY or `ant auth login`), or any OpenAI-compatible endpoint
@@ -24,6 +25,9 @@ What each agent measures (all in the JSON report, -o):
             and equivalence (mequiv, when installed) on every accepted patch
   covclose  coverage before / after per metric, tests kept (each must pass and
             add coverage), rounds used
+  fix       every gate (regression, lint, coverage, and the add-ons' gates)
+            before / after; a change is kept only if no passing gate fails
+            and the first gate whose score changed went up
 
 ask / chat have every mmcp tool plus find_files, search_docs (the manuals)
 and run_agent (the three agents above as sub-jobs); they are read-only
@@ -40,6 +44,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -894,8 +899,476 @@ def _show(log):
     return rec
 
 
+# -- the closed loop: fix until every gate passes -----------------------------------
+FIX_SYSTEM = """You close a hardware design: change it until every gate passes. A gate is one engine's
+verdict on the whole design: the regression, lint and CDC, coverage, and, where those tools are
+installed, synthesis, equivalence, gate-level simulation, timing and power in every corner, FPGA
+synthesis and simulation, analog measurements, DFT and test coverage, place and route, and the
+physical checks. You get the state of every gate and the failures of the first one that fails.
+
+Find the cause with the tools (read_file on the logs and sources, msim_run, mdebug_query on a
+waveform, and each gate's own tools), then change the design with edit_files. Every change is
+measured by every gate, in order. It is kept only when no gate that passed before fails now and
+the gates, taken in order, got better: the first gate whose score changed must have gone up.
+Otherwise it is undone and you get the verdict. Fix the cause, not the check: never weaken a
+test, an assertion or a constraint. When every gate passes, or when what is left cannot be fixed
+in the design (a testbench bug, a wrong constraint, a tool problem), call finish and say what is
+left and why."""
+
+
+class Gate:
+    """One check of `magent fix`. measure(ctx) returns a dict:
+
+        pass      bool: the gate is met
+        score     a number, higher is better (compared only between runs of this gate)
+        summary   a small dict for the report and the model (counts, worst slack ...)
+        failures  what the model needs to fix it (failure groups, findings, paths, logs)
+        skipped   a reason, when the gate cannot run here (counts as met; reported)
+
+    tools are the mmcp tools the model may call to study this gate's failures;
+    local_tools(ctx) may add tools of the gate's own: name -> (description,
+    schema, fn(args)), where fn changes something through ctx.attempt so that the
+    change is judged like an edit. Plug-ins add gates with magent_gates(ctx, a)."""
+    name = "gate"
+    tools = ()
+
+    def measure(self, ctx):
+        raise NotImplementedError
+
+    def local_tools(self, ctx):
+        return {}
+
+
+def _clip_list(xs, n):
+    return list(xs or [])[:n]
+
+
+class RegressGate(Gate):
+    """Every test of the regression lists passes on the RTL."""
+    name = "regress"
+    tools = ("mregress_run", "msim_run", "mdebug_query")
+
+    def measure(self, ctx):
+        r = ctx.regress(ctx.lists, "regress", coverage=ctx.coverage_on)
+        if not r.get("ok"):
+            return {"pass": False, "score": -1e9, "summary": {"error": "mregress did not run"},
+                    "failures": {"log_tail": r.get("log_tail")}}
+        ctx.cache["regress"] = r
+        failed = r.get("failed", 0)
+        groups = []
+        for g in _clip_list(r.get("failure_groups"), 8):
+            row = {"reason": g["reason"], "runs": _clip_list(g["runs"], 3), "count": len(g["runs"])}
+            log = g["runs"][0].get("log") if g["runs"] else None
+            if log:
+                try:
+                    row["log_tail"] = mmcp.tail(_read(ctx.srv.path(log)), 15)
+                except (OSError, mmcp.ToolError):
+                    pass
+            groups.append(row)
+        return {"pass": failed == 0 and r.get("passed", 0) > 0, "score": -failed,
+                "summary": {"passed": r.get("passed"), "failed": failed, "results": r.get("results")},
+                "failures": {"failure_groups": groups}}
+
+
+class LintGate(Gate):
+    """No mlint error or warning (lint, CDC / RDC, and UPF rules with -upf) on the design files."""
+    name = "lint"
+    tools = ("mlint_check",)
+
+    def measure(self, ctx):
+        args = {"files": ctx.files, "top": ctx.top, "severity": "warning", "max_findings": 60}
+        extra = list(ctx.a.lint_args or [])
+        if ctx.a.upf:
+            extra += ["-upf", ctx.srv.path(ctx.a.upf)]
+        if extra:
+            args["args"] = extra
+        for w in ctx.a.waivers or []:
+            args.setdefault("waivers", []).append(w)
+        r = mmcp.result_of(ctx.srv, "mlint_check", args)["structuredContent"]
+        if not r.get("ok"):
+            return {"pass": False, "score": -1e9, "summary": {"error": "mlint did not run"},
+                    "failures": {"errors": r.get("errors"), "log_tail": r.get("log_tail")}}
+        errs = sum(1 for f in r["findings"] if f.get("severity") == "error")
+        n = r.get("count", 0)
+        keep = ("file", "line", "rule", "severity", "text", "signal")
+        return {"pass": n == 0, "score": -(1000 * errs + n),
+                "summary": {"errors": errs, "warnings": n - errs, "by_rule": r.get("by_rule")},
+                "failures": {"findings": [{k: f.get(k) for k in keep} for f in r["findings"][:40]]}}
+
+
+class CoverageGate(Gate):
+    """Merged coverage of the regression meets -cov-goal; the model may add tests."""
+    name = "coverage"
+    tools = ("mcov_report",)
+
+    def __init__(self, goal, exclude):
+        self.goal, self.exclude = goal, exclude
+
+    def measure(self, ctx):
+        r = ctx.cache.get("regress")
+        db = os.path.join(ctx.srv.root, r["out"], "cov.json") if r and r.get("out") else None
+        if not db or not os.path.exists(db):
+            return {"pass": False, "score": -1e9, "summary": {"error": "no merged coverage (the regression did not run with -cov)"},
+                    "failures": {}}
+        args = {"dbs": [ctx.srv.rel(db)], "min": self.goal, "uncovered": True, "max_lines": 60}
+        if self.exclude:
+            args["exclude"] = self.exclude
+        c = mmcp.result_of(ctx.srv, "mcov_report", args)["structuredContent"]
+        if c.get("error"):
+            return {"pass": False, "score": -1e9, "summary": {"error": c["error"]}, "failures": {}}
+        tot = c.get("totals", {})
+        pct = {k: tot[k]["pct"] for k in self.goal if k in tot}
+        short = sum(max(0.0, float(v) - pct.get(k, 0.0)) for k, v in self.goal.items())
+        return {"pass": short <= 0, "score": -round(short, 3), "summary": {"pct": pct, "goal": self.goal, "db": ctx.srv.rel(db)},
+                "failures": {"uncovered": c.get("uncovered") or c.get("uncovered_lines"), "files": _clip_list(c.get("files"), 20)}}
+
+    def local_tools(self, ctx):
+        def add_test(x):
+            name = re.sub(r"[^A-Za-z0-9_]", "_", x["name"])[:40] or "t"
+            rel = os.path.join(ctx.test_dir, name + ".sv")
+            path = ctx.srv.path(rel, must_exist=False)
+            if os.path.exists(path):
+                raise ValueError(f"{rel} exists; pick another name")
+            line = f"magent_{name}: " + " ".join(ctx.list_rel(f) for f in ctx.files) + f" {ctx.list_rel(rel)} -top {x.get('top', 'tb')}\n"
+            lst = ctx.srv.path(ctx.lists[0])
+
+            def apply():
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(x["source"])
+                with open(lst, "a", encoding="utf-8") as f:
+                    f.write(line)
+                ctx.new_files.add(rel)
+
+            def undo():
+                os.remove(path)
+                with open(lst, encoding="utf-8") as f:
+                    text = f.read()
+                with open(lst, "w", encoding="utf-8") as f:
+                    f.write(text[: len(text) - len(line)] if text.endswith(line) else text)
+                ctx.new_files.discard(rel)
+            return ctx.attempt(apply, undo, x.get("reason") or f"add test {name}", {"add_test": rel})
+        return {"add_test": ("Add a new self-checking testbench to the regression (a whole module that prints TEST PASSED "
+                             "and calls $finish), to cover what is uncovered; kept only if it passes and coverage goes up.",
+                             obj({"name": S, "source": S, "top": {"type": "string", "description": "its top module (default tb)"},
+                                  "reason": S}, ["name", "source"]), add_test)}
+
+
+class FixContext:
+    """What a gate sees: the copy of the tree (srv), the design files, the
+    regression lists, a per-measurement cache, and helpers."""
+
+    def __init__(self, srv, csrv, a, files, lists, work, log):
+        self.root_srv, self.srv, self.a, self.files, self.lists, self.work, self.log = srv, csrv, a, files, lists, work, log
+        self.top = a.top
+        self.cache = {}
+        self.coverage_on = False
+        self.new_files = set()
+        self.test_dir = os.path.join(os.path.dirname(lists[0]) if lists else ".", "magent_tests")
+        self.attempt = None          # set by fix()
+        self.n = 0
+
+    def dir(self, tag):
+        self.n += 1
+        d = os.path.join(self.srv.root, ".mmcp", f"{tag}-{self.n}")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def list_rel(self, rel):
+        """A root-relative path as the first list names it (lists name files relative to themselves)."""
+        base = os.path.dirname(self.srv.path(self.lists[0]))
+        return os.path.relpath(self.srv.path(rel, must_exist=False), base)
+
+    def regress(self, lists, tag, coverage=False, sim_args=None):
+        args = {"lists": list(lists), "out": self.srv.rel(self.dir(tag)), "max_groups": 20}
+        if coverage:
+            args["coverage"] = True
+        if sim_args:
+            args["args"] = list(sim_args)
+        return mmcp.result_of(self.srv, "mregress_run", args)["structuredContent"]
+
+    def derive_list(self, replace, extra_args=(), tag="derived"):
+        """The regression lists rewritten for another view of the design: every
+        argument naming one of the design files is dropped, the files of
+        replace (absolute paths, e.g. a netlist and its cell models) go where
+        the first one was, and extra_args are added to each test. Paths become
+        absolute so the list works from anywhere. Returns its root-relative path."""
+        design = {os.path.realpath(self.srv.path(f)) for f in self.files}
+        out = []
+
+        def walk(path):
+            base = os.path.dirname(path)
+            with open(path, encoding="utf-8") as f:
+                for raw in f:
+                    line = raw.rstrip("\n")
+                    s = line.strip()
+                    if not s or s.startswith(("#", "//", "%")):
+                        out.append(line)
+                        continue
+                    if s.startswith("-f "):
+                        walk(os.path.join(base, s[3:].strip()))
+                        continue
+                    m = re.match(r"^([A-Za-z0-9_.\-/]+)\s*:\s*(.*)$", s)
+                    if not m:
+                        out.append(line)
+                        continue
+                    toks, placed = [], False
+                    rest = m.group(2)
+                    tail_opts = ""
+                    k = re.search(r"(?:^|\s)@(pass|fail|xfail)=", rest)
+                    if k:
+                        rest, tail_opts = rest[:k.start()], rest[k.start():]
+                    for t in shlex.split(rest):
+                        p = os.path.realpath(os.path.join(base, t)) if not t.startswith(("-", "+", "@")) else None
+                        if p and p in design:
+                            if not placed:
+                                toks += list(replace)
+                                placed = True
+                            continue
+                        toks.append(p if p and os.path.exists(p) else t)
+                    toks += list(extra_args)
+                    out.append(f"{m.group(1)}: " + " ".join(shlex.quote(t) for t in toks) + tail_opts)
+        for l in self.lists:
+            walk(self.srv.path(l))
+        d = self.dir(tag)
+        p = os.path.join(d, tag + ".list")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
+        return self.srv.rel(p)
+
+
+def _parse_goal(text):
+    goal = {}
+    for part in (text or "").split(","):
+        if part.strip():
+            k, _, v = part.partition("=")
+            goal[k.strip()] = float(v or 100)
+    return goal
+
+
+def fix_gates(ctx, a, modules):
+    """The gates in priority order: the free ones, then each plug-in's."""
+    gates = [RegressGate()]
+    if ctx.srv.find("mlint") and not a.no_lint:
+        gates.append(LintGate())
+    if a.cov_goal:
+        ctx.coverage_on = True
+        gates.append(CoverageGate(_parse_goal(a.cov_goal), a.cov_exclude or _tb_exclude_rx(ctx)))
+    for m in modules:
+        gates += list(m.magent_gates(ctx, a) or [])
+    if a.stages:
+        want = [s.strip() for s in a.stages.split(",") if s.strip()]
+        unknown = set(want) - {g.name for g in gates}
+        if unknown:
+            raise SystemExit(f"magent fix: unknown stage(s) {', '.join(sorted(unknown))}; "
+                             f"here: {', '.join(g.name for g in gates)}")
+        gates = [g for g in gates if g.name in want]
+    return gates
+
+
+def _tb_exclude_rx(ctx):
+    """Coverage counts the design files only."""
+    names = [re.escape(os.path.basename(f)) for f in ctx.files]
+    return "^(?!.*(?:" + "|".join(names) + ")$).*" if names else None
+
+
+def _compare(gates, before, after):
+    """(accepted, why). Gates that passed must still pass; then the first gate,
+    in order, whose score changed decides."""
+    decided = None
+    for g in gates:
+        b, n = before.get(g.name), after.get(g.name)
+        if n is None:                       # not measured: stopped early
+            break
+        if b["pass"] and not n["pass"]:
+            return False, f"{g.name} passed before and fails now"
+        if decided is None and not b["pass"]:
+            if n["pass"] or n["score"] > b["score"]:
+                decided = True
+            elif n["score"] < b["score"]:
+                return False, f"{g.name} got worse ({b['score']} -> {n['score']})"
+    if decided:
+        return True, "better"
+    return False, "no gate improved"
+
+
+def fix_main(srv, backend, a, log, modules=()):
+    files = [srv.rel(srv.path(f)) for f in a.files]
+    lists = [srv.rel(srv.path(l)) for l in a.regress]
+    work = srv.workdir("fix", a.out)
+    copy = os.path.join(work, "tree")
+    _copy_tree(srv.root, copy)
+    csrv = mmcp.Server(copy, srv.bins, a.plugin, srv.timeout)
+    ctx = FixContext(srv, csrv, a, files, lists, work, log)
+    gates = fix_gates(ctx, a, modules)
+    originals = {f: _read(os.path.join(copy, f)) for f in files}
+    lists_orig = {l: _read(os.path.join(copy, l)) for l in lists}
+    state = {"accepted": [], "rejected": [], "done": None, "left": None}
+
+    def measure(baseline=None):
+        """Every gate in order; with a baseline, stop as soon as the change is lost."""
+        ctx.cache = {}
+        res = {}
+        for g in gates:
+            t0 = time.time()
+            try:
+                r = g.measure(ctx)
+            except (ValueError, OSError, KeyError, mmcp.ToolError) as e:
+                r = {"pass": False, "score": -1e9, "summary": {"error": f"{type(e).__name__}: {e}"}, "failures": {}}
+            if r.get("skipped"):
+                r = {"pass": True, "score": 0, "summary": {"skipped": r["skipped"]}, "failures": {}}
+            r.setdefault("summary", {})
+            r["seconds"] = round(time.time() - t0, 1)
+            res[g.name] = r
+            if baseline is not None:
+                b = baseline[g.name]
+                if b["pass"] and not r["pass"]:
+                    break               # lost: the later gates need not run
+                if (not b["pass"] and not r["pass"] and r["score"] < b["score"]
+                        and _first_changed(gates, baseline, res) == g.name):
+                    break
+        return res
+
+    base = measure()
+    first = dict(base)
+    cur = {"m": base}
+
+    def status(m, full=False):
+        rows = {g.name: dict({"pass": m[g.name]["pass"]}, **m[g.name]["summary"]) if g.name in m else {"pass": None, "not_run": True}
+                for g in gates}
+        fail = next((g.name for g in gates if g.name in m and not m[g.name]["pass"]), None)
+        out = {"gates": rows, "all_pass": fail is None and all(g.name in m for g in gates)}
+        if fail:
+            out["first_failing"] = fail
+            out["failures"] = m[fail].get("failures")
+        return out
+
+    def attempt(apply, undo, reason, what):
+        apply()
+        now = measure(cur["m"])
+        ok, why = _compare(gates, cur["m"], now)
+        rec = {"change": what, "reason": reason, "why": why,
+               "gates": {k: dict({"pass": v["pass"]}, **v["summary"]) for k, v in now.items()}}
+        if not ok:
+            undo()
+            state["rejected"].append(rec)
+            return {"accepted": False, "why": why, "measured": status(now)}
+        cur["m"] = now
+        state["accepted"].append(rec)
+        st = status(now)
+        if st["all_pass"]:
+            st["note"] = "every gate passes: call finish"
+        return dict({"accepted": True}, **st)
+    ctx.attempt = attempt
+
+    editable = set(files)
+
+    def edit_files(x):
+        edits = x.get("edits") or []
+        if not edits:
+            raise ValueError("edits: give at least one {file, old, new}")
+        saved = {}
+        plan = []
+        for e in edits:
+            rel = csrv.rel(csrv.path(e["file"], must_exist=False))
+            if rel not in editable and rel not in ctx.new_files:
+                raise ValueError(f"{e['file']}: only the design files may be edited ({', '.join(sorted(editable))})")
+            p = csrv.path(rel)
+            text = saved.get(rel)
+            if text is None:
+                text = saved[rel] = _read(p)
+            plan.append((rel, p, e["old"], e["new"]))
+        new = dict(saved)
+        for rel, p, old, nw in plan:
+            if new[rel].count(old) != 1:
+                raise ValueError(f"old text occurs {new[rel].count(old)} times in {rel}; give a unique, exact piece")
+            new[rel] = new[rel].replace(old, nw, 1)
+
+        def write(texts):
+            for rel, t in texts.items():
+                with open(csrv.path(rel), "w", encoding="utf-8") as f:
+                    f.write(t)
+        return attempt(lambda: write(new), lambda: write(saved), x.get("reason"), {"files": sorted(saved)})
+
+    def check(_x):
+        return status(cur["m"])
+
+    def finish(x):
+        state["done"] = x.get("summary")
+        state["left"] = x.get("left")
+        return {"ok": True}
+
+    local = {
+        "edit_files": ("Change the design: replace exact pieces of text in the design files, all at once. Measured by "
+                       "every gate; kept only if it is better (see the rules), else undone.",
+                       obj({"edits": {"type": "array", "items": obj({"file": S, "old": S, "new": S}, ["file", "old", "new"])},
+                            "reason": S}, ["edits", "reason"]), edit_files),
+        "gate_status": ("The state of every gate now and the failures of the first failing one.", obj({}), check),
+        "finish": ("Stop. summary: what was fixed; left: what still fails and why it cannot be fixed in the design.",
+                   obj({"summary": S, "left": {"type": "array", "items": S}}), finish)}
+    for g in gates:
+        local.update(g.local_tools(ctx))
+    names = ["read_file", "msim_run", "mdebug_query", "mlint_check"]
+    for g in gates:
+        names += [t for t in g.tools if t not in names]
+    t0 = time.time()
+    sess = None
+    if not status(base)["all_pass"]:
+        sess = Session(csrv, backend, names, local, a.max_steps, log)
+        intro = {"design_files": files, "top": a.top, "regression": lists, "gates_in_order": [g.name for g in gates]}
+        intro.update(status(base))
+        sess.run(FIX_SYSTEM, json.dumps(intro, indent=1, default=str))
+    final = cur["m"]
+    patch = []
+    changed = sorted(set(files) | set(ctx.new_files) | set(lists))
+    for f in changed:
+        old = originals.get(f, lists_orig.get(f, ""))
+        new = _read(os.path.join(copy, f))
+        if new != old:
+            patch += difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+                                          "/dev/null" if f in ctx.new_files else "a/" + f, "b/" + f)
+    patch_path = os.path.join(work, "fix.patch")
+    with open(patch_path, "w", encoding="utf-8") as fh:
+        fh.writelines(patch)
+    applied = []
+    if a.apply and patch:
+        for f in changed:
+            src = os.path.join(copy, f)
+            if _read(src) != originals.get(f, lists_orig.get(f)):
+                dst = srv.path(f, must_exist=False)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(src, dst)
+                applied.append(f)
+    closed = status(final)["all_pass"]
+    gate_rows = [{"gate": g.name, "before": dict({"pass": first[g.name]["pass"]}, **first[g.name]["summary"]),
+                  "after": dict({"pass": final[g.name]["pass"]}, **final[g.name]["summary"]) if g.name in final else None}
+                 for g in gates]
+    metrics = {"closed": closed, "gates": len(gates), "passing_before": sum(1 for g in gates if first[g.name]["pass"]),
+               "passing_after": sum(1 for g in gates if g.name in final and final[g.name]["pass"]),
+               "edits_accepted": len(state["accepted"]), "edits_rejected": len(state["rejected"]),
+               "seconds": round(time.time() - t0, 1), "model_calls": backend.calls,
+               "tool_calls": sess.tool_calls if sess else 0}
+    return {"agent": "fix", "closed": closed, "metrics": metrics, "gates": gate_rows, "patch": srv.rel(patch_path),
+            "applied": applied, "accepted": state["accepted"], "rejected": state["rejected"],
+            "summary": state["done"], "left": state["left"], "work": srv.rel(work)}
+
+
+def _first_changed(gates, before, after):
+    for g in gates:
+        if g.name not in after:
+            return None
+        if after[g.name]["pass"] != before[g.name]["pass"] or after[g.name]["score"] != before[g.name]["score"]:
+            return g.name
+    return None
+
+
+def agent_modules(srv):
+    """mmcp plug-ins that also extend magent fix (they define magent_gates)."""
+    return [m for m in getattr(srv, "modules", []) if hasattr(m, "magent_gates")]
+
+
 # -- main -----------------------------------------------------------------------
-def build_parser():
+def build_parser(modules=()):
     ap = argparse.ArgumentParser(prog="magent", description="verification agents judged by the minisim engines")
     ap.add_argument("-version", action="version", version=f"magent {VERSION}")
     common = argparse.ArgumentParser(add_help=False)
@@ -933,6 +1406,22 @@ def build_parser():
     c.add_argument("-rounds", type=int, default=6, help="tests the model may write")
     c.add_argument("-exclude", help="regex of files left out of the score (default: the testbenches)")
     c.add_argument("-sim-args", dest="sim_args", nargs="*", default=[])
+    f = sub.add_parser("fix", parents=[common], help="change the design until the regression and every other gate passes")
+    f.add_argument("files", nargs="+", help="design files (the ones the agent may change)")
+    f.add_argument("-top", required=True)
+    f.add_argument("-regress", action="append", required=True, help="test list; may repeat")
+    f.add_argument("-stages", help="only these gates, comma separated (default: every gate whose tools are installed)")
+    f.add_argument("-cov-goal", dest="cov_goal", help="coverage gate: metric=percent,... (e.g. line=95,branch=90)")
+    f.add_argument("-cov-exclude", dest="cov_exclude", help="regex of files left out of coverage (default: all but the design files)")
+    f.add_argument("-no-lint", dest="no_lint", action="store_true", help="leave the lint gate out")
+    f.add_argument("-lint-args", dest="lint_args", nargs="*", default=[])
+    f.add_argument("-waivers", action="append", default=[], help="mlint waiver file")
+    f.add_argument("-upf", help="UPF file: lint checks it with the design")
+    f.add_argument("-apply", action="store_true", help="copy the accepted changes back to the tree")
+    for m in modules:
+        if hasattr(m, "magent_args"):
+            m.magent_args(f)
+    f.set_defaults(max_steps=80)
     for name, hlp in (("ask", "do one request in plain language (any language), with every engine as a tool"),
                       ("chat", "talk to the minisim agent, one request after another")):
         q = sub.add_parser(name, parents=[common], help=hlp)
@@ -947,16 +1436,25 @@ AGENTS = {"triage": triage, "lintfix": lintfix, "covclose": covclose}
 
 
 def main(argv=None, backend=None, make_backend=None):
-    ap = build_parser()
+    pre = argparse.ArgumentParser(add_help=False)
+    for k in ("-bin", "-plugin"):
+        pre.add_argument(k, action="append", default=[])
+    p0, _ = pre.parse_known_args(argv)
+    probe = mmcp.Server(".", p0.bin, p0.plugin)          # plug-ins may add fix gates and their options
+    modules = agent_modules(probe)
+    ap = build_parser(modules)
     a = ap.parse_args(argv)
     srv = mmcp.Server(a.root, a.bin, a.plugin, a.timeout)
+    modules = agent_modules(srv)
     backend = backend or backend_from(a)
     logf = open(a.log, "a", encoding="utf-8") if a.log else None
     log = (lambda rec: (logf.write(json.dumps(rec, default=str) + "\n"), logf.flush())) if logf else None
     if a.show:
         log = _show(log)
     try:
-        if a.cmd in ("ask", "chat"):
+        if a.cmd == "fix":
+            r = fix_main(srv, backend, a, log, modules)
+        elif a.cmd in ("ask", "chat"):
             r = (ask_main if a.cmd == "ask" else chat_main)(srv, backend, a, log, make_backend)
         else:
             r = AGENTS[a.cmd](srv, backend, a, log)
@@ -980,7 +1478,7 @@ def main(argv=None, backend=None, make_backend=None):
         print(json.dumps(r.get("metrics", r), default=str))
     else:
         print(text)
-    return 1 if r.get("error") else 0
+    return 1 if r.get("error") or r.get("closed") is False else 0
 
 
 if __name__ == "__main__":
