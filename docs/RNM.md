@@ -29,6 +29,30 @@ Ports of these types connect nets of one type into one net whose function
 sees the drivers on both sides (23.3.3.7.2); `interconnect` takes the type of
 the ports it joins (6.6.8).
 
+## Electrical nodes (`rnm_elec`)
+
+`rnm_elec` carries a node's voltage together with what loads it, so
+dividers, loads and supplies behave. Its value is a struct
+`rnm_elec_t {v, i, g}`; each driver is a Norton source that pushes current
+`i + g (v - V)` into the node, and the net resolves to the node voltage
+`V = (sum g v + sum i) / sum g`, with `i` the drivers' current and `g` the
+node's conductance. A node with no conductance floats (`v` is `RNM_Z`).
+
+| Driver | Value |
+|--------|-------|
+| `rnm_vsrc(v, r)` | a voltage source of resistance r (0: ideal, `RNM_GIDEAL` siemens) |
+| `rnm_isrc(i)` | a current source into the node |
+| `rnm_rload(r, vref)` | a resistor to `vref` (default ground) |
+| `RNM_OFF` | nothing |
+
+| Module | What it does |
+|--------|--------------|
+| `rnm_res #(R)` | a resistor between two nodes: each end sees the other's Thevenin source through R; ends move only by more than `RELTOL`, so resistor networks settle in a few zero-delay steps |
+| `rnm_apad #(RON, VD, GCLAMP)` | an analog I/O pad: core node to pin through `RON`, ESD diodes clamping the pin to `VD` beyond `vdd` / `vss` |
+| `rnm_r2e #(R)` | a real voltage onto a node as a source of resistance R (`RNM_Z` switches it off) |
+| `rnm_e2r` | a node's voltage as a real |
+| `rnm_lpf #(TAU, TSTEP)` | first-order low-pass on a real, stepped every `TSTEP` with the exact discrete response |
+
 ## Converters
 
 | Module | What it does |
@@ -49,11 +73,11 @@ interpreted and with `msim -compile` (`rnm-compile/*`): every resolution
 function with drivers switching off; an 8-bit ADC sampling a 1 MHz sine at
 50 MHz, each code checked against `floor`, and the DAC rebuilding it within
 one LSB; a 6-bit two's-complement pair; clamping; the DAC ramp; the
-Verilog-2001 form.
+Verilog-2001 form; a divider, a current source, a floating node and a DAC
+through a pad into a load and into the ESD clamp, each against the
+hand-solved node equation; the low-pass against 1 - e^-t/tau.
 
 ## Next
 
-Nets that carry voltage, current and impedance together (for loads, dividers
-and supplies), RNM nets bound to `mspice` circuit nodes so one block can be
-swapped between its real-number model and its transistors, and an analog
-pad model so converters reach the chip's pins.
+RNM nets bound to `mspice` circuit nodes so one block can be
+swapped between its real-number model and its transistors.
