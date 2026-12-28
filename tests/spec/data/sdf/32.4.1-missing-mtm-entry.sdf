@@ -1,0 +1,11 @@
+(DELAYFILE
+  (SDFVERSION "3.0")
+  (DESIGN "top")
+  (TIMESCALE 1ns)
+  (CELL (CELLTYPE "bufp") (INSTANCE u1)
+    (DELAY (ABSOLUTE (IOPATH A Z (2::4))))
+  )
+  (CELL (CELLTYPE "bufp") (INSTANCE u2)
+    (DELAY (ABSOLUTE (IOPATH A Z (3:5:7))))
+  )
+)

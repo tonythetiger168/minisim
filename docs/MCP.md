@@ -87,7 +87,8 @@ def register(srv):
 A tool is listed only when the programs in `needs` are installed. A plug-in
 that fails to load is reported on stderr and by `minisim_info`; the other
 tools keep working. Add-on programs check their own licence: without one the
-call returns `isError` with the program's message.
+call returns `isError` with the program's message. A plug-in may also add
+gates to `magent fix`'s closed loop with `magent_gates(ctx, a)` (docs/AGENTS.md).
 
 ## Protocol
 

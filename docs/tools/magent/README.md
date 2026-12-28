@@ -45,6 +45,19 @@ endpoint (DeepSeek, Qwen, vLLM, Ollama, a local server) with
 The agents never run a shell: they call the engines with argument lists,
 inside `-root`, with a time limit per call. Hosted models cost money per turn.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- From three agents to the full AI closed loop: front end (regression,
+  lint and CDC, coverage, formal, UPF, SDC), synthesis to timing and power
+  closure, then physical implementation to a DRC/LVS-clean GDS. Each stage
+  starts only when the one before it is clean.
+- HeliosLM as a built-in model, beside Claude and other OpenAI-compatible
+  endpoints.
+- After v1.0.0: AI-generated HDL, checked by our own lint, simulation and
+  formal tools.
+
 ## More
 
 - Manual: [docs/AGENTS.md](../../AGENTS.md); tool layer: [mmcp](../mmcp/README.md)

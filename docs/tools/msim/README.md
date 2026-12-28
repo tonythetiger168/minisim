@@ -70,6 +70,20 @@ top-level [README](../../../README.md#simulating-your-own-design-msim).
   scripts are in [bench/bigdesigns](../../../bench/bigdesigns/README.md).
 - FSDB waveforms are not written (proprietary format); VCD and FST are.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- v1.0.0 is tagged once `-compile` is faster than Verilator on every design
+  in the speed table, the newly added RTLMeter designs included. The work is a
+  pure 2-state compiled back end, smaller per-signal storage and cheaper
+  scheduling of clocked logic.
+- Real-number modelling for mixed-signal regressions: `real` ports,
+  user-defined nettypes, ADC and DAC models.
+- In the AI closed loop, msim runs RTL, gate-level and SDF-annotated netlist
+  simulation; HeliosLM explains failures and proposes fixes.
+- After v1.0.0: FIRRTL / CIRCT input with debug mapped back to the Scala source.
+
 ## More
 
 - Manuals: [XPROP](../../XPROP.md), [LOWPOWER](../../LOWPOWER.md),

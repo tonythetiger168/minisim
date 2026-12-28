@@ -17,6 +17,11 @@ struct Ctx {
     std::string file, scope;
     std::ofstream log;
     int warnings = 0, annotated = 0;
+    // Values left out because the selected one of min:typ:max is empty
+    // while another is given, e.g. (0.1::0.2) with TYPICAL; the first one.
+    mutable int missing = 0;
+    mutable int missingLine = 0;
+    int curLine = 0;                  // the line of the entry being annotated
     void warn(const Op* op, const std::string& m) {
         warnings++;
         std::string where = file + (op ? ":" + std::to_string(op->line) : std::string());
@@ -32,7 +37,10 @@ struct Ctx {
 // The selected member of a triple, scaled (32.9), in kernel ticks.
 inline std::optional<int64_t> pick(const Triple& t, const Ctx& c) {
     auto v = sdf::pick(t, c.sel);
-    if (!v) return std::nullopt;
+    if (!v) {
+        if (!t.empty() && !c.missing++) c.missingLine = c.curLine;
+        return std::nullopt;
+    }
     return (int64_t)std::llround(*v * c.unitSec / c.tickSec);
 }
 
@@ -488,6 +496,7 @@ inline int annotate(const SdfRequest& r, bool early) {
     if (c.log.is_open())
         c.log << "SDF " << r.file << " -> " << r.scope << " (" << (c.sel.mtm == 0 ? "MINIMUM" : c.sel.mtm == 2 ? "MAXIMUM" : "TYPICAL") << ")\n";
     for (const Op& op : f.ops) {
+        c.curLine = op.line;
         // 32.7: pulse limits are not modeled; a delay's pulse limits follow it.
         for (const std::string& inst : targets(c, op)) {
             switch (op.kind) {
@@ -503,6 +512,18 @@ inline int annotate(const SdfRequest& r, bool early) {
                 default: break;
             }
         }
+    }
+    if (c.missing) {
+        // An empty entry of min:typ:max is not annotated in that mode (SDF
+        // 3.0). Say so once: delays left at 0 next to annotated timing
+        // checks make every check fire.
+        static const char* mode[3] = {"MINIMUM", "TYPICAL", "MAXIMUM"};
+        int src = c.sel.from < 0 ? c.sel.mtm : c.sel.from;
+        Op at;
+        at.line = c.missingLine;
+        c.warn(&at, std::to_string(c.missing) + " value" + (c.missing > 1 ? "s have" : " has") + " no " + mode[src] +
+                        " entry (as in (min::max)) and " + (c.missing > 1 ? "were" : "was") +
+                        " not annotated; select another delay mode or give that entry");
     }
     if (c.log.is_open()) c.log << c.annotated << " annotations, " << c.warnings << " warnings\n";
     return c.warnings;

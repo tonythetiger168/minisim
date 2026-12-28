@@ -62,6 +62,13 @@ mvplat -bios fw_dynamic.bin -kernel Image -initrd root.cpio -append "console=tty
 - One instruction per cycle: no pipeline or cache timing model. Full list in
   [docs/VPLAT.md](../../VPLAT.md#limits--not-yet).
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Software runs on the virtual platform in the AI closed loop, so firmware
+  and RTL are checked together before tapeout.
+
 ## More
 
 - Manual: [docs/VPLAT.md](../../VPLAT.md); Android notes: [docs/ANDROID.md](../../ANDROID.md); benchmarks: [bench/mvplat](../../../bench/mvplat/README.md)

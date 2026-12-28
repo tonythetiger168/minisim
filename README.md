@@ -41,6 +41,24 @@ where it does, is in [docs/LICENSING.md](docs/LICENSING.md).
 Each tool has its own README with a quick start, the main options and its
 status: see [docs/tools/](docs/tools/README.md).
 
+## Roadmap
+
+Plan agreed on 2026-12-28. The full plan for the AI closed loop will be
+published with HeliosLM, our own language model; each tool's README in
+[docs/tools/](docs/tools/README.md) has a short roadmap of its own.
+
+1. **v1.0.0**: tagged once `msim -compile` is faster than Verilator on every
+   design in the speed table, including the designs being added (CVA6, VeeR,
+   Vortex, BlackParrot, Caliptra, NaxRiscv / VexRiscv, Snitch / Occamy).
+2. **AI closed loop to tapeout**: an agent runs the tools, reads the
+   failures, fixes and reruns until everything passes, from RTL regression
+   through synthesis and timing closure to a DRC/LVS-clean GDS. The tools,
+   not the model, decide whether a step passed. HeliosLM is to be built into
+   every tool.
+3. **After v1.0.0**: AI-generated HDL checked by our own lint, simulation and
+   formal tools; FIRRTL / CIRCT input with debug mapped back to the Scala
+   source.
+
 ## Layout
 
 | File | Role |
@@ -69,7 +87,8 @@ Release packages for Linux x86_64 (`.deb` and `.tar.gz`) are on the
 [Releases](https://github.com/tonythetiger168/minisim/releases) page; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for installing and for how releases
 are made, [`CHANGELOG.md`](CHANGELOG.md) for what changed, and
-[`docs/PRODUCT.md`](docs/PRODUCT.md) for the product line and roadmap.
+[`docs/PRODUCT.md`](docs/PRODUCT.md) for the product line, and
+[Roadmap](#roadmap) below for the plan.
 `msim -version` prints the installed version.
 
 ## Build and run
@@ -888,7 +907,10 @@ mmcp -call msim_run '{"files": ["tb.sv"], "top": "tb"}'
 
 `magent` runs agents on top of it whose output the engines judge: failure
 triage, lint fixes kept only when mlint, msim and the regression agree, and
-coverage closure that keeps a test only when it adds coverage (docs/AGENTS.md).
+coverage closure that keeps a test only when it adds coverage, and `magent
+fix`, the closed loop: it changes the design until the regression, lint and
+coverage (and the gates of installed add-ons) all pass, keeping a change only
+when the engines measure it as better (docs/AGENTS.md).
 `magent ask` and `magent chat` are the general minisim agent: say what you
 want in any language and it drives msim, mlint, mcov, mdebug, mregress and
 mplan (and installed add-ons) itself, read-only unless `-write`:
