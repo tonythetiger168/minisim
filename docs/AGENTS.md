@@ -158,15 +158,28 @@ gate passes (a design that already passes costs no model call), when the
 model calls `finish` with what is left and why, or after `-max-steps` turns
 (default 80).
 
-Output: `fix.patch`, every gate before and after, the accepted and rejected
-changes with each measurement; `-apply` copies the changed files back. The
-exit status is 0 when every gate passes, 1 when not.
+Output: `fix.patch`, every gate before and after (status `pass`, `fail`,
+`skipped` or `not_run`), the accepted and rejected changes with each
+measurement, and a manifest (the gates, design files, lists and the number
+of runs of the first regression); `-apply` copies the changed files back.
+
+`closed` is true only when every gate of the run has status `pass` (a gate
+that cannot run here is `skipped`, never passed), every run of the first
+regression still runs, and no file other than the design files and the
+tests the agent added changed (sha256 of each, before and after; a list may
+only grow). A gate that ran may not become skipped through a change.
+`scope` says what `closed` covers: `stages`, `skipped`, `not_included`
+(gates the installed add-ons know but this run left out, for want of an
+input such as a coverage goal or constraints, or by `-stages`), and
+`full_flow`, true only when nothing was left out. Exit status 0 when closed,
+1 when not.
 
 ### Gates from plug-ins
 
 An mmcp plug-in (docs/MCP.md) can add gates: beside `register(srv)` it
 defines `magent_gates(ctx, a)`, returning gate objects, and optionally
-`magent_args(parser)` for its options. A gate has a `name`, `strict` (its score may never go down), the mmcp `tools`
+`magent_args(parser)` for its options and `magent_gate_names()`, every gate
+it can add (so a run that leaves one out is not a full flow). A gate has a `name`, `strict` (its score may never go down), the mmcp `tools`
 the model may call to study it, and `measure(ctx)`, returning `pass`,
 `score` (higher is better), `summary` and `failures`, or `skipped` with a
 reason when it cannot run here. `local_tools(ctx)` may give the model tools

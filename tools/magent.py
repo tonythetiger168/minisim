@@ -957,6 +957,10 @@ class RegressGate(Gate):
                     "failures": {"log_tail": r.get("log_tail")}}
         ctx.cache["regress"] = r
         failed = r.get("failed", 0)
+        runs = r.get("passed", 0) + failed + r.get("skipped", 0) + r.get("xfail", 0)
+        if ctx.expected_runs is None:
+            ctx.expected_runs = runs       # every run of the first regression must run every time
+        missing = max(0, ctx.expected_runs - runs)
         groups = []
         for g in _clip_list(r.get("failure_groups"), 8):
             row = {"reason": g["reason"], "runs": _clip_list(g["runs"], 3), "count": len(g["runs"])}
@@ -967,9 +971,11 @@ class RegressGate(Gate):
                 except (OSError, mmcp.ToolError):
                     pass
             groups.append(row)
-        return {"pass": failed == 0 and r.get("passed", 0) > 0, "score": -failed,
-                "summary": {"passed": r.get("passed"), "failed": failed, "results": r.get("results")},
-                "failures": {"failure_groups": groups}}
+        summ = {"passed": r.get("passed"), "failed": failed, "runs": runs, "results": r.get("results")}
+        if missing:
+            summ["missing_runs"] = missing
+        return {"pass": failed == 0 and not missing and r.get("passed", 0) > 0, "score": -(failed + missing),
+                "summary": summ, "failures": {"failure_groups": groups}}
 
 
 class LintGate(Gate):
@@ -1068,6 +1074,7 @@ class FixContext:
         self.new_files = set()
         self.test_dir = os.path.join(os.path.dirname(lists[0]) if lists else ".", "magent_tests")
         self.attempt = None          # set by fix()
+        self.expected_runs = None    # runs of the first regression
         self.editable = set(files)   # files the model may change; gates may add theirs (e.g. SPICE decks)
         self.n = 0
 
@@ -1190,7 +1197,9 @@ def _compare(gates, before, after):
         if n is None:                       # not measured: stopped early
             break
         if b["pass"] and not n["pass"]:
-            return False, f"{g.name} passed before and fails now"
+            return False, f"{g.name} passed before and {'is skipped' if n.get('status') == 'skipped' else 'fails'} now"
+        if n.get("status") == "skipped" and b.get("status") != "skipped":
+            return False, f"{g.name} ran before and cannot run now ({n['summary'].get('skipped')})"
         if getattr(g, "strict", False) and not n["pass"] and n["score"] < b["score"]:
             return False, f"{g.name} got worse ({b['score']} -> {n['score']})"
         if decided is None and not b["pass"]:
@@ -1213,6 +1222,7 @@ def fix_main(srv, backend, a, log, modules=()):
     ctx = FixContext(srv, csrv, a, files, lists, work, log)
     gates = fix_gates(ctx, a, modules)
     originals = {f: _read(os.path.join(copy, f)) for f in sorted(ctx.editable)}
+    protected0 = _protected(copy, ctx, lists)
     lists_orig = {l: _read(os.path.join(copy, l)) for l in lists}
     state = {"accepted": [], "rejected": [], "done": None, "left": None}
 
@@ -1226,14 +1236,15 @@ def fix_main(srv, backend, a, log, modules=()):
                 r = g.measure(ctx)
             except (ValueError, OSError, KeyError, mmcp.ToolError) as e:
                 r = {"pass": False, "score": -1e9, "summary": {"error": f"{type(e).__name__}: {e}"}, "failures": {}}
-            if r.get("skipped"):
-                r = {"pass": True, "score": 0, "summary": {"skipped": r["skipped"]}, "failures": {}}
+            if r.get("skipped"):           # not run here: never counts as passed
+                r = {"pass": False, "status": "skipped", "score": 0, "summary": {"skipped": r["skipped"]}, "failures": {}}
+            r.setdefault("status", "pass" if r["pass"] else "fail")
             r.setdefault("summary", {})
             r["seconds"] = round(time.time() - t0, 1)
             res[g.name] = r
             if baseline is not None:
                 b = baseline[g.name]
-                if b["pass"] and not r["pass"]:
+                if b["pass"] and not r["pass"] or r["status"] == "skipped" and b["status"] != "skipped":
                     break               # lost: the later gates need not run
                 if getattr(g, "strict", False) and not r["pass"] and r["score"] < b["score"]:
                     break
@@ -1247,10 +1258,14 @@ def fix_main(srv, backend, a, log, modules=()):
     cur = {"m": base}
 
     def status(m, full=False):
-        rows = {g.name: dict({"pass": m[g.name]["pass"]}, **m[g.name]["summary"]) if g.name in m else {"pass": None, "not_run": True}
-                for g in gates}
-        fail = next((g.name for g in gates if g.name in m and not m[g.name]["pass"]), None)
-        out = {"gates": rows, "all_pass": fail is None and all(g.name in m for g in gates)}
+        rows = {g.name: dict({"pass": m[g.name]["pass"], "status": m[g.name]["status"]}, **m[g.name]["summary"])
+                if g.name in m else {"pass": False, "status": "not_run"} for g in gates}
+        fail = next((g.name for g in gates if g.name in m and m[g.name]["status"] == "fail"), None)
+        skipped = [g.name for g in gates if g.name in m and m[g.name]["status"] == "skipped"]
+        out = {"gates": rows, "all_pass": all(rows[g.name]["status"] == "pass" for g in gates),
+               "nothing_to_fix": fail is None and all(g.name in m for g in gates)}
+        if skipped:
+            out["skipped"] = skipped
         if fail:
             out["first_failing"] = fail
             out["failures"] = m[fail].get("failures")
@@ -1271,6 +1286,8 @@ def fix_main(srv, backend, a, log, modules=()):
         st = status(now)
         if st["all_pass"]:
             st["note"] = "every gate passes: call finish"
+        elif st["nothing_to_fix"]:
+            st["note"] = "no gate fails; the skipped ones cannot run here: call finish and name them"
         return dict({"accepted": True}, **st)
     ctx.attempt = attempt
 
@@ -1326,7 +1343,7 @@ def fix_main(srv, backend, a, log, modules=()):
         names += [t for t in g.tools if t not in names]
     t0 = time.time()
     sess = None
-    if not status(base)["all_pass"]:
+    if not status(base)["nothing_to_fix"]:
         sess = Session(csrv, backend, names, local, a.max_steps, log)
         intro = {"design_files": files, "top": a.top, "regression": lists, "gates_in_order": [g.name for g in gates]}
         intro.update(status(base))
@@ -1355,19 +1372,59 @@ def fix_main(srv, backend, a, log, modules=()):
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copyfile(src, dst)
                 applied.append(f)
-    closed = status(final)["all_pass"]
-    gate_rows = [{"gate": g.name, "before": dict({"pass": first[g.name]["pass"]}, **first[g.name]["summary"]),
-                  "after": dict({"pass": final[g.name]["pass"]}, **final[g.name]["summary"]) if g.name in final else None}
+    protected1 = _protected(copy, ctx, lists)
+    touched = sorted(k for k in set(protected0) | set(protected1) if protected0.get(k) != protected1.get(k))
+    for l in lists:                         # a list may only grow (tests the agent added)
+        if not _read(os.path.join(copy, l)).startswith(lists_orig[l]):
+            touched.append(l)
+    st_final = status(final)
+    closed = st_final["all_pass"] and not touched
+    known = ["regress", "lint", "coverage"]
+    for mod in modules:
+        known += [n for n in getattr(mod, "magent_gate_names", lambda: [])() if n not in known]
+    not_included = [n for n in known if n not in {g.name for g in gates}]
+    scope = {"stages": a.stages.split(",") if a.stages else "all installed",
+             "skipped": st_final.get("skipped", []), "not_included": not_included,
+             "protected_files_changed": touched,
+             "full_flow": closed and not a.stages and not st_final.get("skipped") and not not_included}
+    gate_rows = [{"gate": g.name, "before": dict({"pass": first[g.name]["pass"], "status": first[g.name]["status"]},
+                                                 **first[g.name]["summary"]),
+                  "after": dict({"pass": final[g.name]["pass"], "status": final[g.name]["status"]}, **final[g.name]["summary"])
+                  if g.name in final else {"pass": False, "status": "not_run"}}
                  for g in gates]
     metrics = {"closed": closed, "gates": len(gates), "passing_before": sum(1 for g in gates if first[g.name]["pass"]),
                "passing_after": sum(1 for g in gates if g.name in final and final[g.name]["pass"]),
                "edits_accepted": len(state["accepted"]), "edits_rejected": len(state["rejected"]),
                "seconds": round(time.time() - t0, 1), "model_calls": backend.calls,
                "tool_calls": sess.tool_calls if sess else 0}
-    return {"agent": "fix", "closed": closed, "metrics": metrics, "gates": gate_rows, "patch": srv.rel(patch_path),
+    return {"agent": "fix", "closed": closed, "scope": scope, "metrics": metrics, "gates": gate_rows,
+            "manifest": {"gates": [g.name for g in gates], "design_files": files, "lists": lists,
+                         "runs": ctx.expected_runs, "protected_files": len(protected0)},
+            "patch": srv.rel(patch_path),
             "applied": applied, "accepted": state["accepted"], "rejected": state["rejected"],
             "summary": state["done"], "left": state["left"], "work": srv.rel(work),
             **({"model_error": state["model_error"]} if state.get("model_error") else {})}
+
+
+def _protected(tree, ctx, lists):
+    """sha256 of every file the agent may not change (tests, lists, constraints,
+    libraries ...): all but the editable files, the tests it added and work dirs."""
+    import hashlib
+    skip = set(ctx.editable) | set(ctx.new_files) | set(lists)
+    out = {}
+    for dp, dn, fn in os.walk(tree):
+        dn[:] = [d for d in dn if d not in SKIP_DIRS]
+        for f in fn:
+            p = os.path.join(dp, f)
+            rel = os.path.relpath(p, tree)
+            if rel in skip or rel.startswith("magent_tests" + os.sep) or os.sep + "magent_tests" + os.sep in os.sep + rel:
+                continue
+            try:
+                with open(p, "rb") as fh:
+                    out[rel] = hashlib.sha256(fh.read()).hexdigest()
+            except OSError:
+                continue
+    return out
 
 
 def _first_changed(gates, before, after):

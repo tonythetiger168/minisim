@@ -8,6 +8,7 @@ OpenAI-compatible backend against a local fake endpoint. No network, no key.
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -287,6 +288,51 @@ class Fix(unittest.TestCase):
             a = ma.build_parser().parse_args(["ask", "hi", "-model", "helioslm"])
             ma.use_model_preset(a, srv)
             self.assertEqual((a.api, a.base_url), ("openai", os.environ.get("HELIOSLM_URL", "http://127.0.0.1:8080/v1")))
+
+    def test_skipped_and_partial_never_close(self):
+        """A gate that cannot run is reported as skipped, not passed: the run is
+        not closed. A gate that ran may not become skipped (an edit that removes
+        what it checks is undone). -stages is a partial scope."""
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as plug:
+            fix_tree(root, DUT)
+            Path(plug, "skip_gate.py").write_text(
+                "import os\n"
+                "def register(srv):\n    pass\n"
+                "class G:\n    name = 'asserts'\n    tools = ()\n    strict = True\n"
+                "    def measure(self, ctx):\n"
+                "        t = open(ctx.srv.path(ctx.files[0])).read()\n"
+                "        if 'always_ff' not in t:\n            return {'skipped': 'nothing to check'}\n"
+                "        if os.environ.get('SKIP_ALL'):\n            return {'skipped': 'tool not installed'}\n"
+                "        return {'pass': 'q + 2' not in t, 'score': 0, 'summary': {}, 'failures': {}}\n"
+                "    def local_tools(self, ctx):\n        return {}\n"
+                "def magent_gates(ctx, a):\n    return [G()]\n")
+            os.environ["SKIP_ALL"] = "1"
+            try:
+                rc, r = run(self.argv(root, "-plugin", plug, "-no-lint"), Scripted([]))
+            finally:
+                del os.environ["SKIP_ALL"]
+            self.assertEqual((rc, r["closed"], r["metrics"]["model_calls"]), (1, False, 0), r)
+            self.assertEqual(r["scope"]["skipped"], ["asserts"])
+            self.assertFalse(r["scope"]["full_flow"])
+            self.assertEqual(r["gates"][1]["after"]["status"], "skipped")
+            # an edit that makes the gate unable to run is undone
+            fix_tree(root2 := tempfile.mkdtemp(), BUGGY)
+            b = Scripted([[("edit_files", {"edits": [{"file": "rtl/dut.sv", "old": "always_ff @(posedge clk) begin",
+                                                      "new": "always @(posedge clk) begin"},
+                                                     {"file": "rtl/dut.sv", "old": "q <= d + 1;", "new": "q <= d;"}],
+                                           "reason": "fix and dodge"})],
+                          [("edit_files", {"edits": [{"file": "rtl/dut.sv", "old": "q <= d + 1;", "new": "q <= d;"}],
+                                           "reason": "fix"})], [("finish", {})]])
+            rc, r = run(self.argv(root2, "-plugin", plug, "-no-lint"), b)
+            self.assertIn("is skipped now", r["rejected"][0]["why"], r)
+            self.assertTrue(r["closed"], r)
+            self.assertEqual(r["scope"]["not_included"], ["lint", "coverage"])      # -no-lint, no -cov-goal
+            self.assertFalse(r["scope"]["full_flow"])
+            self.assertEqual(r["manifest"]["runs"], 2)
+            rc, r = run(self.argv(root, "-plugin", plug, "-no-lint", "-stages", "regress"), Scripted([]))
+            self.assertTrue(r["closed"])
+            self.assertFalse(r["scope"]["full_flow"])
+            shutil.rmtree(root2)
 
     def test_plugin_gate(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as plug:
