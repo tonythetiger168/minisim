@@ -5023,7 +5023,8 @@ static std::string actStatDef(bool hasCN) {
             if (sg < 0) return "";
             return instKey(sigName_[sg]);
         };
-        auto rest = [&](size_t j) {
+        auto rest = [&](size_t j) -> std::string {
+            if (ksig(j) < 0) return "~";   // scratch only (_tfc...): grouped with its process's units
             const std::string& n = sigName_[ksig(j)];
             return n.substr(instKey(n).size() + 1);
         };
@@ -5092,9 +5093,20 @@ static std::string actStatDef(bool hasCN) {
                     for (long long n : refToks(text[j]).num) if (refCls(n, k) == -1) return true;
                     return false;
                 };
+                // The units of one straight process (one per assignment) can
+                // depend on each other: an inlined function call writes its
+                // argument copy, then its result, then the assign reads the
+                // result. They share the group of the process's first unit, so
+                // they keep their order (mc8051: the result copies, named only
+                // _tfc..., went to another group after the assign that read them).
+                std::map<int, std::string> procGrp;
                 for (size_t x = 0; x < L.size(); x++) {
                     std::string k = off || asserts(L[x]) ? "" : key(L[x]);
                     if (!k.empty() && !asserts0(L[x]) && outside(L[x], k)) k += "\x01o";
+                    if (!off && !asserts(L[x])) {
+                        auto [it, fresh] = procGrp.emplace(unitProc[L[x]], k);
+                        if (!fresh) k = it->second;
+                    }
                     if (!grp.count(k)) keys.push_back(k);
                     grp[k].push_back(L[x]);
                 }
@@ -6148,7 +6160,11 @@ private:
                     if (in.k != IK::Assign) break;
                     if (in.hi >= 0 || in.bidx || in.arr || !in.aidx.empty() || !in.e || in.e->op != Op::Ref) continue;
                     int a = in.sig, b = in.e->sig;
-                    if (!isPriv(a) || !isPriv(b) || a == b || sigW_[a] != sigW_[b] || nw[a] != 1 || keep[a]) continue;
+                    // b written more than once (an inlined function's result,
+                    // set again by a second call of it in the same assign,
+                    // mc8051's lcall(cmdb) | lcall(cmdc)): the copy holds the
+                    // value b had at the copy, not b's last.
+                    if (!isPriv(a) || !isPriv(b) || a == b || sigW_[a] != sigW_[b] || nw[a] != 1 || nw[b] > 1 || keep[a]) continue;
                     alias[a] = b;
                 }
             }
