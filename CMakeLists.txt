@@ -524,6 +524,20 @@ if(MINISIM_WITH_SLANG)
     set_tests_properties(dw/${name} PROPERTIES LABELS "dw" TIMEOUT 180)
   endforeach()
 
+  # Real-number modelling (rnm/, docs/RNM.md): self-checking benches in tests/rnm.
+  file(GLOB RNM_TESTS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/rnm/*.sv)
+  foreach(sv IN LISTS RNM_TESTS)
+    get_filename_component(name ${sv} NAME_WE)
+    add_test(NAME rnm/${name}
+             COMMAND ${CMAKE_COMMAND} -DSIM=$<TARGET_FILE:msim> -DSV=${sv}
+                     -P ${CMAKE_SOURCE_DIR}/tests/spec/run_spec.cmake)
+    # The same compiled (msim -compile).
+    add_test(NAME rnm-compile/${name}
+             COMMAND ${CMAKE_COMMAND} -DSIM=$<TARGET_FILE:msim> -DSV=${sv} -DMSIM_ARGS=-compile -DTIMEOUT=300
+                     -P ${CMAKE_SOURCE_DIR}/tests/spec/run_spec.cmake)
+    set_tests_properties(rnm/${name} rnm-compile/${name} PROPERTIES LABELS "rnm" RESOURCE_LOCK rnm_${name})
+  endforeach()
+
   # UVM (IEEE 1800.2-2020) tests: tests/uvm/*.sv run against the Accellera
   # UVM library when -DUVM_HOME=<uvm-core checkout> is given (CI fetches
   # uvm-core 2020.3.1).
@@ -704,7 +718,9 @@ install(FILES include/svdpi.h include/vpi_user.h include/vpi_compatibility.h inc
 install(FILES uvm/uvm_dpi_minisim.cc DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/uvm)
 # The datapath library: synthesizable SystemVerilog, msim -y <prefix>/share/minisim/dw +libext+.sv
 install(DIRECTORY dw DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim FILES_MATCHING PATTERN "*.sv")
-install(FILES README.md CHANGELOG.md LICENSE NOTICE THIRD_PARTY_NOTICES.md docs/LICENSING.md docs/COVERAGE.md docs/VPI.md docs/UVM.md docs/PROTECT.md docs/DATAPATH.md docs/MPLAN.md
+# Real-number models: msim <prefix>/share/minisim/rnm/rnm_pkg.sv -y <prefix>/share/minisim/rnm +libext+.sv
+install(DIRECTORY rnm DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim FILES_MATCHING PATTERN "*.sv")
+install(FILES README.md CHANGELOG.md LICENSE NOTICE THIRD_PARTY_NOTICES.md docs/LICENSING.md docs/COVERAGE.md docs/VPI.md docs/UVM.md docs/PROTECT.md docs/DATAPATH.md docs/RNM.md docs/MPLAN.md
         DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 # The tools: one file each in cmake/tools, all included here, after the core

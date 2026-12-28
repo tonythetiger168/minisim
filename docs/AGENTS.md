@@ -12,6 +12,7 @@ measurements, so a run can be scored without reading the model's prose.
 magent triage   -results regress.d                          # explain each failure group
 magent lintfix  rtl/*.sv -top core -only LAT001,W001 -regress tests.list
 magent covclose rtl/*.sv -tb tb/tb.sv -tb-top tb -goal line=100,branch=95
+magent fix      rtl/*.sv -top core -regress tests.list -cov-goal line=95   # the closed loop
 ```
 
 The model calls the same tools as any MCP client of `mmcp` (docs/MCP.md),
@@ -26,9 +27,15 @@ report and prints its metrics, `-log turns.jsonl` records each model turn.
 |---|---|
 | (default) `-model claude-opus-5-5` | Claude through the Anthropic SDK (`pip install anthropic`); credentials from `ANTHROPIC_API_KEY` or `ant auth login` |
 | `-api openai -base-url URL -model NAME` | any OpenAI-compatible endpoint: DeepSeek, Qwen, vLLM, Ollama, a local HeliosLM server; key from `MAGENT_API_KEY` |
+| `-model helioslm` | HeliosLM on an OpenAI-compatible server (llama-server `--jinja`, vLLM): `http://127.0.0.1:8080/v1` unless `HELIOSLM_URL` says otherwise; `HELIOSLM_MODEL`, `HELIOSLM_API_KEY` |
 
 `-effort` sets the Claude effort level (default `high`), `-max-steps` the
 number of model turns (default 40).
+
+A plug-in can name models: `magent_models()` returns `{name: {api,
+base_url, model, key_env}}`, and `-model name` then needs no `-api` or
+`-base-url` (the key comes from the variable `key_env` names when
+`MAGENT_API_KEY` is not set).
 
 ## ask and chat: the general agent
 
@@ -111,6 +118,79 @@ and after (line, branch, condition, FSM, functional, assertion), tests kept
 and dropped. Toggle coverage is not scored: it is named by hierarchy, so a
 new testbench top would count as new toggles. The testbenches themselves are
 left out of the score (`-exclude` to change that).
+
+## fix: the closed loop
+
+`magent fix` changes the design until every gate passes. A gate is one
+engine's verdict on the whole design, measured in a fixed order:
+
+| gate | passes when | engine |
+|---|---|---|
+| `regress` | every test of the `-regress` lists passes | mregress, msim |
+| `lint` | no mlint error or warning (lint, CDC / RDC; the UPF rules with `-upf FILE`) | mlint |
+| `coverage` | merged coverage of the regression meets `-cov-goal` (only with it) | mcov |
+
+Installed add-ons add more gates after these (synthesis, gate-level
+simulation, timing and power in every corner, FPGA, analog, DFT, place and
+route, physical checks); `magent fix -h` lists their options, and the
+report names every gate that ran. All gates whose tools are installed run;
+`-stages regress,lint` keeps only those named.
+
+The agent works on a copy of the root. It gets the state of every gate and
+the failures of the first one that fails (failure groups with the log tail,
+findings, uncovered items), studies them with the engines, and changes the
+design with `edit_files` (exact old / new replacements in the design files,
+applied together). The coverage gate also offers `add_test`, which adds a
+new testbench to the first list. Each change is measured by every gate, in
+order, and kept only when
+
+- no gate that passed before fails now,
+- no functional gate (the regression, and the add-ons' simulation,
+  equivalence and physical checks) fails more than before, and
+- the first gate whose score changed went up (the regression fails fewer
+  runs, lint has fewer findings, coverage is closer to the goal ...).
+
+Otherwise it is undone; measuring stops at the first gate that loses, so a
+bad change costs only the gates before it. Only the design files (and tests
+the agent added) can be changed: tests, lists, constraints and waivers
+cannot, so a gate cannot be passed by weakening it. The loop ends when every
+gate passes (a design that already passes costs no model call), when the
+model calls `finish` with what is left and why, or after `-max-steps` turns
+(default 80).
+
+Output: `fix.patch`, every gate before and after (status `pass`, `fail`,
+`skipped` or `not_run`), the accepted and rejected changes with each
+measurement, and a manifest (the gates, design files, lists and the number
+of runs of the first regression); `-apply` copies the changed files back.
+
+`closed` is true only when every gate of the run has status `pass` (a gate
+that cannot run here is `skipped`, never passed), every run of the first
+regression still runs, and no file other than the design files and the
+tests the agent added changed (sha256 of each, before and after; a list may
+only grow). A gate that ran may not become skipped through a change.
+`scope` says what `closed` covers: `stages`, `skipped`, `not_included`
+(gates the installed add-ons know but this run left out, for want of an
+input such as a coverage goal or constraints, or by `-stages`), and
+`full_flow`, true only when nothing was left out. Exit status 0 when closed,
+1 when not.
+
+### Gates from plug-ins
+
+An mmcp plug-in (docs/MCP.md) can add gates: beside `register(srv)` it
+defines `magent_gates(ctx, a)`, returning gate objects, and optionally
+`magent_args(parser)` for its options and `magent_gate_names()`, every gate
+it can add (so a run that leaves one out is not a full flow). A gate has a `name`, `strict` (its score may never go down), the mmcp `tools`
+the model may call to study it, and `measure(ctx)`, returning `pass`,
+`score` (higher is better), `summary` and `failures`, or `skipped` with a
+reason when it cannot run here (a gate whose program is not installed should
+be returned as skipped, not left out, so the run cannot close without it). `local_tools(ctx)` may give the model tools
+of the gate's own that change something through `ctx.attempt(apply, undo,
+reason, what)`, so the change is judged like an edit. `ctx` has the copy's
+server (`ctx.srv`), the design files, the top, the lists, a cache shared by
+the gates of one measurement (`ctx.cache["regress"]` holds the regression
+result) and `ctx.derive_list(files, extra_args)`, which rewrites the lists to
+run the same tests on another view of the design, such as a netlist and its
+cell models.
 
 ## Cost and safety
 
