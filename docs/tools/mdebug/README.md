@@ -52,6 +52,13 @@ belongs to the same debug flow; see [docs/DEBUG.md](../../DEBUG.md#interactive-s
 - In the page a condition that reads x or z is shown as undecided; the
   command line evaluates all four states. More in [docs/DEBUG.md](../../DEBUG.md#limits).
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Source-level queries (drivers, loads, cones, active driver) as tools the
+  AI closed loop uses to trace a failure to its cause.
+
 ## More
 
 - Manual: [docs/DEBUG.md](../../DEBUG.md); Python API: `tools/mdebug_api.py`

@@ -54,6 +54,13 @@ Findings can be filed as issues with `mbug lint dft.log -tool mdft`.
   diagnosis) is not in this repository; see [docs/LICENSING.md](../../LICENSING.md).
 - Validated on small designs so far.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Scan-readiness checks feed the DFT stage of the AI closed loop, before
+  scan insertion and ATPG.
+
 ## More
 
 - Section "Design for test" of the [top-level README](../../../README.md#design-for-test-mdft)

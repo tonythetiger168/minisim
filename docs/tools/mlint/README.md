@@ -58,6 +58,14 @@ Waivers in the source: `// mlint: waive RULE reason`, or
   rules go in through the "Adding a rule" steps in [docs/LINT.md](../../LINT.md).
 - CDC limits (how vectors, clock muxes and black boxes are modelled) are in [docs/CDC.md](../../CDC.md#limits).
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Lint and CDC/RDC as the first stage of the AI closed loop: an agent fixes
+  findings, and a fix is kept only when it removes findings, adds none and
+  the regression still passes.
+
 ## More
 
 - Rule table, configuration and waiver format: [docs/LINT.md](../../LINT.md); CDC / RDC: [docs/CDC.md](../../CDC.md)

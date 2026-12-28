@@ -39,6 +39,13 @@ memory, using several threads. `mdebug -vcd` uses it, and so can other tools.
 - FSDB is not written or read: it is a proprietary format.
 - Without `-vcd-arrays`, memories are left out, as `$dumpvars` does by default.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Waveforms an agent can read back: summaries of what changed around a
+  failure, so the AI closed loop can locate a bug without a viewer.
+
 ## More
 
 - [docs/DEBUG.md](../../DEBUG.md) (waveforms in the debugger: memories, class objects, transactions)
