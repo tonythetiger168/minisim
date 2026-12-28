@@ -8,6 +8,10 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Added
+- Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,
+  `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
+  and ideal `rnm_adc` / `rnm_dac` converter models, installed under
+  `share/minisim/rnm`; docs/RNM.md, tests/rnm run interpreted and compiled.
 - `mvplat -cpumodel xj-e2`: a cycle-accurate timing model of the Xianji-E2 cores (6-stage in-order dual issue, gshare/BTB/RAS, ITLB/DTLB, L1 I/D, a shared inclusive L2 with a directory, AXI4 memory) for RISC-V harts. Up to 8 cores run in the order of their cycles, the same every run; `mcycle` and `mtime` follow the model. `-cpumodel-from N` times only after N instructions, `-cpumodel-stats FILE` writes per-core counts. A 4-core Ubuntu kernel boots to `/init` under the model in about 40 s (docs/VPLAT.md).
 
 ### Fixed
