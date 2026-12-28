@@ -48,6 +48,13 @@ A database ending in `.xml` is read and written as UCIS XML (Accellera UCIS
 - Proprietary binary coverage databases are not read; UCIS XML is the exchange format.
 - Capacity on very large designs has not been measured yet.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Coverage closure as a stage of the AI closed loop: an agent writes tests
+  until the goals are met, and mcov decides whether each test is kept.
+
 ## More
 
 - The [top-level README](../../../README.md#coverage-msim--cov-and-mcov) has the metric

@@ -46,6 +46,13 @@ workspace configuration): `args` (front-end options), `fileList`, `binDir`
 - The extension is not yet on the VS Code Marketplace or Open VSX.
   Full list in [docs/LSP.md](../../LSP.md#limits--not-yet).
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- HeliosLM explanations and fix suggestions in the editor, from the same
+  engines the AI closed loop uses.
+
 ## More
 
 - Manual: [docs/LSP.md](../../LSP.md)

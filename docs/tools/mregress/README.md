@@ -65,6 +65,13 @@ simulator error line, `$fatal`, or a failed `@pass` / `@expect` check. An
 
 - Farm dispatch is tested in CI against a one-node Slurm; it has not been run on a large production LSF or Slurm cluster.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- The engine of the AI closed loop: every fix an agent proposes is rerun
+  through mregress, and a change is kept only when the regression passes.
+
 ## More
 
 - Source: `tools/mregress.py`; example list: `tests/regress/smoke.list`

@@ -63,8 +63,9 @@ until then every tool is built from this repository under Apache-2.0.
 
 ## Roadmap
 
-The current plan is [`ROADMAP.md`](ROADMAP.md) (2026-12-28). The table below
-is the original plan toward 0.1 and is kept for history.
+The current plan is the Roadmap section of the [README](../README.md#roadmap)
+(2026-12-28). The table below is the original plan toward 0.1 and is kept
+for history.
 
 | Release | Language and features | Product work |
 |---|---|---|

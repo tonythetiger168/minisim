@@ -27,6 +27,12 @@ Built and tested against a fake API; not online yet. Answer quality has not
 been measured with a real model, and hosting, privacy and ticket routing are
 still to be decided. See [docs/SUPPORT.md](../../SUPPORT.md#before-going-online).
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- HeliosLM as a model option for the support agents.
+
 ## More
 
 - Manual: [docs/SUPPORT.md](../../SUPPORT.md)

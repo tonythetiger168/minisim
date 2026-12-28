@@ -48,6 +48,13 @@ Every path is relative to `-root` (default: the current directory) and must
 stay inside it. Commands run without a shell, one argument per list item.
 Outputs go under `<root>/.mmcp/` unless a call names them.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Every minisim tool, free and licensed, exposed as an MCP tool, so one
+  agent can drive the whole flow from RTL to GDS.
+
 ## More
 
 - Manual: [docs/MCP.md](../../MCP.md); agents built on it: [magent](../magent/README.md)

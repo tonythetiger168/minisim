@@ -58,6 +58,13 @@ mplan push   http://host:8080 plan.d -project uart
 - Farm dispatch (through mregress) has not been run on a large production cluster.
 - The dashboard server has not yet been used by a team in production.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- The plan becomes the goal of the AI closed loop: an agent works until
+  every feature in the plan is covered and passing.
+
 ## More
 
 - Manual: [docs/MPLAN.md](../../MPLAN.md)

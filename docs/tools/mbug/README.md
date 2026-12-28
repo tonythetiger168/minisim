@@ -48,6 +48,13 @@ contains a token is refused.
 - Tested against local stand-ins of the three tracker APIs; real-service use
   depends on the tracker's own permissions and rate limits.
 
+## Roadmap
+
+Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
+
+- Failures the AI closed loop cannot fix on its own are filed as issues,
+  with the agent's diagnosis attached.
+
 ## More
 
 - [ci/README.md](../../../ci/README.md#bug-reports) (CI setup), `mbug -h`

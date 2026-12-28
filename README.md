@@ -43,24 +43,19 @@ status: see [docs/tools/](docs/tools/README.md).
 
 ## Roadmap
 
-The plan of record is [docs/ROADMAP.md](docs/ROADMAP.md) (agreed 2026-12-28).
-In short:
+Plan agreed on 2026-12-28. The full plan for the AI closed loop will be
+published with HeliosLM, our own language model; each tool's README in
+[docs/tools/](docs/tools/README.md) has a short roadmap of its own.
 
-1. **v1.0.0, the finished simulator**: tagged once `msim -compile` is faster
-   than Verilator on every design in the speed table, including the designs
-   being added (CVA6, VeeR, Vortex, BlackParrot, Caliptra, NaxRiscv /
-   VexRiscv, Snitch / Occamy).
+1. **v1.0.0**: tagged once `msim -compile` is faster than Verilator on every
+   design in the speed table, including the designs being added (CVA6, VeeR,
+   Vortex, BlackParrot, Caliptra, NaxRiscv / VexRiscv, Snitch / Occamy).
 2. **AI closed loop to tapeout**: an agent runs the tools, reads the
-   failures, fixes and reruns until everything passes, in three stages: front
-   end (regression, lint and CDC, coverage, formal, UPF, SDC), synthesis to
-   timing and power closure (including FPGA, netlist simulation, DFT and
-   ATPG), and physical implementation (pad ring, place and route,
-   extraction, signoff timing, IR/EM, ECO, SDF simulation, DRC/LVS) to GDS.
-   Our own model, HeliosLM, is to be built into every tool.
-3. **Gaps being filled**: IO pad ring in place and route; real-number
-   modelling (real ports, user-defined nettypes, ADC/DAC models) for
-   mixed-signal regressions.
-4. **After v1.0.0**: AI-generated HDL checked by our own lint, simulation and
+   failures, fixes and reruns until everything passes, from RTL regression
+   through synthesis and timing closure to a DRC/LVS-clean GDS. The tools,
+   not the model, decide whether a step passed. HeliosLM is to be built into
+   every tool.
+3. **After v1.0.0**: AI-generated HDL checked by our own lint, simulation and
    formal tools; FIRRTL / CIRCT input with debug mapped back to the Scala
    source.
 
@@ -92,8 +87,8 @@ Release packages for Linux x86_64 (`.deb` and `.tar.gz`) are on the
 [Releases](https://github.com/tonythetiger168/minisim/releases) page; see
 [`docs/RELEASING.md`](docs/RELEASING.md) for installing and for how releases
 are made, [`CHANGELOG.md`](CHANGELOG.md) for what changed, and
-[`docs/PRODUCT.md`](docs/PRODUCT.md) for the product line and
-[`docs/ROADMAP.md`](docs/ROADMAP.md) for the roadmap.
+[`docs/PRODUCT.md`](docs/PRODUCT.md) for the product line, and
+[Roadmap](#roadmap) below for the plan.
 `msim -version` prints the installed version.
 
 ## Build and run
