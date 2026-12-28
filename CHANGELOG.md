@@ -8,6 +8,12 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Added
+- Real-number modelling: `rnm_elec` electrical nodes (voltage, current,
+  conductance; Norton drivers `rnm_vsrc`, `rnm_isrc`, `rnm_rload`), the
+  resistor `rnm_res`, the analog I/O pad `rnm_apad` with ESD clamps,
+  `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
+- msim: an event on a real expression, such as a member of a struct
+  nettype net (`@(n.v)`, 9.4.2).
 - Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under

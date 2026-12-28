@@ -13496,8 +13496,10 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
     std::unordered_map<const slang::ast::Expression*, int> evSigs;
     int eventSignal(const slang::ast::Expression& x) {
         if (auto it = evSigs.find(&x); it != evSigs.end()) return it->second;
-        int w = (int)x.type->getBitWidth();
-        if (w <= 0 || !x.type->isIntegral()) Lowerer::unsupported("event on an expression of this type");
+        // A real (a member of a struct net, 6.6.7) is held as its 64 bits:
+        // any change of value is an event (9.4.2).
+        int w = x.type->isFloating() ? 64 : (int)x.type->getBitWidth();
+        if (w <= 0 || !(x.type->isIntegral() || x.type->isFloating())) Lowerer::unsupported("event on an expression of this type");
         int sg = mkSig("__event" + std::to_string((*tempSeq)++), w, false);
         // Start equal to the expression, before any procedure waits, so
         // variables that start with a value give no event at time 0.
