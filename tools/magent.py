@@ -931,6 +931,7 @@ class Gate:
     change is judged like an edit. Plug-ins add gates with magent_gates(ctx, a)."""
     name = "gate"
     tools = ()
+    strict = False      # True: its score may never go down (a functional check: simulation, equivalence)
 
     def measure(self, ctx):
         raise NotImplementedError
@@ -946,6 +947,7 @@ def _clip_list(xs, n):
 class RegressGate(Gate):
     """Every test of the regression lists passes on the RTL."""
     name = "regress"
+    strict = True
     tools = ("mregress_run", "msim_run", "mdebug_query")
 
     def measure(self, ctx):
@@ -1066,7 +1068,12 @@ class FixContext:
         self.new_files = set()
         self.test_dir = os.path.join(os.path.dirname(lists[0]) if lists else ".", "magent_tests")
         self.attempt = None          # set by fix()
+        self.editable = set(files)   # files the model may change; gates may add theirs (e.g. SPICE decks)
         self.n = 0
+
+    def call(self, tool, args):
+        """An mmcp tool on the copy: its result (a dict)."""
+        return mmcp.result_of(self.srv, tool, args)["structuredContent"]
 
     def dir(self, tag):
         self.n += 1
@@ -1091,7 +1098,8 @@ class FixContext:
         """The regression lists rewritten for another view of the design: every
         argument naming one of the design files is dropped, the files of
         replace (absolute paths, e.g. a netlist and its cell models) go where
-        the first one was, and extra_args are added to each test. Paths become
+        the first one was, and extra_args are added to each test (a function of
+        the test's arguments gives them per test). Paths become
         absolute so the list works from anywhere. Returns its root-relative path."""
         design = {os.path.realpath(self.srv.path(f)) for f in self.files}
         out = []
@@ -1126,7 +1134,7 @@ class FixContext:
                                 placed = True
                             continue
                         toks.append(p if p and os.path.exists(p) else t)
-                    toks += list(extra_args)
+                    toks += list(extra_args(toks) if callable(extra_args) else extra_args)
                     out.append(f"{m.group(1)}: " + " ".join(shlex.quote(t) for t in toks) + tail_opts)
         for l in self.lists:
             walk(self.srv.path(l))
@@ -1173,8 +1181,9 @@ def _tb_exclude_rx(ctx):
 
 
 def _compare(gates, before, after):
-    """(accepted, why). Gates that passed must still pass; then the first gate,
-    in order, whose score changed decides."""
+    """(accepted, why). Gates that passed must still pass, and a strict gate's
+    score may not go down; then the first gate, in order, whose score changed
+    decides."""
     decided = None
     for g in gates:
         b, n = before.get(g.name), after.get(g.name)
@@ -1182,6 +1191,8 @@ def _compare(gates, before, after):
             break
         if b["pass"] and not n["pass"]:
             return False, f"{g.name} passed before and fails now"
+        if getattr(g, "strict", False) and not n["pass"] and n["score"] < b["score"]:
+            return False, f"{g.name} got worse ({b['score']} -> {n['score']})"
         if decided is None and not b["pass"]:
             if n["pass"] or n["score"] > b["score"]:
                 decided = True
@@ -1201,7 +1212,7 @@ def fix_main(srv, backend, a, log, modules=()):
     csrv = mmcp.Server(copy, srv.bins, a.plugin, srv.timeout)
     ctx = FixContext(srv, csrv, a, files, lists, work, log)
     gates = fix_gates(ctx, a, modules)
-    originals = {f: _read(os.path.join(copy, f)) for f in files}
+    originals = {f: _read(os.path.join(copy, f)) for f in sorted(ctx.editable)}
     lists_orig = {l: _read(os.path.join(copy, l)) for l in lists}
     state = {"accepted": [], "rejected": [], "done": None, "left": None}
 
@@ -1224,6 +1235,8 @@ def fix_main(srv, backend, a, log, modules=()):
                 b = baseline[g.name]
                 if b["pass"] and not r["pass"]:
                     break               # lost: the later gates need not run
+                if getattr(g, "strict", False) and not r["pass"] and r["score"] < b["score"]:
+                    break
                 if (not b["pass"] and not r["pass"] and r["score"] < b["score"]
                         and _first_changed(gates, baseline, res) == g.name):
                     break
@@ -1261,7 +1274,7 @@ def fix_main(srv, backend, a, log, modules=()):
         return dict({"accepted": True}, **st)
     ctx.attempt = attempt
 
-    editable = set(files)
+    editable = ctx.editable
 
     def edit_files(x):
         edits = x.get("edits") or []
@@ -1317,10 +1330,13 @@ def fix_main(srv, backend, a, log, modules=()):
         sess = Session(csrv, backend, names, local, a.max_steps, log)
         intro = {"design_files": files, "top": a.top, "regression": lists, "gates_in_order": [g.name for g in gates]}
         intro.update(status(base))
-        sess.run(FIX_SYSTEM, json.dumps(intro, indent=1, default=str))
+        try:
+            sess.run(FIX_SYSTEM, json.dumps(intro, indent=1, default=str))
+        except OSError as e:            # the model's server went away: report what was reached
+            state["model_error"] = f"{type(e).__name__}: {e}"
     final = cur["m"]
     patch = []
-    changed = sorted(set(files) | set(ctx.new_files) | set(lists))
+    changed = sorted(set(ctx.editable) | set(ctx.new_files) | set(lists))
     for f in changed:
         old = originals.get(f, lists_orig.get(f, ""))
         new = _read(os.path.join(copy, f))
@@ -1350,7 +1366,8 @@ def fix_main(srv, backend, a, log, modules=()):
                "tool_calls": sess.tool_calls if sess else 0}
     return {"agent": "fix", "closed": closed, "metrics": metrics, "gates": gate_rows, "patch": srv.rel(patch_path),
             "applied": applied, "accepted": state["accepted"], "rejected": state["rejected"],
-            "summary": state["done"], "left": state["left"], "work": srv.rel(work)}
+            "summary": state["done"], "left": state["left"], "work": srv.rel(work),
+            **({"model_error": state["model_error"]} if state.get("model_error") else {})}
 
 
 def _first_changed(gates, before, after):
@@ -1362,10 +1379,18 @@ def _first_changed(gates, before, after):
     return None
 
 
+# Named models: -model NAME needs no -api / -base-url. HeliosLM is served by an
+# OpenAI-compatible server (llama-server --jinja, vLLM ...), by default on this
+# machine; $HELIOSLM_URL and $HELIOSLM_MODEL point elsewhere.
+def builtin_models():
+    return {"helioslm": {"api": "openai", "base_url": os.environ.get("HELIOSLM_URL", "http://127.0.0.1:8080/v1"),
+                         "model": os.environ.get("HELIOSLM_MODEL", "helioslm"), "key_env": "HELIOSLM_API_KEY"}}
+
+
 def model_presets(srv):
-    """Named models from plug-ins (magent_models() -> {name: {api, base_url, model, key_env}}),
-    so -model NAME needs no -api / -base-url."""
-    out = {}
+    """The named models: built in, then plug-ins' (magent_models() -> {name: {api,
+    base_url, model, key_env}})."""
+    out = builtin_models()
     for mod in getattr(srv, "modules", []):
         if hasattr(mod, "magent_models"):
             try:

@@ -27,6 +27,7 @@ report and prints its metrics, `-log turns.jsonl` records each model turn.
 |---|---|
 | (default) `-model claude-opus-5-5` | Claude through the Anthropic SDK (`pip install anthropic`); credentials from `ANTHROPIC_API_KEY` or `ant auth login` |
 | `-api openai -base-url URL -model NAME` | any OpenAI-compatible endpoint: DeepSeek, Qwen, vLLM, Ollama, a local HeliosLM server; key from `MAGENT_API_KEY` |
+| `-model helioslm` | HeliosLM on an OpenAI-compatible server (llama-server `--jinja`, vLLM): `http://127.0.0.1:8080/v1` unless `HELIOSLM_URL` says otherwise; `HELIOSLM_MODEL`, `HELIOSLM_API_KEY` |
 
 `-effort` sets the Claude effort level (default `high`), `-max-steps` the
 number of model turns (default 40).
@@ -143,7 +144,9 @@ applied together). The coverage gate also offers `add_test`, which adds a
 new testbench to the first list. Each change is measured by every gate, in
 order, and kept only when
 
-- no gate that passed before fails now, and
+- no gate that passed before fails now,
+- no functional gate (the regression, and the add-ons' simulation,
+  equivalence and physical checks) fails more than before, and
 - the first gate whose score changed went up (the regression fails fewer
   runs, lint has fewer findings, coverage is closer to the goal ...).
 
@@ -163,7 +166,7 @@ exit status is 0 when every gate passes, 1 when not.
 
 An mmcp plug-in (docs/MCP.md) can add gates: beside `register(srv)` it
 defines `magent_gates(ctx, a)`, returning gate objects, and optionally
-`magent_args(parser)` for its options. A gate has a `name`, the mmcp `tools`
+`magent_args(parser)` for its options. A gate has a `name`, `strict` (its score may never go down), the mmcp `tools`
 the model may call to study it, and `measure(ctx)`, returning `pass`,
 `score` (higher is better), `summary` and `failures`, or `skipped` with a
 reason when it cannot run here. `local_tools(ctx)` may give the model tools

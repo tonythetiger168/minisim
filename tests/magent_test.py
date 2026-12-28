@@ -284,6 +284,9 @@ class Fix(unittest.TestCase):
             a = ma.build_parser().parse_args(["ask", "hi"])
             ma.use_model_preset(a, srv)
             self.assertEqual((a.api, a.model), ("anthropic", ma.DEFAULT_MODEL))
+            a = ma.build_parser().parse_args(["ask", "hi", "-model", "helioslm"])
+            ma.use_model_preset(a, srv)
+            self.assertEqual((a.api, a.base_url), ("openai", os.environ.get("HELIOSLM_URL", "http://127.0.0.1:8080/v1")))
 
     def test_plugin_gate(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as plug:
