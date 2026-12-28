@@ -1080,6 +1080,10 @@ public:
               << [] { std::string l; for (auto& p : compileDpiLibs()) l += "    cdpiLibs().push_back(" + quote(p) + ");\n"; return l; }();
         else
         o << "int main(int argc, char** argv) {\n"
+             // As msim's own main: the frame pools and their statics are gone
+             // when the kernel destroys the processes still waiting at exit
+             // (a recursive function's frame in an always: a crash after $finish).
+             "    std::atexit([] { g_framesDead = true; });\n"
              "    uint64_t maxTime = ~0ULL;\n"
              "    const char* covOut = nullptr;\n"
              "    const char* runState = nullptr;\n"
