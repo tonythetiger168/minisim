@@ -86,6 +86,7 @@ class Server:
             dirs.append(os.path.join(home, "share", "minisim", "mcp"))
         self.plugin_errors = []
         self.plugins = []
+        self.modules = []           # the loaded plug-in modules (magent finds its fix gates here)
         _register_builtin(self)
         seen = set()
         for d in dirs:
@@ -122,6 +123,7 @@ class Server:
             spec.loader.exec_module(mod)
             mod.register(self)
             self.plugins.append(path)
+            self.modules.append(mod)
         except Exception as e:  # a broken plug-in must not take the free tools down
             self.plugin_errors.append(f"{path}: {type(e).__name__}: {e}")
 
