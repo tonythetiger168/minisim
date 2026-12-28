@@ -63,6 +63,9 @@ until then every tool is built from this repository under Apache-2.0.
 
 ## Roadmap
 
+The current plan is [`ROADMAP.md`](ROADMAP.md) (2026-12-28). The table below
+is the original plan toward 0.1 and is kept for history.
+
 | Release | Language and features | Product work |
 |---|---|---|
 | **0.1** | Everything to spec round 5: arrays, generate, events, fork/join, packed structs, real, string, dynamic arrays / queues / associative arrays; `-compile`, multi-core, 2-state | Versioning, packages, release workflow |
