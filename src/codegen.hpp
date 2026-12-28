@@ -1353,7 +1353,12 @@ public:
                 o << "    {\n" << intTable("AXS", actExt_) << "        for (int k = 0; k < " << actExt_.size()
                   << "; k++) S.addComb(actExt, (const void*)(intptr_t)AXS[k], {AXS[k]});\n    }\n";
             o << "    S.fastComb = (int)S.combs.size();\n    {\n" << intTable("CAI", ins)
-              << "        S.addComb(combAll, nullptr, std::vector<int>(CAI, CAI + " << ins.size() << "));\n    }\n";
+              << "        S.addComb(combAll, nullptr, std::vector<int>(CAI, CAI + " << ins.size() << "));\n"
+                 // The pass holds many processes: one that writes a default
+                 // and then its value must not wake a reader in between (the
+                 // reader may write what another part of the pass reads: a
+                 // cycle through the pass that no process of the design has).
+                 "        S.combs.back().onCycle = true;\n    }\n";
         }
         if (!evDT_.empty()) {   // shareEv: each process's distances
             std::vector<int> v(evDT_.begin(), evDT_.end());
