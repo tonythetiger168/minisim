@@ -1362,6 +1362,33 @@ def _first_changed(gates, before, after):
     return None
 
 
+def model_presets(srv):
+    """Named models from plug-ins (magent_models() -> {name: {api, base_url, model, key_env}}),
+    so -model NAME needs no -api / -base-url."""
+    out = {}
+    for mod in getattr(srv, "modules", []):
+        if hasattr(mod, "magent_models"):
+            try:
+                out.update(mod.magent_models() or {})
+            except Exception as e:          # a broken plug-in must not stop the agent
+                print(f"magent: {getattr(mod, '__name__', 'plug-in')}: magent_models: {e}", file=sys.stderr)
+    return out
+
+
+def use_model_preset(a, srv):
+    p = model_presets(srv).get(a.model)
+    if not p:
+        return
+    if a.api == "anthropic" and p.get("api"):
+        a.api = p["api"]
+    if not a.base_url and p.get("base_url"):
+        a.base_url = p["base_url"]
+    if p.get("model"):
+        a.model = p["model"]
+    if p.get("key_env") and os.environ.get(p["key_env"]) and not os.environ.get("MAGENT_API_KEY"):
+        os.environ["MAGENT_API_KEY"] = os.environ[p["key_env"]]
+
+
 def agent_modules(srv):
     """mmcp plug-ins that also extend magent fix (they define magent_gates)."""
     return [m for m in getattr(srv, "modules", []) if hasattr(m, "magent_gates")]
@@ -1446,6 +1473,7 @@ def main(argv=None, backend=None, make_backend=None):
     a = ap.parse_args(argv)
     srv = mmcp.Server(a.root, a.bin, a.plugin, a.timeout)
     modules = agent_modules(srv)
+    use_model_preset(a, srv)
     backend = backend or backend_from(a)
     logf = open(a.log, "a", encoding="utf-8") if a.log else None
     log = (lambda rec: (logf.write(json.dumps(rec, default=str) + "\n"), logf.flush())) if logf else None

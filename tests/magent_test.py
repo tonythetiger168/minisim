@@ -269,6 +269,22 @@ class Fix(unittest.TestCase):
             self.assertIn("count: /n/net.v /n/cells.v " + str(Path(root, "tb", "tb_count.sv").resolve()), text)
             self.assertIn("-top tb_load +define+GATE", text)
 
+    def test_model_preset_from_plugin(self):
+        with tempfile.TemporaryDirectory() as plug:
+            Path(plug, "models.py").write_text(
+                "def register(srv):\n    pass\n"
+                "def magent_models():\n"
+                "    return {'house': {'api': 'openai', 'base_url': 'http://127.0.0.1:9/v1', 'model': 'house-7b', 'key_env': 'HOUSE_KEY'}}\n")
+            srv = ma.mmcp.Server(".", [], [plug])
+            a = ma.build_parser().parse_args(["ask", "hi", "-model", "house"])
+            ma.use_model_preset(a, srv)
+            self.assertEqual((a.api, a.base_url, a.model), ("openai", "http://127.0.0.1:9/v1", "house-7b"))
+            b = ma.backend_from(a)
+            self.assertIsInstance(b, ma.OpenAIBackend)
+            a = ma.build_parser().parse_args(["ask", "hi"])
+            ma.use_model_preset(a, srv)
+            self.assertEqual((a.api, a.model), ("anthropic", ma.DEFAULT_MODEL))
+
     def test_plugin_gate(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as plug:
             fix_tree(root, DUT)

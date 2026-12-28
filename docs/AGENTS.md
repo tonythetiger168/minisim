@@ -31,6 +31,11 @@ report and prints its metrics, `-log turns.jsonl` records each model turn.
 `-effort` sets the Claude effort level (default `high`), `-max-steps` the
 number of model turns (default 40).
 
+A plug-in can name models: `magent_models()` returns `{name: {api,
+base_url, model, key_env}}`, and `-model name` then needs no `-api` or
+`-base-url` (the key comes from the variable `key_env` names when
+`MAGENT_API_KEY` is not set).
+
 ## ask and chat: the general agent
 
 ```sh
