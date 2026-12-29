@@ -885,6 +885,7 @@ inline bool combShape(const Prog& p, CombShape& c) {
     if (j.k != IK::Jmp || j.target != 0 || w.k != IK::WaitEdge) return false;
     if (!p.roots.empty() || !p.spans.empty()) return false;  // another process can `disable` it
     c = CombShape{};
+    static const bool whyShape = std::getenv("MSIM_WHYSHAPE") != nullptr;   // debug: why a block stays a process
     for (size_t i = 0; i + 2 < n; i++) {
         // An always_comb with if / case / loops: jumps that stay in the body.
         if (p.code[i].k == IK::JmpIfNot || p.code[i].k == IK::Jmp) {
@@ -899,13 +900,13 @@ inline bool combShape(const Prog& p, CombShape& c) {
             c.asserts = c.branches = true;
             continue;
         }
-        if (p.code[i].k != IK::Assign) return false;
+        if (p.code[i].k != IK::Assign) { if (whyShape) fprintf(stderr, "shape: line %d kind %d\n", (int)p.code[i].line, (int)p.code[i].k); return false; }
         // A target chosen at run time (a[i] = ..., v[i] = ...) has no fixed output signal.
         // A bit or part select chosen at run time (v[i] = ..., v[i +: 4] = ...)
         // still writes one known signal; an array element (a[i] = ...) does not.
-        if (p.code[i].arr || !p.code[i].aidx.empty()) return false;
-        if (p.code[i].bidx && p.code[i].drv >= 0) return false;
-        if (p.code[i].de || p.code[i].delay || !p.code[i].dly.empty()) return false;
+        if (p.code[i].arr || !p.code[i].aidx.empty()) { if (whyShape) fprintf(stderr, "shape: line %d array write\n", (int)p.code[i].line); return false; }
+        if (p.code[i].bidx && p.code[i].drv >= 0) { if (whyShape) fprintf(stderr, "shape: line %d bidx drv\n", (int)p.code[i].line); return false; }
+        if (p.code[i].de || p.code[i].delay || !p.code[i].dly.empty()) { if (whyShape) fprintf(stderr, "shape: line %d delay\n", (int)p.code[i].line); return false; }
         if (p.code[i].tmp) continue;   // a temporary of its own: not an output
         bool seen = false;
         for (int o : c.outs) seen |= o == p.code[i].sig;

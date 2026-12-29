@@ -1098,7 +1098,8 @@ static void unrollSeqLoops(LowerResult& lowered, bool comb = false, bool subsOnl
                         if (x.target == E) breaks.push_back(out.size());
                         else x.target = base + (x.target - (top + 1));   // the step: the end of this copy
                     }
-                    if (x.k == IK::Nba && x.arr && x.arr->base >= 0 && !x.arr->dynElem && !x.aidx.empty()) {   // a fixed element now?
+                    // and, in a comb block, an Assign to one: the block can then be a static function (prog.hpp: combShape)
+                    if ((x.k == IK::Nba || (comb && x.k == IK::Assign)) && x.arr && x.arr->base >= 0 && !x.arr->dynElem && !x.aidx.empty()) {   // a fixed element now?
                         std::vector<int64_t> idx;
                         bool fixed = true;
                         for (auto& ai : x.aidx) {

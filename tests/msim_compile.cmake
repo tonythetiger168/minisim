@@ -131,6 +131,8 @@ set(CASES
   "-2state-only examples/fncopy.sv"
   "examples/unroll_calls.sv"
   "-2state-only examples/unroll_calls.sv"
+  "examples/unroll_bounds.sv"
+  "-2state-only examples/unroll_bounds.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
