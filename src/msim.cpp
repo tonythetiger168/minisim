@@ -1172,7 +1172,10 @@ static void unrollSeqLoops(LowerResult& lowered, bool comb = false, bool subsOnl
         // inlineCombCalls, which takes forward branches only.
         if (subsOnly && std::none_of(code.begin(), code.end(), [](const Instr& x) { return x.k == IK::Call; })) continue;
         if (comb ? code[n - 2].k != IK::WaitEdge || code[0].k == IK::WaitEdge : code[0].k != IK::WaitEdge) continue;
+        auto nCalls = [&] { return std::count_if(code.begin(), code.end(), [](const Instr& x) { return x.k == IK::Call; }); };
+        const auto calls0 = subsOnly ? nCalls() : 0;
         unrollCode(code, comb ? 0 : 1);
+        if (subsOnly && nCalls() > calls0) lp.prog.callsUnrolled = true;
         // What is left of an unrolled variable here: constant writes (its
         // initial value at the block's entry) that nothing reads.
         std::set<int> mine;
@@ -1545,7 +1548,7 @@ static void localizeSeqBlocking(LowerResult& lowered) {
         static const long lim = std::getenv("MSIM_SEQTMPMAX") ? std::atol(std::getenv("MSIM_SEQTMPMAX")) : -1;   // debug: bisect
         if (lim >= 0 && (long)procsDone >= lim) continue;
         for (size_t pc : cand) q.code[pc].tmp = true;
-        if (dbg) for (size_t pc : cand) std::cerr << "seqtmp: line " << q.code[pc].line << " " << S.sigs[q.code[pc].sig].name << "\n";
+        if (dbg) for (size_t pc : cand) std::cerr << "seqtmp: line " << q.code[pc].line << " " << S.sigs[q.code[pc].sig].name << " (signal " << q.code[pc].sig << ", process " << pi << ")\n";
         done += cand.size();
         procsDone++;
     }
@@ -1820,6 +1823,14 @@ static void inlineCombCalls(LowerResult& lowered) {
             big = code.size() > 20000;
         }
         if (big) { if (dbg) std::cerr << "inline " << lp.kind << " line " << p.code[0].line << ": over 20000 instructions\n"; continue; }
+        // Calls in an unrolled loop: each trip gets its own copy of the bodies
+        // (a branch predictor's table lookups, each folding a 64-bit history,
+        // per fetch slot, made one block of 10k instructions that the C++
+        // compiler could not build in 16 GB). Such a block stays as it was.
+        if (p.callsUnrolled && code.size() > 8192) {
+            if (dbg) std::cerr << "inline " << lp.kind << " line " << p.code[0].line << ": " << code.size() << " instructions after unrolled calls, kept\n";
+            continue;
+        }
         // Which candidates are scratch: never waited on, written only by
         // plain blocking assignments, and written before read everywhere.
         for (int x : cand)

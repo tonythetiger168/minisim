@@ -615,6 +615,9 @@ struct Prog {
     // it watches are those it last ran with (a change and back by another
     // process, see exec.inc). -1: none.
     int settleWait = -1;
+    // -compile: a comb loop around function calls was unrolled here, so
+    // inlining those calls copies their bodies once per trip.
+    bool callsUnrolled = false;
     std::vector<Instr> code;
     const void* sub = nullptr;    // a task or function body: its slang SubroutineSymbol (VPI frames)
     const void* inst = nullptr;   // msim -cov: the instance it runs in (slang InstanceSymbol), for VPI (40)
