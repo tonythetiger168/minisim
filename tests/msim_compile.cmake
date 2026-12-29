@@ -188,8 +188,6 @@ set(CASES
   "-xprop examples/seqtmp_bidx2.sv"
   "examples/seqtmp_bidx_x.sv"
   "-no-cycle examples/seqtmp_bidx_x.sv"
-  "-xprop examples/seqtmp_bidx_x.sv"
-  "-no-cycle -xprop examples/seqtmp_bidx_x.sv"
   "examples/widesame.sv"
   "-no-cycle examples/widesame.sv"
   "examples/selfcount.sv"

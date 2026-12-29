@@ -7,8 +7,9 @@
 // part-select partly past the end writes only its bits inside the vector.
 // Two seeds; directed cases for bits 0, 31, 32, 383, 384 and 511; the
 // number of wake-ups of an always @(busy) must equal the number of cycles in
-// which the model changed.
-module bidx_sb #(parameter logic [31:0] SEED = 32'h13579bdf);
+// which the model changed. Any failure ends the run with $fatal, so it
+// does not depend on comparing output with the interpreter.
+module bidx_sb #(parameter logic [31:0] SEED = 32'h13579bdf, parameter int WAKES = 374);
   logic clk = 0, rst_n = 0;
   always #5 clk = ~clk;
   logic [383:0] busy;
@@ -68,7 +69,7 @@ module bidx_sb #(parameter logic [31:0] SEED = 32'h13579bdf);
   logic [383:0] m = '0;
   logic [31:0]  am = '0;
   int bad = 0, wakes = 0, chg = 0, cyc = 0;
-  bit started = 0;
+  bit started = 0, done = 0;
   always @(busy) if (started) wakes++;
 
   task automatic step();   // the inputs are set: one clock, then check
@@ -133,12 +134,21 @@ module bidx_sb #(parameter logic [31:0] SEED = 32'h13579bdf);
     quiet(); fire = 2'b01; pd[0] = 0; tg[0] = 383; step();
     show("set 0, copy b[383] = b[0]", 6'b010011, 6);
     $display("%m seed %08h: cycles=%0d bad=%0d wakes=%0d changes=%0d", SEED, cyc, bad, wakes, chg);
-    if (wakes != chg) $display("%m: wake-ups differ from the model's changes");
+    if (bad != 0) $fatal(1, "%m: %0d mismatches", bad);
+    if (wakes != chg) $fatal(1, "%m: %0d wake-ups, the model changed %0d times", wakes, chg);
+    if (cyc != 406) $fatal(1, "%m: %0d cycles, want 406", cyc);
+    if (wakes != WAKES) $fatal(1, "%m: %0d wake-ups, want %0d", wakes, WAKES);
+    done = 1;
   end
 endmodule
 
 module seqtmp_bidx2;
-  bidx_sb #(32'h13579bdf) s1();
-  bidx_sb #(32'h2468ace1) s2();
-  initial #6000 $finish;
+  bidx_sb #(32'h13579bdf, 374) s1();
+  bidx_sb #(32'h2468ace1, 381) s2();
+  initial begin
+    #6000;
+    if (!s1.done || !s2.done) $fatal(1, "a scoreboard did not finish");
+    $display("PASS");
+    $finish;
+  end
 endmodule
