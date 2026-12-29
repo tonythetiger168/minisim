@@ -1055,6 +1055,16 @@ static void unrollSeqLoops(LowerResult& lowered, bool comb = false, bool subsOnl
                     ok = x.sig != var && x.drv < 0 && x.dyn < 0 && x.dsrc < 0 && !x.de && !x.delay && x.dly.empty() && x.gate < 0 && !x.udp;
                 else if (x.k == IK::Jmp || x.k == IK::JmpIfNot)
                     ok = x.target > b && x.target <= E && x.xt == Instr::NOX;   // forward, inside or to the end
+                else if (x.k == IK::Call) {   // a plain function call whose body does not name i
+                    ok = comb && x.callee && !x.lay && !x.self && x.vslot == -1 && x.init.empty() && x.dinit.empty();
+                    if (ok) {
+                        std::vector<int> sg; std::vector<const Prog*> seen;
+                        collectProgRefs(*x.callee, sg, seen);
+                        std::unordered_set<int> wr; seen.clear();
+                        collectProgWrites(*x.callee, wr, seen);
+                        ok = std::find(sg.begin(), sg.end(), var) == sg.end() && !wr.count(var);
+                    }
+                }
                 else ok = false;
             }
             // Nothing else jumps into the loop.
@@ -1076,18 +1086,20 @@ static void unrollSeqLoops(LowerResult& lowered, bool comb = false, bool subsOnl
                 Val c;
                 if (!constEval(t.e, var, &v, c) || c.x) { ok = false; break; }
                 if (truth(c) != 1) break;
-                if (++iters > 64 || out.size() + bodyN > 4096) { ok = false; break; }
+                if (++iters > (comb ? 256 : 64) || out.size() + bodyN > 4096) { ok = false; break; }
                 size_t base = out.size();
                 for (size_t b = top + 1; b < step; b++) {
                     Instr x = code[b];
                     x.e = sub(x.e, var, v);
                     for (auto& ai : x.aidx) ai = sub(ai, var, v);
                     x.bidx = sub(x.bidx, var, v);   // v[i*8 +: 8] <= ...: the bit index too
+                    for (auto& ai : x.args) ai = sub(ai, var, v);
                     if (x.k == IK::Jmp || x.k == IK::JmpIfNot) {
                         if (x.target == E) breaks.push_back(out.size());
                         else x.target = base + (x.target - (top + 1));   // the step: the end of this copy
                     }
-                    if (x.k == IK::Nba && x.arr && x.arr->base >= 0 && !x.arr->dynElem && !x.aidx.empty()) {   // a fixed element now?
+                    // and, in a comb block, an Assign to one: the block can then be a static function (prog.hpp: combShape)
+                    if ((x.k == IK::Nba || (comb && x.k == IK::Assign)) && x.arr && x.arr->base >= 0 && !x.arr->dynElem && !x.aidx.empty()) {   // a fixed element now?
                         std::vector<int64_t> idx;
                         bool fixed = true;
                         for (auto& ai : x.aidx) {
@@ -1149,8 +1161,6 @@ static void unrollSeqLoops(LowerResult& lowered, bool comb = false, bool subsOnl
             if (!p->roots.empty() || !p->spans.empty()) continue;
             for (int k = 0; k < 8 && unrollCode(p->code, 0) > 0; k++) {}
         }
-        for (int x : used) S.sigs[(size_t)x].hide = true;
-        return;
     }
     for (auto& lp : lowered.procs) {
         if (lp.program >= 0 || lp.reactive) continue;
@@ -1158,8 +1168,14 @@ static void unrollSeqLoops(LowerResult& lowered, bool comb = false, bool subsOnl
         size_t n = code.size();
         if (n < 3 || !lp.prog.roots.empty() || !lp.prog.spans.empty() || code[n - 1].k != IK::Jmp || code[n - 1].target != 0)
             continue;
+        // Before inlining, only the blocks that call: their loops stop
+        // inlineCombCalls, which takes forward branches only.
+        if (subsOnly && std::none_of(code.begin(), code.end(), [](const Instr& x) { return x.k == IK::Call; })) continue;
         if (comb ? code[n - 2].k != IK::WaitEdge || code[0].k == IK::WaitEdge : code[0].k != IK::WaitEdge) continue;
+        auto nCalls = [&] { return std::count_if(code.begin(), code.end(), [](const Instr& x) { return x.k == IK::Call; }); };
+        const auto calls0 = subsOnly ? nCalls() : 0;
         unrollCode(code, comb ? 0 : 1);
+        if (subsOnly && nCalls() > calls0) lp.prog.callsUnrolled = true;
         // What is left of an unrolled variable here: constant writes (its
         // initial value at the block's entry) that nothing reads.
         std::set<int> mine;
@@ -1532,7 +1548,7 @@ static void localizeSeqBlocking(LowerResult& lowered) {
         static const long lim = std::getenv("MSIM_SEQTMPMAX") ? std::atol(std::getenv("MSIM_SEQTMPMAX")) : -1;   // debug: bisect
         if (lim >= 0 && (long)procsDone >= lim) continue;
         for (size_t pc : cand) q.code[pc].tmp = true;
-        if (dbg) for (size_t pc : cand) std::cerr << "seqtmp: line " << q.code[pc].line << " " << S.sigs[q.code[pc].sig].name << "\n";
+        if (dbg) for (size_t pc : cand) std::cerr << "seqtmp: line " << q.code[pc].line << " " << S.sigs[q.code[pc].sig].name << " (signal " << q.code[pc].sig << ", process " << pi << ")\n";
         done += cand.size();
         procsDone++;
     }
@@ -1750,7 +1766,24 @@ static void inlineCombCalls(LowerResult& lowered) {
             else if (i.k == IK::Assert) ok = i.join == 1 || i.join == 2;
             else ok = i.k == IK::Assign;
         }
-        if (!calls || !ok) continue;
+        if (!calls || !ok) {
+            if (dbg && !ok) {
+                size_t f = 0;
+                bool anyCall = false;
+                for (size_t pc = 0; pc + 2 < n; pc++) anyCall |= p.code[pc].k == IK::Call;
+                for (size_t pc = 0; pc + 2 < n; pc++) {
+                    const Instr& i = p.code[pc];
+                    bool g = i.k == IK::Call ? plainCall(i) && okBody(*i.callee, 0)
+                           : i.k == IK::Jmp || i.k == IK::JmpIfNot ? i.target > pc && i.target <= n - 2 && i.xt == Instr::NOX
+                           : i.k == IK::Assert ? i.join == 1 || i.join == 2 : i.k == IK::Assign;
+                    if (!g) { f = pc; break; }
+                }
+                if (anyCall)
+                    std::cerr << "inline " << lp.kind << " line " << p.code[0].line << ": kept, instruction " << f << " kind " << (int)p.code[f].k
+                              << " line " << p.code[f].line << (p.code[f].k == IK::Call ? (plainCall(p.code[f]) ? " (call body)" : " (call form)") : "") << "\n";
+            }
+            continue;
+        }
         prepare();
         // The signals of the subroutines: everything their bodies name.
         cand.clear(); bad.clear();
@@ -1789,7 +1822,15 @@ static void inlineCombCalls(LowerResult& lowered) {
             code.back().target = 0;
             big = code.size() > 20000;
         }
-        if (big) continue;
+        if (big) { if (dbg) std::cerr << "inline " << lp.kind << " line " << p.code[0].line << ": over 20000 instructions\n"; continue; }
+        // Calls in an unrolled loop: each trip gets its own copy of the bodies
+        // (a branch predictor's table lookups, each folding a 64-bit history,
+        // per fetch slot, made one block of 10k instructions that the C++
+        // compiler could not build in 16 GB). Such a block stays as it was.
+        if (p.callsUnrolled && code.size() > 8192) {
+            if (dbg) std::cerr << "inline " << lp.kind << " line " << p.code[0].line << ": " << code.size() << " instructions after unrolled calls, kept\n";
+            continue;
+        }
         // Which candidates are scratch: never waited on, written only by
         // plain blocking assignments, and written before read everywhere.
         for (int x : cand)
