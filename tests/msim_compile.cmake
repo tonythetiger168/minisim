@@ -127,6 +127,8 @@ set(CASES
   "-2state-only -x-assign 0 -x-initial 0 examples/widecopy.sv"
   "examples/repwide.sv"
   "-2state-only examples/repwide.sv"
+  "examples/undo_arr.sv"
+  "-2state-only examples/undo_arr.sv"
   "examples/fncopy.sv"
   "-2state-only examples/fncopy.sv"
   "examples/unroll_calls.sv"
