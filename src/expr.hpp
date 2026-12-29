@@ -3028,7 +3028,10 @@ struct Frame {
             if (g_gcFrames) gcPooledLayouts().insert(lay);   // gc: a pooled frame's slots are stale, not roots
         }
     }
-    static std::unordered_set<const FrameLayout*>& gcPooledLayouts() { static std::unordered_set<const FrameLayout*> s; return s; }
+    static std::unordered_set<const FrameLayout*>& gcPooledLayouts() {   // never destroyed, as frameList
+        static auto* s = new std::unordered_set<const FrameLayout*>;
+        return *s;
+    }
 };
 inline Frame& frameList() { static Frame* h = new Frame(Frame::Sentinel{}); return *h; }   // never destroyed: frames may outlive statics at exit
 inline void (*g_gcStep)() = nullptr;   // msim: reclaim class objects between time slots (gc.inc)
