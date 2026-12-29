@@ -661,12 +661,16 @@ struct Sim {
         if (c.compute) c.commit(c.ctx, c.compute(c.ctx));
         else c.fn(c.ctx);
         combDefer = false;
+        settleDeferred();
+    }
+    // The signals a deferred run changed: wake their readers, combinational
+    // ranks and processes alike, once, on the value the run ended with.
+    void settleDeferred() {
         for (size_t k = 0; k < deferSigs.size(); k++) {
             int s = deferSigs[k];
             deferMark[s] = 0;
             if (sameVal(sigs[s].val, deferOld[k])) continue;
-            if ((size_t)s < combOf.size())
-                for (int q : combOf[s]) if (q != curComb) markComb(q);
+            wakeOn(s, bit0(deferOld[k]), bit0(sigs[s].val));
         }
         deferSigs.clear();
         deferOld.clear();
@@ -741,7 +745,7 @@ struct Sim {
         else for (size_t i = 0; i < sigs.size(); i++) if (!sameVal(loopSnap[i], sigs[i].val)) {
             fprintf(stderr, "   chg %zu %s = v%llx x%llx w%d\n", i, sigs[i].name.c_str(), (unsigned long long)sigs[i].val.v, (unsigned long long)sigs[i].val.x, sigs[i].w); loopSnap[i] = sigs[i].val; }
         Dl_info di{}; const char* nm = dladdr((void*)combs[r].fn, &di) && di.dli_sname ? di.dli_sname : "?";
-        fprintf(stderr, "loop t=%llu run %ld rank %d %s onCycle=%d level=%d\n", (unsigned long long)now, loopCnt, r, nm, (int)combs[r].onCycle, combs[r].level);
+        fprintf(stderr, "loop t=%llu run %ld rank %d %s %p onCycle=%d level=%d\n", (unsigned long long)now, loopCnt, r, nm, (void*)combs[r].fn, (int)combs[r].onCycle, combs[r].level);
         if (loopCnt > loopDbg + 3000) { fflush(stderr); _exit(3); }
     }
     void runCombs() {
@@ -1400,7 +1404,8 @@ struct Sim {
         g.val.v = n;
         g.val.sgn = false;
         const bool pos = n == 1, neg = !pos;
-        if ((size_t)s < combOf.size() && !combDefer)
+        if (__builtin_expect(combDefer, 0)) return;   // settleDeferred
+        if ((size_t)s < combOf.size())
             for (int r : combOf[s]) if (r != curComb) markComb(r);
         queueSeqs(s, pos, neg);
     }
@@ -1490,7 +1495,13 @@ struct Sim {
     void fastCombs(void (*all)(const void*)) {
         int saved = curComb;
         curComb = fastComb;
-        all(nullptr);
+        if (combDefer) all(nullptr);
+        else {
+            combDefer = true;
+            all(nullptr);
+            combDefer = false;
+            settleDeferred();
+        }
         curComb = saved;
     }
 
@@ -3548,7 +3559,7 @@ struct Sim {
         if (observed) dump(s);   // a VCD or FST open sets observed (dumpvars)
         noteChange(s);  // $monitor: one postponed line if a watched signal changed
         if (__builtin_expect(sigs[s].fl & SF_VPI, 0)) vpiChange(s);   // cbValueChange (38.36.1)
-        wakeOn(s, o, n);
+        if (!combDefer) wakeOn(s, o, n);   // deferred: settleDeferred wakes on the final value
         if (__builtin_expect(sigs[s].fl & SF_LISTEN, 0)) heldInputChanged(s);
     }
     // A narrow (<= 64 bit, no limbs) value that set / setPart found changed:
