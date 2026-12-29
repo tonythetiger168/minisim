@@ -4790,7 +4790,7 @@ private:
     // signal numbers in generated text (S.sigs[N], R(N, ...), P<N>, ...) and
     // calls f(at, len, N) for each.
     template <class F> static void refScan(const std::string& t, F&& f) {
-        static const char* pre[] = {"S.sigs[", "S.waiters[", "S.fwSlow(", "S.fwdv(", "S.fwv(", "S.fw(", "S.drive(",
+        static const char* pre[] = {"S.sigs[", "S.waiters[", "S.fwSlow(", "S.fwdv(", "S.fwv(", "S.fw(", "S.fwPart(", "S.drive(",
                                     "S.get(", "S.set(", "S.driveLater(", "S.setOneBit(", "S.setBitsV(", "S.setPart(", "S.poke(", "S.pokeQ(", "S.nbaKeep(", "S.nbaKeepPart(", "R(", "int s = ",   // dynTarget
                                     "SIGN(",   // a commit list entry's signal (C1E)
                                     "nb.push_back({",   // an NBA of a clocked function (emitSeq)
@@ -5786,8 +5786,10 @@ static std::string actStatDef(bool hasCN) {
             // Some bits of a signal in S.sigs (it may be wider than 64 bits):
             // most passes write what is already there, which samePart sees
             // without building the whole value.
-            std::string slowW = "S.fw(" + std::to_string(i.sig) + ", v_insert(S.get(" + std::to_string(i.sig) + "), " + val + ", " +
-                                std::to_string(i.hi) + ", " + std::to_string(i.lo) + "));";
+            std::string slowW = sigW_[i.sig] > 64 && !noFwPart_
+                ? "S.fwPart(" + std::to_string(i.sig) + ", " + val + ", " + std::to_string(i.hi) + ", " + std::to_string(i.lo) + ");"
+                : "S.fw(" + std::to_string(i.sig) + ", v_insert(S.get(" + std::to_string(i.sig) + "), " + val + ", " +
+                  std::to_string(i.hi) + ", " + std::to_string(i.lo) + "));";
             if (i.hi - i.lo < 64 && i.lo >= 0 && split(i.e, g, u, sl)) {
                 if (!noRegSame_ && sigW_[i.sig] <= 64 && i.hi < sigW_[i.sig] && !sigNet_[i.sig] && !clock_[i.sig]) {
                     // A narrow one with no x or z bits: the new word in place, as regWrite.
@@ -5819,7 +5821,8 @@ static std::string actStatDef(bool hasCN) {
             o << " S.fw(" << i.sig << ", " << val << ");\n";
         return o.str();
     }
-    const bool noWideRef_ = std::getenv("MSIM_NOWIDEREF") != nullptr;   // MSIM_NOWIDEREF=1: wide array reads copy a Val (as before)
+    const bool noWideRef_ = std::getenv("MSIM_NOWIDEREF") != nullptr;
+    const bool noFwPart_ = std::getenv("MSIM_NOFWPART") != nullptr;   // MSIM_NOFWPART=1: part writes of wide signals copy the whole value (as before)   // MSIM_NOWIDEREF=1: wide array reads copy a Val (as before)
 
     // dsN: one domain process, its NBAs into slots F<k>/H<k>. dseq runs them
     // all (in parallel) and leaves one marker NBA; fcommit writes the slots in
