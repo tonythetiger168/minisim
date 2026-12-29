@@ -181,6 +181,12 @@ set(CASES
   "examples/loopcall_pick.sv"
   "-no-cycle examples/loopcall_pick.sv"
   "-2state-only examples/loopcall_pick.sv"
+  "examples/dynfield_sel.sv"
+  "-no-cycle examples/dynfield_sel.sv"
+  "-2state-only examples/dynfield_sel.sv"
+  "-no-cycle -2state-only examples/dynfield_sel.sv"
+  "examples/dynfield_x.sv"
+  "-no-cycle examples/dynfield_x.sv"
   "examples/widesame.sv"
   "-no-cycle examples/widesame.sv"
   "examples/selfcount.sv"
@@ -277,6 +283,17 @@ foreach(c IN LISTS CASES)
   endif()
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
+  endif()
+  # Run-time field reads in place (codegen.hpp, Op::Slice of a DynSlice
+  # chain): the same with that path off, which copies the whole value.
+  if(c MATCHES "dynfield")
+    set(ENV{MSIM_NOWIDEBITS} 1)
+    execute_process(COMMAND ${MSIM} -compile -O1 -o ${OUT}/c${n}nw ${files}
+                    OUTPUT_VARIABLE gotnw RESULT_VARIABLE rnw ERROR_VARIABLE errnw)
+    unset(ENV{MSIM_NOWIDEBITS})
+    if(NOT rnw EQUAL 0 OR NOT want STREQUAL gotnw)
+      message(FATAL_ERROR "${c}: MSIM_NOWIDEBITS=1 differs (exit ${rnw})\n--- interpreter\n${want}--- compiled\n${gotnw}\n${errnw}")
+    endif()
   endif()
   # Monitors per instance with their own strings and constants: one
   # coroutine for three of them (the fourth's constant is too far off).
