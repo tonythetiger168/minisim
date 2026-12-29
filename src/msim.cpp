@@ -2097,6 +2097,54 @@ static void splitCombBlocks(LowerResult& lowered) {
             if (!combShape(q, c)) { ok = false; why = "slice shape"; break; }
         }
         if (!ok) continue;
+        // A temporary that several slices assign (each recomputes it before
+        // reading it) gets its own copy in every slice after the first: one
+        // signal written by several processes stays in S.sigs, and every
+        // write there checks for waiters (MSIM_NOSPLITTEMP=1: shared).
+        if (!std::getenv("MSIM_NOSPLITTEMP")) {
+            std::map<int, int> nSl;
+            for (auto& q : progs) {
+                std::set<int> w;
+                for (auto& i : q.code) if (i.k == IK::Assign && isTemp(i.sig)) w.insert(i.sig);
+                for (int x : w) nSl[x]++;
+            }
+            static int splitSerial = 0;
+            for (size_t k = 1; k < progs.size(); k++) {
+                std::map<int, int> clone;
+                for (auto& i : progs[k].code)
+                    if (i.k == IK::Assign && nSl.count(i.sig) && nSl[i.sig] > 1 && !clone.count(i.sig)) {
+                        const auto& t = S.sigs[(size_t)i.sig];
+                        std::string nm = t.name.substr(t.name.rfind('.') == std::string::npos ? 0 : t.name.rfind('.') + 1);
+                        for (char& ch : nm) if (!std::isalnum((unsigned char)ch)) ch = '_';
+                        const int w = t.w;
+                        const int c = S.sig("_tfs" + std::to_string(splitSerial++) + "_" + nm, w, false);
+                        S.sigs[(size_t)c].hide = true;
+                        clone[i.sig] = c;
+                    }
+                if (clone.empty()) continue;
+                if (std::getenv("MSIM_WHYSPLIT")) std::cerr << "split: slice " << k << " gets its own copy of " << clone.size() << " temporaries\n";
+                std::function<E(const E&)> sub = [&](const E& e) -> E {
+                    if (!e) return e;
+                    bool hit = e->sig >= 0 && !e->arr && clone.count(e->sig);
+                    E at = sub(e->at);
+                    std::vector<E> kids;
+                    for (auto& kd : e->kids) { kids.push_back(sub(kd)); hit |= kids.back() != kd; }
+                    hit |= at != e->at;
+                    if (!hit) return e;
+                    auto c = std::make_shared<Expr>(*e);
+                    if (c->sig >= 0 && !c->arr) { auto it = clone.find(c->sig); if (it != clone.end()) c->sig = it->second; }
+                    c->at = at;
+                    c->kids = std::move(kids);
+                    return c;
+                };
+                for (auto& i : progs[k].code) {
+                    if (i.k == IK::Assign) { auto it = clone.find(i.sig); if (it != clone.end()) i.sig = it->second; }
+                    i.e = sub(i.e); i.bidx = sub(i.bidx); i.de = sub(i.de);
+                    for (auto& a : i.args) a = sub(a);
+                    for (auto& a : i.aidx) a = sub(a);
+                }
+            }
+        }
         LoweredProc tmpl = lowered.procs[pi];
         lowered.procs[pi].prog = std::move(progs[0]);
         for (size_t k = 1; k < progs.size(); k++) {
