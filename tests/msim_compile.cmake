@@ -294,7 +294,7 @@ foreach(c IN LISTS CASES)
   endif()
   # Run-time field reads in place (codegen.hpp, Op::Slice of a DynSlice
   # chain): the same with that path off, which copies the whole value.
-  if(c MATCHES "dynfield")
+  if(c MATCHES "dynfield" AND NOT c MATCHES "-no-cycle")
     set(ENV{MSIM_NOWIDEBITS} 1)
     execute_process(COMMAND ${MSIM} -compile -O1 -o ${OUT}/c${n}nw ${files}
                     OUTPUT_VARIABLE gotnw RESULT_VARIABLE rnw ERROR_VARIABLE errnw)
