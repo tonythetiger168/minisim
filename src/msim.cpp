@@ -1746,7 +1746,11 @@ static void inlineCombCalls(LowerResult& lowered) {
         for (size_t pc = 0; pc + 2 < n && ok; pc++) {
             const Instr& i = p.code[pc];
             if (i.k == IK::Call) { calls = true; ok = plainCall(i) && okBody(*i.callee, 0); }
-            else if (i.k == IK::Jmp || i.k == IK::JmpIfNot) ok = i.target > pc && i.target <= n - 2 && i.xt == Instr::NOX;
+            // A loop of the block itself too (an issue picker's for loops
+            // around a call to an age compare): flow() below starts a loop's
+            // head with nothing written, and the splice moves every target
+            // past the call, backward ones as well.
+            else if (i.k == IK::Jmp || i.k == IK::JmpIfNot) ok = i.target <= n - 2 && i.xt == Instr::NOX;
             else if (i.k == IK::Assert) ok = i.join == 1 || i.join == 2;
             else ok = i.k == IK::Assign;
         }

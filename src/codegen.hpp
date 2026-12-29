@@ -2800,6 +2800,40 @@ private:
                     fi = {w, false};
                     return true;
                 }
+                // A constant part of a run-time up-select of a wide signal in
+                // S.sigs (v[i*397 +: 397][201:186], a field of one struct of a
+                // packed array picked at run time): those bits read in place,
+                // not a copy of the whole vector and then of the struct.
+                if (r && r->op == Op::DynSlice && !r->lo && r->kids.size() == 2 && e->lo >= 0 && w >= 1 && w <= 64 && e->hi < r->hi &&
+                    !std::getenv("MSIM_NOWIDEBITS")) {
+                    const Expr* c = r.get();
+                    int cw = r->hi;
+                    std::string off = "0";
+                    std::vector<std::string> oor;
+                    bool ok = true;
+                    while (ok && c->op == Op::DynSlice && !c->lo && c->kids.size() == 2) {
+                        std::string I;
+                        FastInfo fi_{};
+                        if (!fx(c->kids[1], I, fi_, refs)) { ok = false; break; }
+                        const Expr* b = c->kids[0].get();
+                        int bw = b->op == Op::DynSlice && !b->lo ? b->hi
+                               : b->op == Op::Ref && !b->at && b->sig >= 0 && b->sig < (int)sigW_.size() ? sigW_[b->sig] : -1;
+                        if (bw < cw) { ok = false; break; }
+                        oor.push_back("(uint64_t)(" + I + ") > " + std::to_string(bw - cw));
+                        off = "(" + off + " + (uint64_t)(" + I + "))";
+                        cw = bw;
+                        c = b;
+                    }
+                    if (ok && c->op == Op::Ref && !c->at && !isRel(c->sig) && !isPriv(c->sig) && sigW_[c->sig] > 64) {
+                        const std::string val = "S.sigs[" + std::to_string(c->sig) + "].val";
+                        off = "(" + off + " + " + std::to_string(e->lo) + ")";
+                        for (auto& q : oor) fxOor_.push_back(q);
+                        fxOor_.push_back("bitsXZ(" + val + ", " + off + ", " + std::to_string(w) + ")");
+                        out = "bitsV(" + val + ", " + off + ", " + std::to_string(w) + ")";
+                        fi = {w, false};
+                        return true;
+                    }
+                }
                 // Up to 64 bits of an element of an array of wide elements in
                 // S.sigs (a[i][hi:lo]): from the element's limbs in place, not a
                 // copy of it. A memory read port cut into pieces (Rocket's cache
