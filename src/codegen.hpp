@@ -3277,12 +3277,14 @@ private:
         std::ostringstream o;
         if (isRel(i.sig)) {   // a frame slot (emitProc frames, framesOK): resolved now
             const std::string t = "R(" + std::to_string(i.sig) + ")";
-            if (i.tmp || i.xq) o << " S.poke(" << t << ", " << val << ", " << i.hi << ", " << i.lo << ");\n";
+            if ((i.tmp || i.xq) && (i.bidx || i.arr)) o << dynTarget(i, val, " S.poke(s, v, hi, lo);", true);
+            else if (i.tmp || i.xq) o << " S.poke(" << t << ", " << val << ", " << i.hi << ", " << i.lo << ");\n";
             else if (i.hi >= 0) o << " { int t = " << t << "; S.set(t, v_insert(S.get(t), " << val << ", " << i.hi << ", " << i.lo << ")); }\n";
             else o << " S.set(" << t << ", " << val << ");\n";
             return o.str();
         }
         if ((i.tmp || i.xq || (quiet(i.sig) && !i.bidx && i.drv < 0)) && !isPriv(i.sig)) {   // a temporary of the process, or a quiet -xprop write: no change event
+            if (i.bidx || i.arr) return dynTarget(i, val, " S.poke(s, v, hi, lo);", true);   // b[k] = ...: the bit chosen at run time
             o << (i.tmp || i.xq ? " S.poke(" : " S.pokeQ(") << i.sig << ", " << val << ", " << i.hi << ", " << i.lo << ");\n";
             return o.str();
         }
@@ -8399,7 +8401,8 @@ private:
                 case IK::JmpIfNot: o << jmpIfNotSplit(i, jumpTo(&p, pc, L(i.target)), i.xt == Instr::NOX ? "" : jumpTo(&p, pc, L(i.xt))); break;
                 case IK::Jmp: o << " goto " << L(i.target) << ";\n"; break;
                 case IK::Assign:   // a temporary of its own (Instr::tmp)
-                    o << " S.poke(" << i.sig << ", " << fast(i.e) << ", " << i.hi << ", " << i.lo << ");\n";
+                    if (i.bidx || i.arr) o << dynTarget(i, fast(i.e), " S.poke(s, v, hi, lo);", true);   // b[k] = ...: the bit chosen at run time
+                    else o << " S.poke(" << i.sig << ", " << fast(i.e) << ", " << i.hi << ", " << i.lo << ");\n";
                     break;
                 default: throw CodegenUnsupported("instruction " + std::to_string((int)i.k) + " in a clocked process (line " + std::to_string(i.line) + ")");
             }
