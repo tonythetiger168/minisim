@@ -116,7 +116,7 @@ if(MINISIM_WITH_SLANG)
   #   as slang's master does.
   FetchContent_Declare(slang
     GIT_REPOSITORY https://github.com/MikePopoloski/slang.git
-    GIT_TAG v12.1
+    GIT_TAG v12.3
     GIT_SHALLOW TRUE
     PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/slang-patches.cmake)
   FetchContent_MakeAvailable(slang)
