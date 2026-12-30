@@ -90,6 +90,10 @@ Spec references are IEEE 1800-2023 clauses.
   0.8 GB VCD went from 4.4 s to 0.6 s, same answers.
 - mlint is faster on large designs: OpenTitan's top_earlgrey lints in 15 s on four threads (was 25.7 s) and 24.5 s on one (was 46.8 s), with the same findings. The formal-assisted checks find reachable register values incrementally (8.9 s to 2.3 s); the CDC checker merges sorted source lists instead of sorting them and finds each clock net's domain once (7.7 s to 3.9 s).
 - mlint, mdft and mdebug read a command line as msim does: one compilation unit for all files (3.12.1) and names usable before their declaration, so an msim file list works unchanged (`--single-unit=false`, `--allow-use-before-declare=false` turn these off).
+- `mbug`: GitHub and Redmine look up every failure signature of a run in
+  one listing instead of one request each (Jira already did), and each
+  issue's reproduction command and attached log come from the shortest
+  failing run of its signature instead of the first.
 
 ### Fixed
 - mvplat: medeleg bit 0 (instruction address misaligned) is read-only 0 while C is on, as the exception cannot happen then.
