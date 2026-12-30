@@ -22,6 +22,7 @@
 #include "a64gic.hpp"
 #include "a64pac.hpp"
 #include "a64timing.hpp"
+#include "a32timing.hpp"
 #include "bus.hpp"
 #include "wtrack.hpp"
 #include "jit.hpp"
@@ -325,6 +326,7 @@ public:
     void exception(Cpu& c, uint32_t ec, uint32_t iss, uint64_t ret, int kind = 0) {
         c.excs++;
         if (profile) c.prof->exc[c.el ? 1 : 0][kind ? 64 + kind : (ec & 63)]++;
+        if (c.aa32el1) { exception32(c, ec, iss, ret, kind); return; }
         if (c.btype == 4) c.btype = guarded(c, c.curPc) ? 3 : 1;
         c.spsr = c.a32 ? cpsr32(c) : c.pstate();
         c.btype = 0;
@@ -487,7 +489,7 @@ public:
         Cpu::Tlb& e = c.tlb[(va >> 12) & (Cpu::TLB_N - 1)];
         const uint16_t asid = c.asid();
         if (e.tag == va >> 12 && (e.global || e.asid == asid)) {
-            if (!(e.perm & need)) return abort(c, vaIn, acc, F_PERM + 3, raise, fsc);
+            if (!(e.perm & need)) return abort(c, vaIn, acc, c.aa32el1 ? permFault32(c, e) : F_PERM + 3, raise, fsc);
             c.xTagged = e.tagged;
             pa = e.pa | (va & 0xfff);
             host = acc == 1 && !(e.perm & 0x40) ? nullptr : e.host;
@@ -497,7 +499,8 @@ public:
         uint8_t perm = 0;
         bool global = false;
         unsigned level = 0;
-        if (uint32_t f = walk(c, va, pg, perm, global, level)) return abort(c, vaIn, acc, f, raise, fsc);
+        if (uint32_t f = c.aa32el1 ? walk32(c, (uint32_t)va, pg, perm, global, level) : walk(c, va, pg, perm, global, level))
+            return abort(c, vaIn, acc, f, raise, fsc);
         e.tag = va >> 12;
         e.pa = pg;
         e.asid = asid;
@@ -506,7 +509,9 @@ public:
         if (e.host && bus.find(pg)->writable()) perm |= 0x40;  // writable RAM
         e.perm = perm;
         e.tagged = mteOn && e.host && (c.mair >> (8 * c.walkAttr) & 0xff) == 0xf0;
-        if (!(perm & need)) return abort(c, vaIn, acc, F_PERM + level, raise, fsc);
+        e.level = (uint8_t)level;
+        e.dom = c.walkDom;
+        if (!(perm & need)) return abort(c, vaIn, acc, c.aa32el1 ? permFault32(c, e) : F_PERM + level, raise, fsc);
         c.xTagged = e.tagged;
         pa = pg | (va & 0xfff);
         host = acc == 1 && !(perm & 0x40) ? nullptr : e.host;
@@ -791,7 +796,8 @@ public:
     // UNDEFINED (v80Undef; hint-space PAuth and BTI stay NOPs, as on any
     // Armv8.0 processor), and the cache ID registers describe its caches.
     // MIDR_EL1 has implementer 0 (software use), never Arm's code.
-    // core_: 0 the default (Armv9.2-A phone profile), 1 a53, 2 a35.
+    // core_: 0 the default (Armv9.2-A phone profile), 1 a53, 2 a35, 3 a7
+    // (Armv7-A: AArch32 only, EL1 included).
     unsigned core_ = 0;
     uint64_t midr_ = 0x000f0510;
     // CCSIDR_EL1 for L1 D, L1 I, L2 (0: no such cache)
@@ -804,6 +810,7 @@ public:
     bool setCore(const std::string& name) {
         if (name == "a53") { core_ = 1; midr_ = 0x000fa530; }
         else if (name == "a35") { core_ = 2; midr_ = 0x000fa350; }
+        else if (name == "a7") { core_ = 3; midr_ = 0x000fa070; }
         else return false;
         XjE2Config k;
         armCoreConfig(name, k);
@@ -864,10 +871,10 @@ public:
             bool g = false;
             unsigned lv = 0;
             const uint8_t attr = c.walkAttr;
-            const uint32_t f = walk(c, v, pg, perm, g, lv, w, &nw);
+            const uint32_t f = c.aa32el1 ? walk32(c, (uint32_t)v, pg, perm, g, lv) : walk(c, v, pg, perm, g, lv, w, &nw);
             c.walkAttr = attr;
             if (f) return false;
-            sh = 9 * (3 - lv);
+            sh = c.aa32el1 && !(c.ttbcr >> 31) ? (lv == 1 ? 8 : 0) : 9 * (3 - lv);
             pa = pg | (v & 0xfff);
             return true;
         };
@@ -880,15 +887,32 @@ public:
         XjE2& m = *cpuModel;
         const uint64_t e0 = c.excs;
         if (c.irqLine && !(c.daif & 0x80)) exception(c, 0, 0, c.pc, 1);
-        else if (c.a32) {
-            XjE2::Pre p;
-            p.pc = c.pc;
-            p.now = c.cycle;
-            p.priv = 0;
-            p.insn = 0x13;  // timed as a plain integer instruction for now (no AArch32 classifier yet)
-            step32(c);
-            c.insns++;
-            if (c.excs == e0) { p.insn = 0x13; c.cycle = m.retire(c.id, p, c.pc); return; }
+        else if (c.a32) {  // A32 / T32 (a32timing.hpp)
+            const uint32_t pc = (uint32_t)c.pc;
+            uint32_t i = 0;
+            bool wide = true, ok;
+            if (!c.thumb) ok = !(pc & 3) && fetch32(c, pc, 4, i);
+            else {
+                uint32_t h = 0, lo = 0;
+                ok = fetch32(c, pc, 2, h);
+                wide = (h >> 11) >= 0x1d;
+                if (ok && wide) ok = fetch32(c, pc + 2, 2, lo);
+                i = wide ? h << 16 | lo : h;
+            }
+            if (ok) {
+                XjE2::Pre p;
+                p.pc = pc;
+                p.now = c.cycle;
+                p.priv = (uint8_t)c.el;
+                p.insn = i;
+                p.len = wide ? 4 : 2;
+                const a32t::State st{c.x, pc, c.nzcv, c.itState};
+                const XjE2::Dec d = c.thumb ? a32t::classifyT32(i, wide, st, m.cfg, p.va, p.vaSet)
+                                            : a32t::classifyA32(i, st, m.cfg, p.va, p.vaSet);
+                step32(c);
+                c.insns++;
+                if (c.excs == e0) { c.cycle = m.retire(c.id, p, d, c.pc); return; }
+            } else if (c.excs == e0) step32(c);  // (an unaligned A32 PC: step32 takes the exception)
         } else if (!(c.btype && !btiCheck(c))) {
             uint32_t insn;
             if (fetch(c, insn)) {
@@ -998,6 +1022,36 @@ public:
     static uint64_t vlo(const Cpu& c, unsigned r) { return (uint64_t)c.v[r]; }
     static void setV(Cpu& c, unsigned r, u128 v) { c.v[r] = v; }    // AArch32 at EL0 (a32.inc, a32simd.inc)
     uint64_t recpStep32(FpCore& fp, uint64_t a, uint64_t b, bool sqrtStep);
+    // AArch32 at EL1, the a7 (a32sys.inc)
+    bool v7only() const { return core_ == 3; }
+    void setMode32(Cpu& c, unsigned m);
+    uint32_t userReg32(const Cpu& c, unsigned r);
+    void setUserReg32(Cpu& c, unsigned r, uint32_t v);
+    uint32_t& spsr32(Cpu& c);
+    void writeCpsr32(Cpu& c, uint32_t v, unsigned mask, bool ret);
+    void excReturn32(Cpu& c, uint32_t pc);
+    void enter32(Cpu& c, unsigned mode, unsigned off, uint32_t lr, bool maskF, bool maskA);
+    uint32_t fsr32(const Cpu& c, uint32_t iss);
+    void exception32(Cpu& c, uint32_t ec, uint32_t iss, uint64_t ret, int kind);
+    void reset32(Cpu& c, uint32_t entry);
+    void cps32(Cpu& c, unsigned imod, bool m, unsigned aif, unsigned mode);
+    void srs32(Cpu& c, unsigned mode, bool before, bool up, bool wb, uint32_t pc);
+    void rfe32(Cpu& c, unsigned rn, bool before, bool up, bool wb, uint32_t pc);
+    void ldmUser32(Cpu& c, bool load, unsigned rn, uint32_t list, bool before, bool up, bool wb, uint32_t pc);
+    uint32_t mrs32(Cpu& c, bool spsr);
+    void msr32(Cpu& c, bool spsr, unsigned mask, uint32_t v, uint32_t pc);
+    void tlbi32(Cpu& c, unsigned kind, uint32_t v, bool is);
+    void ats32(Cpu& c, uint32_t va, bool write, bool user);
+    bool cp15pl1(Cpu& c, bool l, unsigned opc1, unsigned crn, unsigned crm, unsigned opc2, uint32_t& v);
+    bool cp15dpl1(Cpu& c, bool l, unsigned opc1, unsigned crm, uint64_t& v);
+    uint32_t walkShort(Cpu& c, uint32_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level);
+    uint32_t walkLong(Cpu& c, uint32_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level);
+    uint32_t walk32(Cpu& c, uint32_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level);
+    static uint32_t permFault32(const Cpu& c, const Cpu::Tlb& e) {  // a permission fault's status
+        if (c.ttbcr >> 31) return F_PERM + e.level;
+        return 0x1000u | (uint32_t)e.dom << 8 | (e.level == 1 ? 0x0du : 0x0fu);
+    }
+    void fwCall32(Cpu& c) { firmware(c); for (unsigned k = 0; k < 4; k++) c.x[k] = (uint32_t)c.x[k]; }
     void ldst32(Cpu& c, bool load, unsigned n, bool sgn, unsigned rn, unsigned rt, uint32_t off, bool p, bool u, bool wb, uint32_t pc);
     uint32_t cpsr32(const Cpu& c);
     uint32_t r32(const Cpu& c, unsigned n);
@@ -1456,6 +1510,7 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 #include "a64sys.inc"
 #include "a32.inc"
 #include "a32simd.inc"
+#include "a32sys.inc"
 #include "a64simd.inc"
 #include "a64sve.inc"
 #include "a64svefp.inc"

@@ -216,7 +216,7 @@ inline std::vector<ForkRun> readForkRuns(const std::string& f) {
 // In a child: become run r. Returns; the simulation goes on.
 inline void becomeRun(const ForkRun& r) {
     forkChild = true;
-    S.pool.afterFork();
+    snap::becomeChild();
     std::error_code ec;
     std::filesystem::create_directories(r.dir, ec);
     if (chdir(r.dir.c_str()) != 0) { std::cerr << "msim: -fork-runs: cannot go to " << r.dir << ": " << strerror(errno) << "\n"; _exit(2); }

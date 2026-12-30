@@ -1,7 +1,10 @@
 // Waveform checker for msim's FST output: prints a waveform as one line per
 // value change, "<time> <scope.path.name> <bits>", sorted, so an FST file and
 // a VCD file of the same run can be compared line for line.
-//   test_fst <file.fst | file.vcd>
+//   test_fst [-settled] <file.fst | file.vcd>
+// -settled keeps one line per signal and time, the value it settled on in
+// that time step (the last written), as a viewer shows it: a net's initial x
+// before its continuous assignment ran at time 0 is not a change then.
 // The FST side uses libfst's reader; the VCD side is a small parser for the
 // subset msim writes ($scope / $var / $upscope, #time, scalar and b-vector).
 #include <algorithm>
@@ -80,10 +83,27 @@ static int fromVcd(const char* path) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2) { std::cerr << "usage: test_fst <file.fst|file.vcd>\n"; return 2; }
-    std::string p = argv[1];
-    int rc = p.size() > 4 && p.substr(p.size() - 4) == ".vcd" ? fromVcd(argv[1]) : fromFst(argv[1]);
+    bool settled = argc == 3 && std::string(argv[1]) == "-settled";
+    if (argc != 2 && !settled) { std::cerr << "usage: test_fst [-settled] <file.fst|file.vcd>\n"; return 2; }
+    std::string p = argv[argc - 1];
+    int rc = p.size() > 4 && p.substr(p.size() - 4) == ".vcd" ? fromVcd(p.c_str()) : fromFst(p.c_str());
     if (rc) return rc;
+    if (settled) {   // the last line of each "time name" (file order), and only where the value changed
+        std::map<std::string, size_t> last;
+        for (size_t i = 0; i < out.size(); i++) last[out[i].substr(0, out[i].rfind(' '))] = i;
+        std::vector<std::string> keep;
+        std::map<std::string, std::string> prev;   // name -> value
+        for (size_t i = 0; i < out.size(); i++) {
+            std::string key = out[i].substr(0, out[i].rfind(' '));
+            if (last[key] != i) continue;
+            std::string name = key.substr(key.find(' ') + 1), val = out[i].substr(out[i].rfind(' ') + 1);
+            auto it = prev.find(name);
+            if (it != prev.end() && it->second == val) continue;
+            prev[name] = val;
+            keep.push_back(out[i]);
+        }
+        out = std::move(keep);
+    }
     std::stable_sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
         uint64_t ta = std::stoull(a.substr(0, a.find(' '))), tb = std::stoull(b.substr(0, b.find(' ')));
         return ta != tb ? ta < tb : a < b;
