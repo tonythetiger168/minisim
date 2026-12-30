@@ -208,6 +208,22 @@ struct Pool {
         }
     }
     bool capped = false;   // the OS refused a thread: the pool stays this size
+    // In the child of a fork() taken between batches (annexd.inc snapshots):
+    // the workers were not copied. Forget their handles (a join or detach of
+    // a thread of the parent is not allowed) and start from an empty pool;
+    // ensure() starts new workers on the next batch.
+    void afterFork() {
+        for (auto& t : ts) new (&t) thread();   // drop the handle, no join
+        ts.clear();
+        for (auto& sl : slots) { sl.gate.store(0); sl.sleeping.store(0); }
+        gen.store(0);
+        finished.store(0);
+        mainSleeping.store(0);
+        inflight.store(0);
+        running.store(0);
+        capped = false;
+        pinned = false;
+    }
     ~Pool() {
         stop = true;
         uint32_t g = (uint32_t)(gen.fetch_add(1) + 1);
