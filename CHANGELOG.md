@@ -21,6 +21,18 @@ Spec references are IEEE 1800-2023 clauses.
   conductance; Norton drivers `rnm_vsrc`, `rnm_isrc`, `rnm_rload`), the
   resistor `rnm_res`, the analog I/O pad `rnm_apad` with ESD clamps,
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
+- `mplan rank -next N`: plans the next N runs by coverage. Per test, the
+  items only one of its seeds covered, over its seed count, estimate what
+  another seed adds, and with a plan only features still short of full
+  coverage count. That is an estimate, so while items stay uncovered a
+  quarter of the budget (at least one run) explores the tests estimated
+  saturated. It prints the uncovered items and features and the runs so far
+  against the runs planned, writes `TEST SEED` lines (`-next-file`, default
+  `next.runs`, written whole, first line saying when and from which
+  results) for `mregress -runs`. The last plan moves to `next.runs.prev`;
+  when it plans no run it exits 1 and leaves no `next.runs`, so an old
+  plan cannot be run by mistake. The runs are extra seeds on top of the full regression,
+  never a replacement for it.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
 - msim `-fork-runs FILE`: the shared start of a regression (reset, boot)
