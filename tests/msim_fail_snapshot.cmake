@@ -34,19 +34,19 @@ foreach(mode interp compile)
     set(extra)
   endif()
   # The model fails the run at cnt 300 (time 3005); the snapshot it asked
-  # for at cnt 200 (time 2005) is taken at the next time slot, 2010.
+  # for at cnt 200 (time 2005) is taken at the end of that time slot.
   sim(1000 1 failsnap.sv failsnap.c ${extra})
   expect("${err}" "msim: failure at time 3005: model mismatch at cnt 300\n")
-  expect("${err}" "msim: failed at time 3005: replayed from time 2010 into msim_fail_3005.vcd and msim_fail_3005.log\n")
+  expect("${err}" "msim: failed at time 3005: replayed from time 2005 into msim_fail_3005.vcd and msim_fail_3005.log\n")
   if(out MATCHES "replay reached")
     message(FATAL_ERROR "${mode}: the run itself says it is the replay:\n${out}")
   endif()
   file(READ ${OUT}/msim_fail_3005.log log)
-  expect("${log}" "replay from the snapshot at time 2010 to the failure at time 3005\n")
+  expect("${log}" "replay from the snapshot at time 2005 to the failure at time 3005\n")
   expect("${log}" "model: replay reached cnt 300\n")
   expect("${log}" "failure at time 3005: model mismatch at cnt 300")
   file(READ ${OUT}/msim_fail_3005.vcd vcd)
-  expect("${vcd}" "\\$enddefinitions \\$end\n#2010\n\\$dumpvars\n")
+  expect("${vcd}" "\\$enddefinitions \\$end\n#2005\n\\$dumpvars\n")
   expect("${vcd}" "\n#3005\n")
 
   # $fatal, with snapshots by time: the newest one before the failure replays.

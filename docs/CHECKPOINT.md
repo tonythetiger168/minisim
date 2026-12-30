@@ -68,7 +68,7 @@ it. The last two are kept. When the run ends with a non-zero status
 then says
 
 ```
-msim: failed at time 3005: replayed from time 2010 into msim_fail_3005.vcd and msim_fail_3005.log
+msim: failed at time 3005: replayed from time 2005 into msim_fail_3005.vcd and msim_fail_3005.log
 ```
 
 A run that passes, or fails within its first 10 seconds, keeps nothing.
@@ -81,7 +81,7 @@ instruction by instruction, as DiffTest does) uses `include/msim_snapshot.h`:
 
 | Function | What it does |
 |---|---|
-| `void msim_snapshot_now(void)` | take a snapshot at the next time slot, whatever the interval (at a trap, an interrupt) |
+| `void msim_snapshot_now(void)` | take a snapshot at the end of this time slot, whatever the interval (at a trap, an interrupt) |
 | `int msim_in_replay(void)` | 1 in the replay of a failure: the model can write more detail then |
 | `void msim_fail(const char* message)` | end the run as failed, like `$fatal`, with the message on stderr |
 
