@@ -803,6 +803,8 @@ def main(argv=None):
             jobs = runs_jobs(a.runs, tests, a.seed, a.seeds)
         except ValueError as e:
             ap.error(str(e))
+        except OSError as e:
+            ap.error(f"-runs {a.runs}: {e.strerror}")
     else:
         first = a.seed if a.seed is not None else random.randrange(1, 2**31)
         for t in tests:
