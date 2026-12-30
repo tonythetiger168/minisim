@@ -51,6 +51,12 @@ namespace vp {
 
 struct XjE2Config {
     unsigned l1KiB = 32, l1Ways = 4;
+    // The L1 I-cache when it differs from the D-cache (0: as l1kib/l1ways).
+    unsigned l1iKiB = 0, l1iWays = 0;
+    // A second-level (main) TLB behind the ITLB and DTLB: stlb entries,
+    // stlbWays ways, a hit costs stlbLat cycles (0 entries: none, a miss in
+    // the first level walks).
+    unsigned stlb = 0, stlbWays = 4, stlbLat = 2;
     unsigned l2KiB = 512, l2Ways = 8, l2Banks = 4;
     unsigned l2Lat = 12, l2Busy = 2;
     unsigned memLat = 120, memBusy = 8;
@@ -61,6 +67,9 @@ struct XjE2Config {
     unsigned itlb = 8, dtlb = 16;
     unsigned mulLat = 3, divLat = 20, divwLat = 12;
     unsigned fpLat = 4, fmiscLat = 2, fdivS = 12, fdivD = 19, fsqrtS = 14, fsqrtD = 26;
+    // Front ends other than RISC-V: a fused multiply-add's latency (0: fpLat),
+    // and 128-bit vector operations taking two passes (a 64-bit datapath).
+    unsigned fmaLat = 0, qTwice = 0;
     // What-if settings for sizing the core (the E2 specification is the
     // default): instructions issued a cycle, memory accesses a cycle, load
     // to use on a hit, a late ALU (an ALU instruction may also run one
@@ -91,13 +100,14 @@ struct XjE2Config {
         std::string k = kv.substr(0, e), v = kv.substr(e + 1);
         for (auto& c : k) c = (char)tolower((unsigned char)c);
         struct F { const char* n; unsigned* p; };
-        const F fs[] = {{"l1kib", &l1KiB}, {"l1ways", &l1Ways}, {"l2kib", &l2KiB}, {"l2ways", &l2Ways},
+        const F fs[] = {{"l1kib", &l1KiB}, {"l1ways", &l1Ways}, {"l1ikib", &l1iKiB}, {"l1iways", &l1iWays},
+                        {"stlb", &stlb}, {"stlbways", &stlbWays}, {"stlblat", &stlbLat}, {"l2kib", &l2KiB}, {"l2ways", &l2Ways},
                         {"l2banks", &l2Banks}, {"l2lat", &l2Lat}, {"l2busy", &l2Busy}, {"memlat", &memLat},
                         {"membusy", &memBusy}, {"snooplat", &snoopLat}, {"dirtylat", &dirtyLat},
                         {"mmiolat", &mmioLat}, {"mispredict", &mispredict}, {"bht", &bht}, {"btb", &btb},
                         {"ras", &ras}, {"itlb", &itlb}, {"dtlb", &dtlb}, {"mullat", &mulLat}, {"divlat", &divLat},
                         {"divwlat", &divwLat}, {"fplat", &fpLat}, {"fmisclat", &fmiscLat}, {"fdivs", &fdivS},
-                        {"fdivd", &fdivD}, {"fsqrts", &fsqrtS}, {"fsqrtd", &fsqrtD},
+                        {"fdivd", &fdivD}, {"fsqrts", &fsqrtS}, {"fsqrtd", &fsqrtD}, {"fmalat", &fmaLat}, {"qtwice", &qTwice},
                         {"issue", &issue}, {"memports", &memPorts}, {"loaduse", &loadUse}, {"latealu", &lateAlu},
                         {"pairtaken", &pairTaken}, {"prefetch", &prefetch}, {"pfdegree", &pfDegree}, {"pfqueue", &pfQueue},
                         {"bp", &bp}, {"tage", &tage}, {"loop", &loop}, {"itc", &itc}};
@@ -114,6 +124,8 @@ struct XjE2Config {
     void check() const {
         auto pow2 = [](unsigned v) { return v && !(v & (v - 1)); };
         if (!pow2(l1Ways) || !pow2(l1KiB) || l1KiB * 1024 / 64 < l1Ways) throw std::runtime_error("xj-e2: l1kib and l1ways must be powers of two");
+        if ((l1iKiB || l1iWays) && (!pow2(l1iKiB ? l1iKiB : l1KiB) || !pow2(l1iWays ? l1iWays : l1Ways))) throw std::runtime_error("xj-e2: l1ikib and l1iways must be powers of two");
+        if (stlb && (!pow2(stlbWays) || stlb % stlbWays || !pow2(stlb / stlbWays))) throw std::runtime_error("xj-e2: stlb must be a power of two times stlbways");
         if (!pow2(l2Ways) || !pow2(l2KiB) || l2KiB * 1024 / 64 < l2Ways) throw std::runtime_error("xj-e2: l2kib and l2ways must be powers of two");
         if (!pow2(l2Banks) || !pow2(bht) || !pow2(btb)) throw std::runtime_error("xj-e2: l2banks, bht and btb must be powers of two");
         if (issue < 1 || issue > 8 || !memPorts || loadUse < 1) throw std::runtime_error("xj-e2: issue must be 1 to 8, memports and loaduse at least 1");
@@ -131,6 +143,32 @@ public:
         uint64_t pc = 0, base = 0, mstatus = 0, satp = 0, now = 0;
         uint32_t insn = 0;
         uint8_t len = 4, priv = 3;
+        // A front end that works out the data address itself (AArch64) sets
+        // va; otherwise memory() takes base plus the RISC-V offset.
+        uint64_t va = 0;
+        bool vaSet = false;
+    };
+    // An instruction as the model sees it (an ISA front end fills one in).
+    enum Kind : uint8_t { K_ALU, K_MUL, K_DIV, K_FPU, K_FDIV, K_LOAD, K_STORE, K_AMO, K_BR, K_JAL, K_JALR,
+                          K_CSR, K_FENCE, K_FENCEI, K_SFENCE, K_XRET, K_SYS };
+    // Register numbers: 1..31 integer, 32..63 floating point / SIMD, 64 and
+    // 65 for a front end's extra state (AArch64: SP and NZCV); <= 0 none.
+    enum { NREG = 66 };
+    struct Dec {
+        int8_t rs[4] = {-1, -1, -1, -1};
+        int8_t rd = -1;
+        // more registers written: rdx[i] with the same timing as rd when
+        // rdxSame[i], else as an ALU result (a base write-back, flags)
+        int8_t rdx[2] = {-1, -1};
+        bool rdxSame[2] = {false, false};
+        Kind k = K_ALU;
+        uint8_t lat = 1;
+        bool st = false;  // a store (K_STORE; an AMO is both)
+        // A front end other than RISC-V says what its control transfers and
+        // system instructions do (otherwise the RISC-V rules decide):
+        bool own = false;
+        bool call = false, ret = false;      // K_JAL / K_JALR: links, returns
+        bool refetch = false, tlbFlush = false, icFlush = false;  // K_CSR / K_SYS
     };
     struct Stats {
         uint64_t start = 0, last = 0, insts = 0, pairs = 0, traps = 0;
@@ -150,13 +188,22 @@ public:
     XjE2Config cfg;
     // Plain memory at a physical address (n bytes), or null: a device.
     std::function<const uint8_t*(uint64_t pa, unsigned n)> phys;
+    // A front end with its own translation (AArch64): the physical address
+    // of va for core id (fetch: an instruction fetch), the page size as
+    // 12 + sh bits, and the physical addresses of the descriptors a walk
+    // reads, in order (at most 8). False: no translation (pa = va) or a
+    // fault. Unset: RISC-V satp.
+    std::function<bool(unsigned id, uint64_t va, bool fetch, uint64_t& pa, unsigned& sh, uint64_t* walk, unsigned& nwalk)> walker;
+    // The model's name in its reports.
+    std::string name = "xj-e2";
 
     void init(unsigned harts) {
         cfg.check();
         if (harts > 8) throw std::runtime_error("xj-e2: a cluster has at most 8 cores (the platform has " + std::to_string(harts) + " harts)");
         cores_.assign(harts, Core{});
         for (Core& c : cores_) {
-            c.ic.init(cfg.l1KiB * 1024, cfg.l1Ways);
+            c.ic.init((cfg.l1iKiB ? cfg.l1iKiB : cfg.l1KiB) * 1024, cfg.l1iWays ? cfg.l1iWays : cfg.l1Ways);
+            c.stlb.assign(cfg.stlb, Tlb{});
             c.dc.init(cfg.l1KiB * 1024, cfg.l1Ways);
             c.pht.assign(cfg.bht, 1);
             c.bim.assign(cfg.bht, 1);
@@ -185,9 +232,10 @@ public:
     unsigned cores() const { return (unsigned)cores_.size(); }
 
     // An instruction ran to completion: the cycle it issued in.
-    uint64_t retire(unsigned id, const Pre& p, uint64_t npc) {
+    uint64_t retire(unsigned id, const Pre& p, uint64_t npc) { return retire(id, p, decode(p.insn), npc); }
+    // ... decoded by another front end.
+    uint64_t retire(unsigned id, const Pre& p, const Dec& d, uint64_t npc) {
         Core& c = cores_[id];
-        const Dec d = decode(p.insn);
         uint64_t base = c.last > p.now ? c.last : p.now;
         const bool fresh = p.now > c.last;  // time moved on outside the model (WFI)
         if (fresh && c.fetchReady < p.now) c.fetchReady = p.now;
@@ -210,6 +258,7 @@ public:
             for (int r : d.rs) if (r > 0 && c.fromFast[r] && c.ready[r] > t) late = true;
         const unsigned lat = latency(d);
         if (d.rd > 0 && c.ready[d.rd] > t + lat) { t = c.ready[d.rd] - lat; why = Stats::W_DEP; }  // writes in order
+        for (int r : d.rdx) if (r > 0 && c.ready[r] > t + 1) { t = c.ready[r] - 1; why = Stats::W_DEP; }
         if (d.k == K_DIV && c.divFree > t) { t = c.divFree; why = Stats::W_UNIT; }
         if (d.k == K_FDIV && c.fdivFree > t) { t = c.fdivFree; why = Stats::W_UNIT; }
         if (serial(d.k)) {
@@ -222,7 +271,7 @@ public:
             if (c.slot >= cfg.issue) no = Stats::P_N;  // full
             else if (c.gSerial || serial(d.k)) no = Stats::P_SERIAL;
             else if (c.gTaken) no = Stats::P_TAKEN;
-            else if (d.rd > 0 && c.inGroup(d.rd)) no = Stats::P_DEP;
+            else if ((d.rd > 0 && c.inGroup(d.rd)) || (d.rdx[0] > 0 && c.inGroup(d.rdx[0])) || (d.rdx[1] > 0 && c.inGroup(d.rdx[1]))) no = Stats::P_DEP;
             else {
                 for (int r : d.rs)
                     if (r > 0 && c.inGroup(r) && !(cfg.lateAlu && alu && c.fromFast[r])) no = Stats::P_DEP;
@@ -275,7 +324,7 @@ public:
                     // ID redirects: 2 bubbles
                     if (c.fetchReady < t + 3) c.fetchReady = t + 3;
                 }
-                if (d.rd == 1 || d.rd == 5) push(c, p.pc + p.len);
+                if (d.own ? d.call : (d.rd == 1 || d.rd == 5)) push(c, p.pc + p.len);
                 takenCtl = true;
                 break;
             }
@@ -283,9 +332,9 @@ public:
                 setReady(c, d.rd, t + 1);
                 c.st.branches++;
                 const int rs1 = d.rs[0];
-                const bool link = d.rd == 1 || d.rd == 5, rlink = rs1 == 1 || rs1 == 5;
+                const bool link = d.own ? d.call : (d.rd == 1 || d.rd == 5), rlink = rs1 == 1 || rs1 == 5;
                 bool right;
-                if (rlink && (!link || d.rd != rs1) && cfg.ras) {  // a return
+                if ((d.own ? d.ret : rlink && (!link || d.rd != rs1)) && cfg.ras) {  // a return
                     c.st.rets++;
                     right = c.rasN && c.ras[(c.rasTop + cfg.ras - 1) % cfg.ras] == npc;
                     if (c.rasN) { c.rasTop = (c.rasTop + cfg.ras - 1) % cfg.ras; c.rasN--; }
@@ -310,6 +359,7 @@ public:
             }
             case K_CSR: {
                 setReady(c, d.rd, t + 1);
+                if (d.own) { ownSys(c, d, t); break; }
                 const unsigned csr = p.insn >> 20, f3 = (p.insn >> 12) & 7, rs1 = (p.insn >> 15) & 31;
                 const bool wr = (f3 & 3) == 1 || rs1 != 0;
                 const bool quiet = csr <= 3 || csr == 0x340 || csr == 0x140;  // fflags, frm, fcsr, the scratches
@@ -321,12 +371,15 @@ public:
             case K_FENCEI: c.ic.clear(); c.curLine = ~0ull; refetch(c, t, cfg.mispredict); break;
             case K_SFENCE: flushTlbs(c); refetch(c, t, cfg.mispredict); break;
             case K_XRET: refetch(c, t, cfg.mispredict); takenCtl = true; break;
-            case K_SYS: break;
+            case K_SYS: if (d.own) ownSys(c, d, t); break;
         }
+        for (int i = 0; i < 2; i++)
+            if (d.rdx[i] > 0) setReady(c, d.rdx[i], d.rdxSame[i] && d.rd > 0 ? c.ready[d.rd] : tIssue + 1);
         if (t > tIssue && !fresh) c.st.wait[Stats::W_MEM] += t - tIssue;
         if (t == c.last && !fresh && c.slot) { c.slot++; c.st.pairs++; }
         else { c.last = t; c.slot = 1; c.gN = 0; c.gMem = c.gCtl = c.gMul = c.gFp = 0; c.gSerial = c.gTaken = false; }
         if (d.rd > 0 && c.gN < 8) c.gRd[c.gN++] = (int8_t)d.rd;
+        for (int r : d.rdx) if (r > 0 && c.gN < 8) c.gRd[c.gN++] = (int8_t)r;
         c.gMem += mem(d.k);
         c.gCtl += ctl(d.k);
         c.gMul += mulc(d.k);
@@ -337,6 +390,12 @@ public:
             c.fromLoad[d.rd] = d.k == K_LOAD;
             c.fromFast[d.rd] = (d.k == K_LOAD && !c.lastMiss) || (d.k == K_ALU && !late);
         }
+        for (int i = 0; i < 2; i++)
+            if (d.rdx[i] > 0) {
+                const bool same = d.rdxSame[i] && d.rd > 0;
+                c.fromLoad[d.rdx[i]] = same && c.fromLoad[d.rd];
+                c.fromFast[d.rdx[i]] = same ? c.fromFast[d.rd] : true;
+            }
         c.lastMiss = false;
         c.st.insts++;
         c.st.last = t;
@@ -366,9 +425,9 @@ public:
         char b[512];
         auto pct = [](uint64_t a, uint64_t n) { return n ? 100.0 * (double)a / (double)n : 0.0; };
         snprintf(b, sizeof b,
-                 "xj-e2 core %u: %llu cycles, %llu instructions, IPC %.3f (%llu pairs); branches %llu, mispredicted %llu (%.2f%%); "
+                 "%s core %u: %llu cycles, %llu instructions, IPC %.3f (%llu pairs); branches %llu, mispredicted %llu (%.2f%%); "
                  "I$ %llu misses in %llu, D$ %llu misses in %llu (%.2f%%), L2 %llu misses in %llu, TLB misses %llu, snoops %llu, traps %llu\n",
-                 id, (unsigned long long)cyc, (unsigned long long)s.insts, cyc ? (double)s.insts / (double)cyc : 0.0,
+                 name.c_str(), id, (unsigned long long)cyc, (unsigned long long)s.insts, cyc ? (double)s.insts / (double)cyc : 0.0,
                  (unsigned long long)s.pairs, (unsigned long long)s.branches, (unsigned long long)s.mispredicts,
                  pct(s.mispredicts, s.branches), (unsigned long long)s.icMiss, (unsigned long long)s.icAcc,
                  (unsigned long long)s.dcMiss, (unsigned long long)s.dcAcc, pct(s.dcMiss, s.dcAcc),
@@ -378,9 +437,9 @@ public:
         uint64_t idle = 0;
         for (uint64_t w : s.wait) idle += w;
         snprintf(b, sizeof b,
-                 "xj-e2 core %u: no issue %llu cycles: fetch %llu, load use %llu, dependence %llu, busy unit %llu, serialising %llu, memory %llu; "
+                 "%s core %u: no issue %llu cycles: fetch %llu, load use %llu, dependence %llu, busy unit %llu, serialising %llu, memory %llu; "
                  "not paired: dependence %llu, memory port %llu, branch %llu, mul/div %llu, FP %llu, after taken %llu, serialising %llu\n",
-                 id, (unsigned long long)idle, (unsigned long long)s.wait[Stats::W_FETCH], (unsigned long long)s.wait[Stats::W_LOAD],
+                 name.c_str(), id, (unsigned long long)idle, (unsigned long long)s.wait[Stats::W_FETCH], (unsigned long long)s.wait[Stats::W_LOAD],
                  (unsigned long long)s.wait[Stats::W_DEP], (unsigned long long)s.wait[Stats::W_UNIT],
                  (unsigned long long)s.wait[Stats::W_SERIAL], (unsigned long long)s.wait[Stats::W_MEM],
                  (unsigned long long)s.nopair[Stats::P_DEP], (unsigned long long)s.nopair[Stats::P_MEM],
@@ -388,12 +447,12 @@ public:
                  (unsigned long long)s.nopair[Stats::P_FP], (unsigned long long)s.nopair[Stats::P_TAKEN],
                  (unsigned long long)s.nopair[Stats::P_SERIAL]);
         r += b;
-        snprintf(b, sizeof b, "xj-e2 core %u: conditional %llu, mispredicted %llu (%.2f%%); returns %llu, mispredicted %llu; indirect %llu, mispredicted %llu\n",
-                 id, (unsigned long long)s.cond, (unsigned long long)s.condMiss, s.cond ? 100.0 * (double)s.condMiss / (double)s.cond : 0.0,
+        snprintf(b, sizeof b, "%s core %u: conditional %llu, mispredicted %llu (%.2f%%); returns %llu, mispredicted %llu; indirect %llu, mispredicted %llu\n",
+                 name.c_str(), id, (unsigned long long)s.cond, (unsigned long long)s.condMiss, s.cond ? 100.0 * (double)s.condMiss / (double)s.cond : 0.0,
                  (unsigned long long)s.rets, (unsigned long long)s.retMiss, (unsigned long long)s.ind, (unsigned long long)s.indMiss);
         r += b;
         if (cfg.prefetch) {
-            snprintf(b, sizeof b, "xj-e2 core %u: prefetches %llu, used %llu (%.1f%%), late %llu\n", id,
+            snprintf(b, sizeof b, "%s core %u: prefetches %llu, used %llu (%.1f%%), late %llu\n", name.c_str(), id,
                      (unsigned long long)s.pfIssued, (unsigned long long)s.pfUseful,
                      s.pfIssued ? 100.0 * (double)s.pfUseful / (double)s.pfIssued : 0.0, (unsigned long long)s.pfLate);
             r += b;
@@ -402,15 +461,6 @@ public:
     }
 
 private:
-    enum Kind : uint8_t { K_ALU, K_MUL, K_DIV, K_FPU, K_FDIV, K_LOAD, K_STORE, K_AMO, K_BR, K_JAL, K_JALR,
-                          K_CSR, K_FENCE, K_FENCEI, K_SFENCE, K_XRET, K_SYS };
-    struct Dec {
-        int8_t rs[3] = {-1, -1, -1};  // 1..31 x, 32..63 f; -1 none (x0 too)
-        int8_t rd = -1;
-        Kind k = K_ALU;
-        uint8_t lat = 1;
-        bool st = false;  // a store (K_STORE; an AMO is both)
-    };
     static bool serial(Kind k) { return k == K_AMO || k >= K_CSR; }
     static bool mem(Kind k) { return k == K_LOAD || k == K_STORE || k == K_AMO; }
     static bool ctl(Kind k) { return k == K_BR || k == K_JAL || k == K_JALR; }
@@ -520,8 +570,8 @@ private:
     struct Tlb { uint64_t vpn = 0, base = 0; uint32_t lru = 0; uint8_t sh = 0; bool valid = false; };
     struct Core {
         Cache ic, dc;
-        uint64_t ready[64] = {};
-        bool fromLoad[64] = {}, fromFast[64] = {};  // who wrote each register last
+        uint64_t ready[NREG] = {};
+        bool fromLoad[NREG] = {}, fromFast[NREG] = {};  // who wrote each register last
         // The instructions issued in cycle `last`.
         int8_t gRd[8] = {};
         unsigned gN = 0, gMem = 0, gCtl = 0, gMul = 0, gFp = 0;
@@ -543,7 +593,7 @@ private:
         std::vector<Btb> btb;
         std::vector<uint64_t> ras;
         unsigned rasTop = 0, rasN = 0;
-        std::vector<Tlb> itlb, dtlb;
+        std::vector<Tlb> itlb, dtlb, stlb;
         uint32_t tclock = 0;
         bool started = false;
         Stats st;
@@ -663,11 +713,13 @@ private:
     static void flushTlbs(Core& c) {
         for (Tlb& e : c.itlb) e.valid = false;
         for (Tlb& e : c.dtlb) e.valid = false;
+        for (Tlb& e : c.stlb) e.valid = false;
     }
 
     // Translation: the physical address of va, and when it is known (t
     // moves on by the walk on a TLB miss).
     uint64_t xlat(Core& c, unsigned id, std::vector<Tlb>& tlb, uint64_t va, unsigned priv, uint64_t satp, uint64_t& t) {
+        if (walker) return xlatOwn(c, id, tlb, va, t);
         const unsigned mode = (unsigned)(satp >> 60);
         if (priv == 3 || mode < 8 || mode > 10) return va;
         const unsigned levels = mode - 5;
@@ -698,6 +750,53 @@ private:
             a = ppnA;
         }
         return va;
+    }
+
+    // ... through the front end's walker: the first-level TLB, then the
+    // second-level one (stlb), then a walk with each descriptor read
+    // through the L2.
+    uint64_t xlatOwn(Core& c, unsigned id, std::vector<Tlb>& tlb, uint64_t va, uint64_t& t) {
+        const uint64_t vpn = va >> 12;
+        auto look = [&](Tlb* b, unsigned n) -> Tlb* {
+            for (unsigned k = 0; k < n; k++)
+                if (b[k].valid && (vpn >> b[k].sh) == b[k].vpn) { b[k].lru = ++c.tclock; return &b[k]; }
+            return nullptr;
+        };
+        auto fill = [&](Tlb* b, unsigned n, const Tlb& e) {
+            Tlb* v = &b[0];
+            for (unsigned k = 0; k < n; k++) { if (!b[k].valid) { v = &b[k]; break; } if (b[k].lru < v->lru) v = &b[k]; }
+            *v = e;
+            v->lru = ++c.tclock;
+        };
+        if (Tlb* e = look(tlb.data(), (unsigned)tlb.size())) return e->base + (va & ((1ull << (12 + e->sh)) - 1));
+        Tlb* set = nullptr;
+        unsigned ways = 0;
+        if (!c.stlb.empty()) {
+            ways = cfg.stlbWays;
+            set = &c.stlb[(size_t)(vpn & (c.stlb.size() / ways - 1)) * ways];
+            if (Tlb* e = look(set, ways)) {
+                t += cfg.stlbLat;
+                fill(tlb.data(), (unsigned)tlb.size(), *e);
+                return e->base + (va & ((1ull << (12 + e->sh)) - 1));
+            }
+        }
+        uint64_t pa = va, walk[8];
+        unsigned sh = 0, nw = 0;
+        const bool on = walker(id, va, &tlb == &c.itlb, pa, sh, walk, nw);
+        if (nw) c.st.tlbMiss++;
+        for (unsigned k = 0; k < nw && k < 8; k++) t = l2(id, walk[k], A_WALK, t);
+        if (!on) return pa;  // no translation, or a fault the processor takes
+        const Tlb e{vpn >> sh, pa & ~((1ull << (12 + sh)) - 1), 0, (uint8_t)sh, true};
+        if (set) fill(set, ways, e);
+        fill(tlb.data(), (unsigned)tlb.size(), e);
+        return pa;
+    }
+
+    // A system instruction from a front end other than RISC-V.
+    void ownSys(Core& c, const Dec& d, uint64_t t) {
+        if (d.tlbFlush) flushTlbs(c);
+        if (d.icFlush) { c.ic.clear(); c.curLine = ~0ull; }
+        if (d.refetch) refetch(c, t, cfg.mispredict);
     }
 
     static unsigned dataPriv(const Pre& p) {
@@ -742,7 +841,7 @@ private:
         if (op == 0x23 || op == 0x27) imm = (int32_t)(((p.insn >> 25) << 5) | ((p.insn >> 7) & 31)) << 20 >> 20;
         else if (op == 0x2f) imm = 0;
         else imm = (int32_t)p.insn >> 20;
-        const uint64_t va = p.base + (uint64_t)imm;
+        const uint64_t va = p.vaSet ? p.va : p.base + (uint64_t)imm;
         uint64_t m = t + 1;  // MEM
         const uint64_t m0 = m;
         const uint64_t pa = xlat(c, id, c.dtlb, va, dataPriv(p), p.satp, m);

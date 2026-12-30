@@ -8,6 +8,7 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Added
+- `mvplat -cpu a53|a35` and `-cpumodel a53|a35`: instruction-level and cycle-level models of in-order Armv8.0-A cores of that class for AArch64 platforms. `-cpu` gives the Armv8.0-A ID registers (own MIDR, implementer 0), the cache ID registers and UNDEFINED for later instructions (hint-space PAuth/BTI stay NOPs); `-cpumodel` times every instruction on the xj-e2 engine with an A64 front end and numbers from the public TRMs and LLVM's A53 scheduling model (3.40 CoreMark/MHz on a53, 3.03 on a35). The engine gains a second-level TLB, a separate L1 I geometry, and decoded instructions from other front ends (docs/VPLAT.md).
 - `libmvplat_ref.so`: mvplat as the reference model of DiffTest (the C functions NEMU and Spike export), for designs checked instruction by instruction; NutShell's and Rocket Chip's register blocks. Against Spike as DiffTest's Rocket Chip reference it agrees on every instruction of 127 of the 134 RV64 riscv-tests; the rest differ where the ISA leaves the choice open (docs/VPLAT.md). Platform knobs for it in the engine: misa, PMP entries (0 or 16), misaligned accesses that trap, mvendorid/marchid/mimpid.
 - Real-number modelling: `rnm_elec` electrical nodes (voltage, current,
   conductance; Norton drivers `rnm_vsrc`, `rnm_isrc`, `rnm_rload`), the
