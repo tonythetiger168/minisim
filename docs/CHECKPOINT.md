@@ -1,4 +1,4 @@
-# Checkpoints: $save, $restart, msim -restore, msim -fork-runs
+# Checkpoints: $save, $restart, msim -restore, msim -fork-runs, failure snapshots
 
 From the shell, msim saves and restores a simulation by replay. A simulation in msim is
 deterministic, so running it again from time 0 with the same command line
@@ -53,6 +53,37 @@ dma_2   +UVM_TESTNAME=dma -seed 2
 A forked run prints what a whole run with the same plusargs prints, when
 the shared start does not read them. Forking needs Linux (`fork()`); it
 copies memory only as the runs change it.
+
+## Failure snapshots: the cycles before a failure, with waves
+
+A long run that fails after hours is hard to debug without a waveform, and
+a waveform of the whole run is too slow to write. msim (and a `-compile`
+simv) keeps snapshots of the run in memory instead, always, with no
+option: every 10 seconds of wall time it forks a copy of itself between
+time slots, which waits and costs only the pages the run changes after
+it. The last two are kept. When the run ends with a non-zero status
+(`$fatal`, or `msim_fail` from a C model), the newest copy wakes up, writes
+`msim_fail_<time>.vcd` (every signal, from the snapshot) and
+`msim_fail_<time>.log` (its output), and runs to the failure again; msim
+then says
+
+```
+msim: failed at time 3005: replayed from time 2010 into msim_fail_3005.vcd and msim_fail_3005.log
+```
+
+A run that passes, or fails within its first 10 seconds, keeps nothing.
+No snapshot is taken while the machine lacks the memory for another copy
+of the run, or in `msim -i`. `MSIM_SNAPSHOT_SECONDS` changes the interval
+(the tests use it).
+
+A C or C++ model called through DPI-C (a reference model compared
+instruction by instruction, as DiffTest does) uses `include/msim_snapshot.h`:
+
+| Function | What it does |
+|---|---|
+| `void msim_snapshot_now(void)` | take a snapshot at the next time slot, whatever the interval (at a trap, an interrupt) |
+| `int msim_in_replay(void)` | 1 in the replay of a failure: the model can write more detail then |
+| `void msim_fail(const char* message)` | end the run as failed, like `$fatal`, with the message on stderr |
 
 ## Limits
 

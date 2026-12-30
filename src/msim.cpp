@@ -5683,7 +5683,7 @@ static int msimMain(int argc, char** argv) {
         return prof::P().add(k == kinds.end() ? lp.kind : k->second, lp.scope.empty() ? top : top + "." + lp.scope, loc);
     };
     if (prof::P().on) { S.threads = 1; staticPart = false; prof::P().t0 = std::chrono::steady_clock::now(); }
-    if (interactiveMode) S.threads = 1;   // a stop at a line pauses inside a process: one thread
+    if (interactiveMode) { S.threads = 1; snap::off = true; }   // a stop at a line pauses inside a process: one thread; no failure snapshots
     if (g_mixSetup) {   // msim -compile mixed mode: the library registers every process
         installCovergroupHooks();
         // Each process takes its generator seed in start order (18.14.2), as
@@ -5868,8 +5868,9 @@ static int msimMain(int argc, char** argv) {
         (void)comp.release();
         S.leakAtExit = true;
     }
-    // A -fork-runs child ends here without unwinding: the threads of the
-    // parent's slang driver (destroyed on the way out) are not in this copy.
-    if (annexd::forkChild) std::exit(runres::finish(S.exitCode));
+    // A forked msim (a -fork-runs run, a failure replay) ends here without
+    // unwinding: the threads of the parent's slang driver (destroyed on the
+    // way out) are not in this copy.
+    if (snap::forked) std::exit(runres::finish(S.exitCode));
     return S.exitCode;
 }

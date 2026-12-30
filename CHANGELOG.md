@@ -19,6 +19,11 @@ Spec references are IEEE 1800-2023 clauses.
   runs once; at the first `$save` msim forks one run per line
   (`DIR [-seed N] [+plusarg ...]`), each going on from that state in
   memory with no replay; `-fork-jobs N` at a time (docs/CHECKPOINT.md).
+- msim and simv: failure snapshots, always on. The run forks a copy of
+  itself every 10 s of wall time and keeps the last two; when it fails,
+  the newest replays to the failure into `msim_fail_<time>.vcd` and
+  `.log`. C models use `include/msim_snapshot.h` (`msim_snapshot_now`,
+  `msim_in_replay`, `msim_fail`).
 - Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under

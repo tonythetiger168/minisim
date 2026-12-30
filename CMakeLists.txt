@@ -291,6 +291,11 @@ if(MINISIM_WITH_SLANG)
            COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
                    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_fork_runs
                    -P ${CMAKE_SOURCE_DIR}/tests/msim_fork_runs.cmake)
+  # Failure snapshots: a failed run replays its newest snapshot with waves.
+  add_test(NAME msim_fail_snapshot
+           COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
+                   -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_fail_snapshot
+                   -P ${CMAKE_SOURCE_DIR}/tests/msim_fail_snapshot.cmake)
   # The xrun / irun command line (msim run as xrun, or msim -xrun): vendor layer.
   if(MINISIM_VENDOR_COMPAT)
     add_test(NAME msim_xrun
@@ -647,6 +652,7 @@ endif()
 #   include/svdpi.h          the DPI-C header for C code called from SystemVerilog
 #   include/vpi_user.h       the VPI header (clauses 36-38)
 #   include/msim_upf.h       power states for C/C++ (SystemC) models under -upf
+#   include/msim_snapshot.h  failure snapshots for C/C++ models (msim_snapshot_now, msim_fail)
 #   share/doc/minisim/       README, CHANGELOG, LICENSE, COVERAGE
 include(GNUInstallDirs)
 install(TARGETS minisim RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -717,7 +723,7 @@ if(MINISIM_WITH_SLANG AND MINISIM_WITH_FST)
                 ${FST_SRC}/lz4.c ${FST_SRC}/lz4.h ${FST_SRC}/fst_win_unistd.h ${libfst_SOURCE_DIR}/LICENSE
           DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/include/fst)
 endif()
-install(FILES include/svdpi.h include/vpi_user.h include/vpi_compatibility.h include/sv_vpi_user.h include/veriuser.h include/msim_upf.h
+install(FILES include/svdpi.h include/vpi_user.h include/vpi_compatibility.h include/sv_vpi_user.h include/veriuser.h include/msim_upf.h include/msim_snapshot.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 # UVM's C code for minisim: msim -uvm looks for it next to itself.
 install(FILES uvm/uvm_dpi_minisim.cc DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/uvm)
