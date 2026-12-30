@@ -10,9 +10,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SRC = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
@@ -30,6 +32,24 @@ def registry(path):
     where = re.search(r"^\s+execution_host:\s*(\S+)", text, re.M).group(1)
     summ = re.search(r"summary: >-\n((?:\s{6}.*\n)+)", text).group(1)
     return cmd, args, cwd, where, " ".join(summ.split())
+
+
+def closed_port():
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:                                 # a zombie is not running
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().split(") ", 1)[1][0] != "Z"
+    except OSError:
+        return True
 
 
 def mcp_session(argv, cwd, requests):
@@ -63,47 +83,92 @@ class Example(unittest.TestCase):
                 self.assertIn(t, names)
                 self.assertIn(t, task)
 
-    def test_setup_registers_the_same_entry(self):
-        with tempfile.TemporaryDirectory() as d:
-            log = os.path.join(d, "calls")
-            fake = os.path.join(d, "client")
-            with open(fake, "w") as f:
-                f.write('#!/bin/sh\nfor a in "$@"; do printf "%%s\\n" "$a"; done >> %s\n'
-                        'echo ---- >> %s\n' % (log, log))
-            os.chmod(fake, 0o755)
-            env = dict(os.environ, CLIENT=fake, REGISTRY=os.path.join(d, "r.yaml"))
-            r = subprocess.run(["sh", os.path.join(EX, "setup.sh")], env=env,
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            calls = [c.strip().split("\n") for c in open(log).read().split("----") if c.strip()]
-            self.assertEqual(len(calls), 1)
-            a = calls[0]
-            self.assertEqual(a[:2], ["mcp", "add"])
-            self.assertEqual(a[2], "minisim")
-            self.assertEqual(a[a.index("--command") + 1], "mmcp")
-            self.assertEqual(a[a.index("--execution-host") + 1], "agent")
-            self.assertEqual(a[a.index("--cwd") + 1], "/work")
-            self.assertEqual(a[a.index("--registry") + 1], os.path.join(d, "r.yaml"))
-            self.assertEqual(a[a.index("--") + 1:], ["-root", "/work"])
-            self.assertLessEqual(len(a[a.index("--summary") + 1]), 600)
+    def setup_env(self, d):
+        """A fake client (a path with a space) that records its argv as JSON and
+        does nothing else, and an mmcp on PATH, as installed."""
+        bindir = os.path.join(d, "fake bin")
+        os.mkdir(bindir)
+        log = os.path.join(d, "calls.jsonl")
+        fake = os.path.join(bindir, "client")
+        with open(fake, "w") as f:
+            f.write("#!%s\nimport json, os, sys\n"
+                    "open(%r, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                    "sys.exit(int(os.environ.get('FAKE_CHECK_RC', '0')) if sys.argv[2:3] == ['check'] else 0)\n"
+                    % (sys.executable, log))
+        os.chmod(fake, 0o755)
+        os.symlink(MMCP, os.path.join(bindir, "mmcp"))
+        env = {k: v for k, v in os.environ.items() if k not in ("REGISTRY", "FAKE_CHECK_RC")}
+        env.update(CLIENT=fake, PATH=bindir + os.pathsep + env.get("PATH", "/usr/bin:/bin"))
+        return env, log, bindir
 
-            open(log, "w").close()
-            proj = os.path.join(d, "my proj")
-            os.mkdir(proj)
-            shim = os.path.join(d, "bin")                # mmcp as installed: a program named mmcp
-            os.mkdir(shim)
-            os.symlink(MMCP, os.path.join(shim, "mmcp"))
-            r = subprocess.run(["sh", os.path.join(EX, "setup.sh"), "host", proj],
-                               env=dict(env, PATH=shim + os.pathsep + env["PATH"]),
-                               capture_output=True, text=True)
+    def run_setup(self, env, *args):
+        return subprocess.run(["sh", os.path.join(EX, "setup.sh")] + list(args), env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    @staticmethod
+    def calls(log):
+        if not os.path.exists(log):
+            return []
+        with open(log) as f:
+            return [json.loads(l) for l in f]
+
+    def test_setup_agent_registers_the_registry_entry(self):
+        cmd, args, cwd, where, _ = registry(os.path.join(EX, "servers.yaml"))
+        with tempfile.TemporaryDirectory() as d:
+            env, log, _ = self.setup_env(d)
+            r = self.run_setup(env)
             self.assertEqual(r.returncode, 0, r.stderr)
-            calls = [c.strip().split("\n") for c in open(log).read().split("----") if c.strip()]
-            self.assertEqual([c[:2] for c in calls], [["mcp", "add"], ["mcp", "check"]])
-            a = calls[0]
-            self.assertEqual(a[a.index("--execution-host") + 1], "host")
-            self.assertTrue(os.path.isabs(a[a.index("--command") + 1]))
-            self.assertEqual(a[a.index("--cwd") + 1], proj)          # a path with a space stays one argument
-            self.assertEqual(a[a.index("--") + 1:], ["-root", proj])
+            [a] = self.calls(log)                      # add only: no check in the sandbox case
+            summary = a[a.index("--summary") + 1]
+            self.assertLessEqual(len(summary), 600)
+            self.assertEqual(a, ["mcp", "add", "minisim", "--command", cmd, "--execution-host", where,
+                                 "--cwd", cwd, "--summary", summary, "--"] + args)
+
+    def test_setup_host_passes_values_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            env, log, bindir = self.setup_env(d)
+            # Spaces, quotes, $, ;, backquotes, a glob and a command substitution: each must
+            # arrive as the same single argument, and none may run.
+            odd = os.path.join(d, "my proj 'a' \"b\" $HOME ; `touch BQ` $(touch SUB) *")
+            os.mkdir(odd)
+            reg = os.path.join(d, "reg $(touch REG) 'x'.yaml")
+            env["REGISTRY"] = reg
+            r = self.run_setup(env, "host", odd)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            add, check = self.calls(log)
+            self.assertEqual(add[:3], ["mcp", "add", "minisim"])
+            self.assertEqual(add[add.index("--registry") + 1], reg)
+            self.assertEqual(add[add.index("--command") + 1], os.path.join(bindir, "mmcp"))
+            self.assertEqual(add[add.index("--execution-host") + 1], "host")
+            self.assertEqual(add[add.index("--cwd") + 1], odd)
+            self.assertEqual(add[add.index("--") + 1:], ["-root", odd])
+            self.assertEqual(check, ["mcp", "check", "minisim", "--registry", reg])
+            for side in ("BQ", "SUB", "REG"):          # nothing was run as a command
+                for where in (d, odd, EX, os.getcwd()):
+                    self.assertFalse(os.path.exists(os.path.join(where, side)), side)
+
+    def test_setup_rejects_bad_where_and_reports_failures(self):
+        with tempfile.TemporaryDirectory() as d:
+            env, log, bindir = self.setup_env(d)
+            r = self.run_setup(env, "sandbox")
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("usage", r.stderr)
+            self.assertEqual(self.calls(log), [])      # the client is not run
+
+            r = self.run_setup(dict(env, FAKE_CHECK_RC="3"), "host", d)
+            self.assertNotEqual(r.returncode, 0)      # a failed check fails setup
+            self.assertEqual([c[:2] for c in self.calls(log)], [["mcp", "add"], ["mcp", "check"]])
+
+            os.remove(os.path.join(bindir, "mmcp"))   # host without mmcp on PATH
+            open(log, "w").close()
+            r = self.run_setup(dict(env, PATH=bindir + os.pathsep + "/usr/bin:/bin"), "host", d)
+            if shutil.which("mmcp", path="/usr/bin:/bin") is None:
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("mmcp is not on PATH", r.stderr)
+                self.assertEqual(self.calls(log), [])
+
+            r = self.run_setup(env, "host", os.path.join(d, "missing"))
+            self.assertNotEqual(r.returncode, 0)
 
     def test_dockerfile_installs_released_package(self):
         text = open(os.path.join(EX, "Dockerfile")).read()
@@ -120,6 +185,59 @@ class Example(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 77, r.stdout + r.stderr)
         self.assertIn("SKIP", r.stdout)
+
+    def fake_tools(self, d, mdebug_body):
+        """msim that writes run.fst, and an mdebug with the given shell body."""
+        b = os.path.join(d, "bin")
+        os.mkdir(b)
+        with open(os.path.join(b, "msim"), "w") as f:
+            f.write("#!/bin/sh\n: > run.fst\n")
+        with open(os.path.join(b, "mdebug"), "w") as f:
+            f.write("#!/bin/sh\necho $$ > %s\n%s\n" % (os.path.join(d, "mdebug.pid"), mdebug_body))
+        for n in ("msim", "mdebug"):
+            os.chmod(os.path.join(b, n), 0o755)
+        tok = os.path.join(d, "token")
+        with open(tok, "w") as f:
+            f.write("t\n")
+        return b, tok
+
+    def gui_fail(self, mdebug_body, timeout="2"):
+        with tempfile.TemporaryDirectory() as d:
+            b, tok = self.fake_tools(d, mdebug_body)
+            out = os.path.join(d, "out")
+            tmp = os.path.join(d, "tmp")
+            os.mkdir(tmp)
+            t0 = time.time()
+            r = subprocess.run([sys.executable, os.path.join(EX, "gui_smoke.py"), "-bin", b,
+                                "-url", "https://127.0.0.1:%d" % closed_port(), "-token-file", tok,
+                                "-startup-timeout", timeout, "-out", out],
+                               env=dict(os.environ, TMPDIR=tmp), capture_output=True, text=True, timeout=60)
+            took = time.time() - t0
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertLess(took, 30)                                   # bounded, not forever
+            with open(os.path.join(out, "gui_smoke.json")) as f:        # the receipt is kept on error
+                rec = json.load(f)
+            self.assertFalse(rec["pass"])
+            self.assertEqual(rec["cleanup"], {"browser_session_closed": True, "server_stopped": True,
+                                              "work_removed": True})
+            self.assertEqual(os.listdir(tmp), [])                       # no work folder left
+            with open(os.path.join(d, "mdebug.pid")) as f:
+                pid = int(f.read())
+            self.assertFalse(alive(pid), "mdebug left running")
+            return rec
+
+    def test_gui_smoke_bounded_when_mdebug_never_starts(self):
+        rec = self.gui_fail("exec sleep 300")
+        self.assertIn("did not start serving within 2 s", json.dumps(rec))
+
+    def test_gui_smoke_reports_mdebug_exit(self):
+        rec = self.gui_fail("echo 'cannot read run.fst' >&2; exit 4")
+        self.assertIn("mdebug exited (4) before serving: cannot read run.fst", json.dumps(rec))
+
+    def test_gui_smoke_cleans_up_when_browser_service_is_down(self):
+        rec = self.gui_fail("echo 'mdebug: serving http://127.0.0.1:1/'; exec sleep 300")
+        self.assertIn("URLError", rec["error"])
+        self.assertTrue(any(c["check"] == "mdebug serves the viewer" and c["pass"] for c in rec["checks"]))
 
     @unittest.skipUnless(shutil.which("noca"), "noca not installed")
     def test_noca_mcp_check(self):

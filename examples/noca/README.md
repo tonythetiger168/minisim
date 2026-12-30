@@ -62,6 +62,9 @@ It simulates a small counter with `msim -fst`, serves it with
   205, the times `q` changes;
 - the page renders (a screenshot is saved).
 
+The browser service has no key-press call, so inputs that act on Enter (the
+waves' "find value") are not covered here.
+
 Run it where the browser runs (the sandbox, or a machine with the browser
 service started on its own, see the client's controller documentation):
 
@@ -70,6 +73,15 @@ python3 examples/noca/gui_smoke.py -url https://127.0.0.1:8001 \
     -token-file $NOCA_SERVICE_AUTH_TOKEN_FILE -ca $NOCA_SERVICE_TLS_CA_FILE -out results/
 ```
 
-It writes `gui_smoke.json` (each check, pass or fail) and
-`mdebug_waves.png`, and exits 0 on pass, 1 on fail, 77 when no browser
-service is given.
+It writes `gui_smoke.json` (each check, pass or fail, the error if any, and
+whether the cleanup finished) and `mdebug_waves.png` to `-out`, and exits 0
+on pass, 1 on fail, 77 when no browser service is given (a skip is not a
+run). Every wait is bounded: mdebug must start serving within
+`-startup-timeout` seconds (default 30), and each page state within 20.
+Whatever happens, the browser session is closed, mdebug is stopped and the
+work folder is removed, and the report is still written.
+
+Tested so far: `noca mcp check` (11 tools) and this GUI test against the
+browser controller run from NOCA's source with headless Chromium (13 of 13).
+Not run yet: the whole flow in a NOCA sandbox with a model, which needs a
+machine that can pull the agent image (trinity's WSL or a cloud pod).

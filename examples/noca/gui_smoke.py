@@ -72,11 +72,15 @@ class Browser:
         self.sid = self.post("/session/initiate", {})["session_id"]
 
     def stop(self):
-        if self.sid:
-            try:
-                self.post("/session/cleanup", {"session_id": self.sid})
-            except OSError:
-                pass
+        """Close the browser session; True when none is left open."""
+        if not self.sid:
+            return True
+        try:
+            self.post("/session/cleanup", {"session_id": self.sid})
+        except (OSError, ValueError):
+            return False
+        self.sid = None
+        return True
 
     def go(self, url):
         self.post("/navigation/go_to_url", {"session_id": self.sid, "url": url})
@@ -104,14 +108,20 @@ def find_prog(name, bindir):
     return p if p and os.access(p, os.X_OK) else shutil.which(name)
 
 
-def wait_for(pred, seconds=20.0):
+def wait_for(what, pred, seconds=20.0):
+    """Poll pred until it returns something; a bounded wait, never forever."""
     end = time.time() + seconds
-    while time.time() < end:
+    while True:
         v = pred()
         if v:
             return v
+        if time.time() >= end:
+            raise TimeoutError("%s: not seen within %.0f s" % (what, seconds))
         time.sleep(0.3)
-    return pred()
+
+
+def state_when(br, what, cond):
+    return wait_for(what, lambda: (lambda s: s if cond(*s) else None)(br.state()))
 
 
 def cursor(url, elements):
@@ -121,6 +131,38 @@ def cursor(url, elements):
     return (int(m.group(1)) if m else None, int(b.group(1)) if b else None)
 
 
+def start_server(argv, cwd, log, seconds):
+    """Start mdebug -serve with its output in a file (no pipe that can block),
+    and wait at most `seconds` for its first line. Returns (process, line)."""
+    f = open(log, "w")
+    srv = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    f.close()
+    end = time.time() + seconds
+    while True:
+        with open(log) as g:
+            text = g.read()
+        if "serving" in text:
+            return srv, text.splitlines()[0]
+        if srv.poll() is not None:
+            return srv, "mdebug exited (%d) before serving: %s" % (srv.returncode, text.strip()[-300:])
+        if time.time() >= end:
+            return srv, "mdebug did not start serving within %.0f s: %s" % (seconds, text.strip()[-300:])
+        time.sleep(0.2)
+
+
+def stop_server(srv):
+    if srv is None:
+        return True
+    if srv.poll() is None:
+        srv.terminate()
+        try:
+            srv.wait(10)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+            srv.wait(10)
+    return srv.poll() is not None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("-url", default=os.environ.get("GUI_SMOKE_URL", ""))
@@ -128,45 +170,48 @@ def main():
     ap.add_argument("-ca", default=os.environ.get("NOCA_SERVICE_TLS_CA_FILE", ""))
     ap.add_argument("-bin", default="", help="folder with msim and mdebug (default: PATH)")
     ap.add_argument("-page-host", default="127.0.0.1")
-    ap.add_argument("-out", default="", help="folder for the screenshot and the report")
+    ap.add_argument("-startup-timeout", type=float, default=30.0, help="seconds for mdebug to start serving")
+    ap.add_argument("-out", default="", help="folder for the report and the screenshot (default: a new temporary folder)")
     a = ap.parse_args()
     if not a.url or not a.token_file:
         print("SKIP: no browser service (-url and -token-file, or GUI_SMOKE_URL and "
               "NOCA_SERVICE_AUTH_TOKEN_FILE)")
         return 77
-    msim, mdebug = find_prog("msim", a.bin), find_prog("mdebug", a.bin)
-    if not msim or not mdebug:
-        print("FAIL: msim or mdebug not found (use -bin)")
-        return 1
-    token = open(a.token_file).read().split()[0]
-    work = tempfile.mkdtemp(prefix="gui_smoke_")
-    out = a.out or work
+    out = a.out or tempfile.mkdtemp(prefix="gui_smoke_out_")
     os.makedirs(out, exist_ok=True)
     checks = []
+    receipt = {"pass": False, "checks": checks, "error": None, "browser_service": a.url,
+               "cleanup": {}}
 
     def check(name, ok, detail=""):
         checks.append({"check": name, "pass": bool(ok), "detail": detail})
         print(("ok   " if ok else "FAIL ") + name + (": " + detail if detail else ""))
         return ok
 
-    with open(os.path.join(work, "cnt.sv"), "w") as f:
-        f.write(DESIGN)
-    r = subprocess.run([msim, "cnt.sv", "-top", "tb", "-fst", "run.fst"], cwd=work,
-                       capture_output=True, text=True, timeout=300)
-    if not check("msim writes the FST", r.returncode == 0 and os.path.exists(os.path.join(work, "run.fst")),
-                 (r.stdout + r.stderr).strip()[-300:]):
-        return 1
-    port = free_port()
-    srv = subprocess.Popen([mdebug, "cnt.sv", "-top", "tb", "-fst", "run.fst", "-serve", str(port)],
-                           cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    br = Browser(a.url, token, a.ca)
+    work = tempfile.mkdtemp(prefix="gui_smoke_")
+    srv = br = None
     try:
-        line = srv.stdout.readline()
-        if not check("mdebug serves the viewer", "serving" in line, line.strip()):
+        msim, mdebug = find_prog("msim", a.bin), find_prog("mdebug", a.bin)
+        if not check("msim and mdebug found", msim and mdebug, "%s, %s" % (msim, mdebug)):
             return 1
+        with open(a.token_file) as f:
+            token = f.read().split()[0]
+        with open(os.path.join(work, "cnt.sv"), "w") as f:
+            f.write(DESIGN)
+        r = subprocess.run([msim, "cnt.sv", "-top", "tb", "-fst", "run.fst"], cwd=work,
+                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        if not check("msim writes the FST", r.returncode == 0 and os.path.exists(os.path.join(work, "run.fst")),
+                     (r.stdout + r.stderr).strip()[-300:]):
+            return 1
+        port = free_port()
+        srv, line = start_server([mdebug, "cnt.sv", "-top", "tb", "-fst", "run.fst", "-serve", str(port)],
+                                 work, os.path.join(work, "mdebug.log"), a.startup_timeout)
+        if not check("mdebug serves the viewer", "serving" in line and srv.poll() is None, line.strip()):
+            return 1
+        br = Browser(a.url, token, a.ca)
         br.start()
         br.go("http://%s:%d/" % (a.page_host, port))
-        url, el, _ = wait_for(lambda: (lambda s: s if "Signals" in s[1] else None)(br.state()))
+        url, el, _ = state_when(br, "the page", lambda u, e, s: "Signals" in e)
         check("page shows the design", "2 instances" in el and "6 signals" in el,
               re.search(r"\d+ instances[^\n]*", el).group(0) if "instances" in el else el[:200])
         sig = el.split("Signals", 1)[1].split("cnt.sv", 1)[0]
@@ -174,28 +219,26 @@ def main():
         names = [n for _, n in rows]
         check("signal list", names[:2] == ["clk", "rst"] and len(rows) == 3, "%d rows" % len(rows))
         t_end = cursor(url, el)
-        check("cursor starts at the end of the run", t_end[0] == 210 and t_end[1] == 210, str(t_end))
+        check("cursor starts at the end of the run", t_end == (210, 210), str(t_end))
 
         br.click(rows[-1][0])                       # the third row is q
-        url, el, _ = wait_for(lambda: (lambda s: s if "r=tb.q" in s[0] else None)(br.state()))
+        url, el, _ = state_when(br, "q selected", lambda u, e, s: "r=tb.q" in u)
         check("q is selected and added to the waves", "r=tb.q" in url, url)
         check("active driver of q", "q <= q + 1" in el and "cnt.sv:2 when !(rst)" in el)
         drv = el.split("\nDrivers\n", 1)[1].split("\nLoads\n", 1)[0] if "\nDrivers\n" in el else ""
         check("driver list of tb.q is the port of u", "cnt u(.clk, .rst, .q);" in drv and "cnt.sv:6" in drv)
 
+        # q changes on the rising edges at 15, 25, ... 205: from 210 the previous change is 205.
         prev = re.search(r"\[(\d+)\]<button id=prev", el).group(1)
         br.click(prev)
-        url, el, _ = wait_for(lambda: (lambda s: s if cursor(s[0], s[1])[0] != 210 else None)(br.state()))
-        t = cursor(url, el)
-        # q changes on the rising edges at 15, 25, ... 205: from 210 the previous change is 205.
-        check("previous change of q", t == (205, 205), str(t))
-
+        url, el, _ = state_when(br, "cursor moved from 210", lambda u, e, s: cursor(u, e)[0] != 210)
+        check("previous change of q", cursor(url, el) == (205, 205), str(cursor(url, el)))
         br.click(prev)
-        url, el, _ = wait_for(lambda: (lambda s: s if cursor(s[0], s[1])[0] != 205 else None)(br.state()))
+        url, el, _ = state_when(br, "cursor moved from 205", lambda u, e, s: cursor(u, e)[0] != 205)
         check("previous change again", cursor(url, el) == (195, 195), str(cursor(url, el)))
         nxt = re.search(r"\[(\d+)\]<button id=next", el).group(1)
         br.click(nxt)
-        url, el, shot = wait_for(lambda: (lambda s: s if cursor(s[0], s[1])[0] != 195 else None)(br.state()))
+        url, el, shot = state_when(br, "cursor moved from 195", lambda u, e, s: cursor(u, e)[0] != 195)
         check("next change of q", cursor(url, el) == (205, 205), str(cursor(url, el)))
         if shot:
             png = base64.b64decode(shot)
@@ -206,21 +249,23 @@ def main():
                   "%s, %d bytes" % (path, len(png)))
         else:
             check("screenshot", False, "the browser service returned none")
-    except Exception as e:  # report and fail; the server is stopped below
-        check("browser session", False, "%s: %s" % (type(e).__name__, e))
+    except Exception as e:  # report and fail; everything is cleaned up below
+        receipt["error"] = "%s: %s" % (type(e).__name__, e)
+        check("run", False, receipt["error"])
     finally:
-        br.stop()
-        srv.terminate()
-        try:
-            srv.wait(10)
-        except subprocess.TimeoutExpired:
-            srv.kill()
-    failed = [c for c in checks if not c["pass"]]
-    with open(os.path.join(out, "gui_smoke.json"), "w") as f:
-        json.dump({"pass": not failed, "checks": checks}, f, indent=1)
-    print("%s: %d of %d checks passed" % ("PASS" if not failed else "FAIL",
-                                          len(checks) - len(failed), len(checks)))
-    return 0 if not failed else 1
+        cl = receipt["cleanup"]
+        cl["browser_session_closed"] = br.stop() if br else True
+        cl["server_stopped"] = stop_server(srv)
+        shutil.rmtree(work, ignore_errors=True)
+        cl["work_removed"] = not os.path.exists(work)
+        failed = [c for c in checks if not c["pass"]]
+        receipt["pass"] = bool(checks) and not failed and all(cl.values())
+        with open(os.path.join(out, "gui_smoke.json"), "w") as f:
+            json.dump(receipt, f, indent=1)
+        print("%s: %d of %d checks passed; report %s" % (
+            "PASS" if receipt["pass"] else "FAIL", len(checks) - len(failed), len(checks),
+            os.path.join(out, "gui_smoke.json")))
+    return 0 if receipt["pass"] else 1
 
 
 if __name__ == "__main__":

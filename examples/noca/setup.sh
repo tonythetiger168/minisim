@@ -5,18 +5,30 @@
 #   ./setup.sh                   # mmcp in the agent sandbox, project folder /work
 #   ./setup.sh host ~/proj       # mmcp on this machine, project folder ~/proj
 #
-# CLIENT=noca by default; REGISTRY=<file> writes to another registry.
+# CLIENT=<program> (default noca) is run as one program, never through a shell;
+# REGISTRY=<file> writes to another registry. Every value is passed as one
+# argument, unchanged: nothing here is parsed again as shell syntax.
 set -eu
 where=${1:-agent}
 root=${2:-/work}
 client=${CLIENT:-noca}
-reg=${REGISTRY:+--registry "$REGISTRY"}
 summary="minisim verification tools: SystemVerilog simulation (msim), lint and CDC (mlint), coverage (mcov), regressions (mregress), debug queries (mdebug), test plan scoring. JSON results with file and line."
+
 case $where in
   agent) # the stock image has no minisim: build ./Dockerfile and create the sandbox from it
-         eval "$client mcp add minisim $reg --command mmcp --execution-host agent --cwd \"$root\" --summary \"\$summary\" -- -root \"$root\"" ;;
-  host)  root=$(cd "$root" && pwd)
-         eval "$client mcp add minisim $reg --command \"\$(command -v mmcp)\" --execution-host host --cwd \"$root\" --summary \"\$summary\" -- -root \"$root\""
-         eval "$client mcp check minisim $reg" ;;
-  *) echo "usage: $0 [agent|host] [project folder]" >&2; exit 2 ;;
+         cmd=mmcp ;;
+  host)  root=$(cd -- "$root" && pwd)
+         cmd=$(command -v mmcp) || { echo "setup.sh: mmcp is not on PATH" >&2; exit 1; } ;;
+  *)     echo "usage: $0 [agent|host] [project folder]" >&2; exit 2 ;;
 esac
+
+set -- mcp add minisim
+if [ -n "${REGISTRY:-}" ]; then set -- "$@" --registry "$REGISTRY"; fi
+set -- "$@" --command "$cmd" --execution-host "$where" --cwd "$root" --summary "$summary" -- -root "$root"
+"$client" "$@"
+
+if [ "$where" = host ]; then
+  set -- mcp check minisim
+  if [ -n "${REGISTRY:-}" ]; then set -- "$@" --registry "$REGISTRY"; fi
+  "$client" "$@"
+fi
