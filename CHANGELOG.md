@@ -8,6 +8,10 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Added
+- `mbug`: GitHub and Redmine look up every failure signature of a run in
+  one listing instead of one request each (Jira already did), and each
+  issue's reproduction command and attached log come from the shortest
+  failing run of its signature instead of the first.
 - Real-number modelling: `rnm_elec` electrical nodes (voltage, current,
   conductance; Norton drivers `rnm_vsrc`, `rnm_isrc`, `rnm_rload`), the
   resistor `rnm_res`, the analog I/O pad `rnm_apad` with ESD clamps,

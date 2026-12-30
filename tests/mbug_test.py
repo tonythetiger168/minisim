@@ -357,6 +357,31 @@ def main():
     run(["regress", results, "-project", "soc", "-config", md], base_env(REDMINE_URL=serve(rm2), REDMINE_KEY="rmkey"))
     check("```sh" in rm2.issues[1]["body"], "Redmine with markdown")
 
+    # ---- Many signatures: one listing instead of one lookup each, and the
+    # reproduction command uses the shortest failing run of each signature.
+    many = os.path.join(OUT, "many")
+    os.makedirs(many, exist_ok=True)
+    runs = [{"test": f"t{k}", "seed": sd, "status": "fail", "reason": f"Error: block{'abcde'[k]} failed",
+             "seconds": secs, "log": "", "cmd": "msim x.sv"}
+            for k in range(5) for sd, secs in ((1, 9.0), (2, 0.5), (3, 4.0))]
+    with open(os.path.join(many, "results.json"), "w") as f:
+        json.dump({"simulator": "msim", "lists": ["/w/t.list"], "runs": runs}, f)
+    for name, extra in (("github", {"GITHUB_TOKEN": "ghtok"}), ("redmine", {"REDMINE_KEY": "rmkey"})):
+        st = Store()
+        url = serve(st)
+        env = base_env(**extra, **({"GITHUB_API_URL": url} if name == "github" else {"REDMINE_URL": url}))
+        args = ["regress", os.path.join(many, "results.json"), "-tracker", name, "-project", "tony/minisim"]
+        run(args, env)
+        check(len(st.issues) == 5, f"{name}: 5 signatures -> 5 issues, got {len(st.issues)}")
+        check(all("-filter '^t" in v["body"] and "-seed 2 -seeds 1" in v["body"] for v in st.issues.values()),
+              f"{name}: repro uses the shortest run (seed 2)")
+        lookups = lambda: sum(1 for m, p in st.log if m == "GET" and p.endswith(("/issues", "/issues.json")))
+        check(lookups() == 1, f"{name}: first run should look up once, did {lookups()}")
+        run(args, env)
+        check(len(st.issues) == 5 and all(len(v["comments"]) == 1 for v in st.issues.values()),
+              f"{name}: batched lookup finds the open issues")
+        check(lookups() == 2, f"{name}: second run should look up once, did {lookups() - 1}")
+
     # ---- mlint findings: one issue per rule, or per finding.
     lint = ("rtl/t.sv:5:3: warning: [L001] 't.y' is not assigned on every path of an always_comb\n"
             "rtl/t.sv:9:3: warning: [L001] 't.q' is not assigned on every path of an always_comb\n"
