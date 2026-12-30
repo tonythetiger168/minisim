@@ -60,8 +60,8 @@ exception flags in `fflags`, NaN boxing and canonical NaNs, and `mstatus.FS`
 `mstatus`, `mtvec` (direct and vectored), `mepc`, `mcause`, `mtval`, `mie`,
 `mip`, `mscratch`, `mcounteren`, `mcountinhibit`, the cycle, time and
 instret counters, `mhartid`, physical memory protection (16 entries, 4-byte grain: OFF, TOR,
-NA4 and NAPOT, locked entries, MPRV), and the Sdtrig CSRs reporting no
-triggers. One instruction per cycle; WFI sleeps
+NA4 and NAPOT, locked entries, MPRV), and Sdtrig (four address triggers,
+see [Debugging](#debugging)). One instruction per cycle; WFI sleeps
 until an interrupt is pending. Misaligned loads and stores are done, not
 trapped.
 
@@ -120,6 +120,30 @@ so CBO.ZERO works in every mode; CBCFE and CBIE are 0, so the others are
 machine-mode only. Accessed and dirty bits follow Svade: a page whose A bit is clear,
 or a store to a page whose D bit is clear, faults and the supervisor sets
 them, as spike and QEMU do by default. The page walk is checked by PMP.
+
+**Hypervisor (H).** RV64 harts have the H extension 1.0 (`misa.H`), as
+XiangShan's default configuration does: HS, VS and VU modes; `hstatus`
+(SPV, SPVP, GVA, HU, VTVM, VTW, VTSR; VSXL 64), `hedeleg`, `hideleg`,
+`hie`, `hip`, `hvip`, `hcounteren`, `htimedelta`, `htval`, `htinst`,
+`henvcfg` (PBMTE), `hgatp`, the VS CSRs (`vsstatus`, `vsie`, `vstvec`,
+`vsscratch`, `vsepc`, `vscause`, `vstval`, `vsip`, `vsatp`), `mtval2`,
+`mtinst`, and `mstatus.MPV` and `GVA`. Two-stage translation: the VS stage
+under `vsatp` (Sv39, Sv48, Sv57) and the G stage under `hgatp` (Sv39x4,
+Sv48x4, Sv57x4; every G-stage access is a user one); each VS-stage
+page-table read goes through the G stage too. A G-stage refusal is a
+guest-page fault (causes 20, 21, 23) with the guest physical address >> 2
+in `htval` or `mtval2`, and `htinst` / `mtinst` 0x3000 when the access was
+the implicit page-table read (0 otherwise). In V=1 the supervisor CSRs are
+the VS ones; H and VS CSRs, SRET with VTSR, WFI with VTW, SFENCE.VMA with
+VTVM, HFENCE and HLV/HSV are virtual-instruction faults (cause 22); ECALL
+from VS is cause 10; VS interrupts (from `hvip`) delegated with `hideleg`
+reach the guest as supervisor ones. HLV, HLVX and HSV from M or HS (and U
+with `hstatus.HU`) translate as `hstatus.SPVP` says, and so do M-mode
+loads and stores with `mstatus.MPRV` and `MPV`. No VMIDs (`hgatp.VMID`
+reads 0) and no guest external interrupts (GEILEN 0). Code in V=1 runs in
+the interpreter, not the translator; SFENCE.VMA in VS and HFENCE empty the
+whole translation cache. RV32 harts and `libmvplat_ref.so`'s profiles
+(NutShell, Rocket Chip) have no H.
 The PLIC has two contexts per hart, as QEMU's `virt` does: context 2*h*
 interrupts hart *h* in machine mode (MEIP) and 2*h*+1 in supervisor mode
 (SEIP).
@@ -1442,7 +1466,7 @@ checkpoints.
   9p, input or sound devices yet, 3D GPU only through gfxstream (no virgl or Venus renderer), no console multiport, and no indirect descriptors, `EVENT_IDX`, checksum or segmentation
   offload, or multiqueue. Disk images are raw (no qcow2). The `user` network
   answers ARP and ping only; there is no NAT to the host or a TAP back end.
-- No hardware triggers, no Smepmp (`mseccfg`).
+- No Smepmp (`mseccfg`). H: no VMIDs, no guest external interrupts (GEILEN 0), RV64 only.
 - One instruction per cycle unless `-cpumodel xj-e2` (the Xianji-E2 cores,
   RISC-V) or `-cpumodel a53` / `a35` / `a7` (Arm); no timing model of other
   cores. `-cpumodel` does not go with `-mt`.
