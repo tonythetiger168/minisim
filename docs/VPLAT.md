@@ -456,9 +456,35 @@ CoreMark/MHz under a53 and 3.03 under a35, in the range published for these
 cores. A 2-core Ubuntu 6.8 kernel boots to a shell under `-cpumodel a53` in
 about 47 s (about 13 MIPS).
 
-Not yet: AArch32 (the 32-bit state these cores also have, and the a7, an
-Armv7-A core, which needs it), EL2 and EL3, the PMU (PMCCNTR), and the
-optional Cryptographic Extension.
+**AArch32 at EL0.** With `-cpu a53` or `a35` an AArch64 kernel can run
+32-bit programs: ID_AA64PFR0_EL1 says EL0 has AArch32, and an ERET to an
+SPSR with M = 0x10 enters it. mvplat then runs A32 and T32
+(`src/vp/a32.inc`): the whole base instruction set of EL0 (data processing,
+multiply and divide, saturating, packing and parallel instructions, loads
+and stores of every form, exclusives and load-acquire / store-release,
+LDM/STM, branches and interworking, IT blocks, TBB/TBH, CBZ, CRC32), the
+EL0 CP15 registers (TPIDRURO, TPIDRURW, CNTFRQ, CNTVCT, CNTPCT, the CP15
+barriers when SCTLR_EL1.CP15BEN allows them), VFPv4 with 32 D registers and
+Advanced SIMD with the Armv8 additions (VSEL, VMAXNM, VRINT, VCVTA ...;
+`src/vp/a32simd.inc`, on the same FpCore as A64, with the standard FPSCR
+value for Advanced SIMD). The registers are the AArch64 ones (R0-R14 in
+X0-X14, D<2n>/D<2n+1> in V<n>, FPSCR in FPSR and FPCR); an exception from
+AArch32 goes to VBAR_EL1 + 0x600 with the AArch32 CPSR in SPSR_EL1 and the
+syndrome's IL bit clear for a 16-bit T32 instruction. The AArch32 ID
+registers (ID_PFR0 ... MVFR2) describe that, so the kernel's compat hwcaps
+are `half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt lpae
+evtstrm crc32`. Ubuntu's armhf BusyBox runs under the Ubuntu arm64 kernel
+(signals included), and `tests/vplat/a32/difftest32.sh` checks random A32
+and T32 blocks (integer, VFP, Advanced SIMD, loads and stores) register by
+register against qemu-arm, run as a separate program. With `-cpumodel`,
+32-bit code is timed as plain single-cycle instructions for now (its own
+front end comes with the a7 model). The default processor (no `-cpu`) stays
+AArch64-only at EL0. Big-endian data (SETEND) is UNDEFINED, as
+SCTLR_EL1.SED makes it.
+
+Not yet: the a7 (an Armv7-A core: AArch32 at EL1 too, its MMU and
+exceptions), EL2 and EL3, the PMU (PMCCNTR), and the optional Cryptographic
+Extension.
 
 ## Booting an operating system
 
@@ -935,7 +961,8 @@ core: `MIDR_EL1` has implementer 0. It implements Armv8.0-A at EL0 and EL1:
   turns on its own tag checks when it sees MTE, and boots about 1.9 times
   slower (`kasan=off` avoids that and keeps MTE for user space). Not yet:
   SME2.1 and later, FEAT_MTE4 and the other MTE additions, the crypto
-  extensions, PAN and the rest of Armv8.1, and AArch32.
+  extensions, PAN and the rest of Armv8.1, and AArch32 (there with
+  `-cpu a53` or `a35`, at EL0: see the Arm core models).
 - **Exceptions.** Synchronous exceptions with ESR_EL1, FAR_EL1 and ELR_EL1,
   IRQs, SP_EL0/SP_EL1 selection, EL0 traps of system registers. HVC and SMC
   from EL1 go to a built-in firmware with PSCI 1.1 (`CPU_ON`, `CPU_OFF`,
