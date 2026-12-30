@@ -8,10 +8,8 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Added
-- `mbug`: GitHub and Redmine look up every failure signature of a run in
-  one listing instead of one request each (Jira already did), and each
-  issue's reproduction command and attached log come from the shortest
-  failing run of its signature instead of the first.
+- mvplat: the hypervisor extension H on RV64 harts (HS, VS and VU modes, the H and VS CSRs, two-stage translation with Sv39x4/Sv48x4/Sv57x4 G stage, guest-page faults with htval/mtval2 and htinst/mtinst, virtual-instruction faults, HLV/HLVX/HSV, HFENCE, VS interrupts through hvip and hideleg), as XiangShan's default configuration has; `tests/vplat/hyp.c` (docs/VPLAT.md).
+- `mvplat -cpu a7` and `-cpumodel a7`: a model of in-order Armv7-A cores of that class (AArch32 at PL0 and PL1): the processor modes and banked registers, AArch32 exceptions and their returns, CP15 at PL1, the short-descriptor and LPAE translation with their fault codes, FPEXC / CPACR gating of VFPv4-D32 and Advanced SIMD; Armv8-only AArch32 instructions are UNDEFINED. 32-bit Arm ELFs and Linux zImages choose it by themselves. Ubuntu's armhf kernel boots to a BusyBox shell (2 processors, and 4 with `-mt`); random Armv7-A blocks match `qemu-arm -cpu cortex-a7`. The cycle model gets an A32 / T32 front end (`src/vp/a32timing.hpp`), which also times 32-bit code on a53 / a35. Fixed: MSR (immediate) in A32 was not decoded (docs/VPLAT.md).
 - mvplat: Sdtrig address triggers on RISC-V (four per hart, mcontrol and mcontrol6 on fetch, load, store and AMO addresses, raising breakpoint exceptions; `tcontrol.MTE` in M mode). `libmvplat_ref.so` now matches Spike as DiffTest's Rocket Chip reference on all 134 RV64 riscv-tests: Rocket's writable misa (M, A, F, D, C; without C, jumps to an address not 4-byte aligned trap and xepc bit 1 reads 0), its medeleg and its mtval for misaligned jumps; the test driver raises the interrupts a design would take.
 - mvplat AArch32 at EL0 on `-cpu a53|a35`: 32-bit A32 and T32 programs under an AArch64 kernel, with VFPv4 (D32) and Advanced SIMD, the EL0 CP15 registers and the AArch32 ID registers (compat hwcaps `half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt lpae`). Ubuntu's armhf BusyBox runs under the Ubuntu arm64 kernel; random A32 and T32 blocks match qemu-arm register by register (`tests/vplat/a32/difftest32.sh`) (docs/VPLAT.md).
 - `mvplat -cpu a53|a35` and `-cpumodel a53|a35`: instruction-level and cycle-level models of in-order Armv8.0-A cores of that class for AArch64 platforms. `-cpu` gives the Armv8.0-A ID registers (own MIDR, implementer 0), the cache ID registers and UNDEFINED for later instructions (hint-space PAuth/BTI stay NOPs); `-cpumodel` times every instruction on the xj-e2 engine with an A64 front end and numbers from the public TRMs and LLVM's A53 scheduling model (3.40 CoreMark/MHz on a53, 3.03 on a35). The engine gains a second-level TLB, a separate L1 I geometry, and decoded instructions from other front ends (docs/VPLAT.md).
@@ -26,6 +24,11 @@ Spec references are IEEE 1800-2023 clauses.
   runs once; at the first `$save` msim forks one run per line
   (`DIR [-seed N] [+plusarg ...]`), each going on from that state in
   memory with no replay; `-fork-jobs N` at a time (docs/CHECKPOINT.md).
+- msim and simv: failure snapshots, always on. The run forks a copy of
+  itself every 10 s of wall time and keeps the last two; when it fails,
+  the newest replays to the failure into `msim_fail_<time>.vcd` and
+  `.log`. C models use `include/msim_snapshot.h` (`msim_snapshot_now`,
+  `msim_in_replay`, `msim_fail`).
 - `mregress -compile` builds once per design instead of once per test:
   tests that differ only in run-time plusargs (`+UVM_TESTNAME=...`) share
   one simv, as the seeds of a test already did. Defines, include
@@ -34,10 +37,32 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under
   `share/minisim/rnm`; docs/RNM.md, tests/rnm run interpreted and compiled.
+- `mregress -runs FILE`: run only the runs a coverage ranking kept. A line
+  is a test name, `NAME SEED`, or a run path as `mcov rank -o` writes
+  (`regress.d/runs/NAME_sSEED/cov.json`, seed kept); `mplan rank -keep`
+  lists work as they are. It fails closed: a line naming no test, or a file
+  that selects nothing, stops with status 2 before anything runs.
+  results.json records the selection (expected, executed, skipped, every
+  run) as not a full regression, and a full record in the same directory is
+  kept as results.full.json / cov.full.json.
+- `mregress -cov` merges only the runs of this regression into cov.json, and
+  removes a run's old database before it runs, so run directories left by an
+  earlier regression in the same `-o` (another selection, an older design) no
+  longer count. Two tests whose run directories would be one (`a/b` and
+  `a_b`) are refused. The merged cov.json, cov.json.cnt and
+  cov_html from an earlier regression are removed first; results.json gets
+  a `coverage` record (complete, incomplete or failed; runs expected,
+  databases written, the runs that wrote none). Coverage that is not
+  complete makes the exit status 1, and a failed merge or report, or no
+  database at all, leaves no merged coverage behind.
 - `mvplat -cpumodel xj-e2`: a cycle-accurate timing model of the Xianji-E2 cores (6-stage in-order dual issue, gshare/BTB/RAS, ITLB/DTLB, L1 I/D, a shared inclusive L2 with a directory, AXI4 memory) for RISC-V harts. Up to 8 cores run in the order of their cycles, the same every run; `mcycle` and `mtime` follow the model. `-cpumodel-from N` times only after N instructions, `-cpumodel-stats FILE` writes per-core counts. A 4-core Ubuntu kernel boots to `/init` under the model in about 40 s (docs/VPLAT.md).
 - `msim -cov DB` also writes `DB.cnt`, the run's counts as binary words with a digest of the coverage layout. `mcov` decodes the JSON of only the first run of each layout and adds the other runs' counts word by word: merging 400 runs of a 100k-item design went from 29 s to 1.3 s on one core (6.3 s to 0.9 s on four), with the same merged database byte for byte. A counts file older than its database is ignored; JSON stays the database format.
 
 ### Changed
+- `mbug`: GitHub and Redmine look up every failure signature of a run in
+  one listing instead of one request each (Jira already did), and each
+  issue's reproduction command and attached log come from the shortest
+  failing run of its signature instead of the first.
 - mlint is faster on large designs: OpenTitan's top_earlgrey lints in 15 s on four threads (was 25.7 s) and 24.5 s on one (was 46.8 s), with the same findings. The formal-assisted checks find reachable register values incrementally (8.9 s to 2.3 s); the CDC checker merges sorted source lists instead of sorting them and finds each clock net's domain once (7.7 s to 3.9 s).
 - mlint, mdft and mdebug read a command line as msim does: one compilation unit for all files (3.12.1) and names usable before their declaration, so an msim file list works unchanged (`--single-unit=false`, `--allow-use-before-declare=false` turn these off).
 
@@ -48,6 +73,15 @@ Spec references are IEEE 1800-2023 clauses.
 - A `fork ... join_none` in a loop body again sees its own pass's automatic class handle, string or real (0.1.1 regression: every process saw the last pass's handle), and now also its own unpacked struct (9.3.2, 6.21, `9.3.2-fork-loop-automatic-types`).
 - msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
 - mlint CDC/RDC: a combinational loop between whole signals gave findings that changed with `-threads` (on OpenTitan, 24,052 with one thread and 24,885 with four). Each loop is now one strongly connected component whose signals share all its sources, the same at every thread count.
+
+### Changed
+- `msim -compile` with `-vcd` / `-fst` writes waveforms faster: the wire
+  substitution of plain copies (port connections, `assign a = b`) now runs
+  with a waveform too, and each copy is declared as an alias of its source
+  (one FST handle / one VCD identifier), so a change is written once. On a
+  16-core generated SoC over 200,000 cycles: FST 4.6 s to 2.6 s, VCD 3.6 s to
+  2.4 s and 1.23 GB to 0.80 GB. The waves are the same signal by signal; the
+  early values are now those the compiled design computes without a dump.
 
 ## [0.1.1] - 2026-12-11
 

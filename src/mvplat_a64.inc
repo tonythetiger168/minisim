@@ -27,6 +27,19 @@ bool a64File(const std::string& path) {
     return in.gcount() >= 60 && !memcmp(h + 56, "ARM\x64", 4);
 }
 
+// Is this file a 32-bit Arm program: an ELF for machine 40, or a Linux ARM
+// zImage (the magic 0x016f2818 at offset 0x24)? It runs on the a7.
+bool arm32File(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    uint8_t h[64] = {};
+    in.read((char*)h, sizeof h);
+    if (in.gcount() < 0x28) return false;
+    if (!memcmp(h, "\x7f" "ELF", 4)) return h[4] == 1 && (h[18] | h[19] << 8) == 40;
+    uint32_t magic;
+    memcpy(&magic, h + 0x24, 4);
+    return magic == 0x016f2818;
+}
+
 struct A64Board {
     a64::Machine m;
     uint64_t gicBase = 0, gicRedist = 0;
@@ -55,14 +68,19 @@ void buildA64(A64Board& b, const json::Value& pl, const fs::path& dir, const Opt
     // (and, unless -cpu says otherwise, the core of the same name)
     std::string spec = o.cpuModel, model = spec.substr(0, spec.find(','));
     std::string core = !o.cpu.empty() ? o.cpu : pl.get("cpu") ? pl.get("cpu")->str() : "";
-    if (core.empty() && (model == "a53" || model == "a35")) core = model;
+    if (core.empty() && (model == "a53" || model == "a35" || model == "a7")) core = model;
+    const std::string prog = !o.elf.empty() ? o.elf : o.kernel;
+    const bool arm32 = !prog.empty() && arm32File(prog);
+    if (core.empty() && (arm32 || (pl.get("arch") && pl.get("arch")->str() == "arm"))) core = "a7";
     if (!core.empty() && core != "default" && !m.setCore(core))
-        throw std::runtime_error("-cpu: no AArch64 processor '" + core + "' (there are a53 and a35)");
+        throw std::runtime_error("-cpu: no Arm processor '" + core + "' (there are a53, a35 and a7)");
+    if (arm32 && m.core_ != 3) throw std::runtime_error(prog + " is a 32-bit Arm program: it runs on -cpu a7");
+    if (!arm32 && !prog.empty() && m.core_ == 3) throw std::runtime_error("-cpu a7 is a 32-bit (Armv7-A) processor: " + prog + " is not a 32-bit Arm program");
     if (pl.get("midr")) m.midr_ = pl.get("midr")->u64();
     if (!spec.empty()) {
-        if (model == "xj-e2") throw std::runtime_error("-cpumodel xj-e2 is a RISC-V model; this platform is AArch64 (a53, a35)");
+        if (model == "xj-e2") throw std::runtime_error("-cpumodel xj-e2 is a RISC-V model; this platform is Arm (a53, a35, a7)");
         m.cpuModel = std::make_unique<XjE2>();
-        if (!armCoreConfig(model, m.cpuModel->cfg)) throw std::runtime_error("-cpumodel: no AArch64 model '" + model + "' (there are a53 and a35)");
+        if (!armCoreConfig(model, m.cpuModel->cfg)) throw std::runtime_error("-cpumodel: no Arm model '" + model + "' (there are a53, a35 and a7)");
         m.cpuModel->name = model;
         for (size_t c = spec.find(','); c != std::string::npos;) {
             size_t e = spec.find(',', c + 1);
@@ -238,8 +256,9 @@ std::vector<uint8_t> a64DeviceTree(A64Board& b, const std::string& bootargs, uin
     f.begin("");
     f.propU32("#address-cells", {2});
     f.propU32("#size-cells", {2});
-    f.propStr("compatible", {"minisim,mvplat-arm64"});
-    f.propStr("model", {"minisim mvplat (AArch64)"});
+    const bool v7 = m.core_ == 3;
+    f.propStr("compatible", {v7 ? "minisim,mvplat-arm" : "minisim,mvplat-arm64"});
+    f.propStr("model", {v7 ? "minisim mvplat (Armv7-A)" : "minisim mvplat (AArch64)"});
     f.propU32("interrupt-parent", {GIC});
 
     f.begin("psci");
@@ -253,7 +272,7 @@ std::vector<uint8_t> a64DeviceTree(A64Board& b, const std::string& bootargs, uin
     for (auto& c : m.cpus) {
         f.begin("cpu@" + std::to_string(c->id));
         f.propStr("device_type", {"cpu"});
-        f.propStr("compatible", {"arm,armv8"});
+        f.propStr("compatible", {v7 ? "arm,armv7" : "arm,armv8"});
         f.propU32("reg", {c->id});
         f.propStr("enable-method", {"psci"});
         f.end();
@@ -261,7 +280,7 @@ std::vector<uint8_t> a64DeviceTree(A64Board& b, const std::string& bootargs, uin
     f.end();
 
     f.begin("timer");
-    f.propStr("compatible", {"arm,armv8-timer"});
+    f.propStr("compatible", {v7 ? "arm,armv7-timer" : "arm,armv8-timer"});
     f.propU32("interrupts", {1, 13, 4, 1, 14, 4, 1, 11, 4, 1, 10, 4});
     f.propEmpty("always-on");
     f.end();
@@ -391,8 +410,9 @@ int runA64(const Options& o, const std::string& text, const fs::path& dir) {
     uint64_t dtbAddr = 0;
     auto placeDtb = [&](uint64_t above) {
         // the device tree at the top of the first RAM, the initrd below it
+        // (on the a7, within the first 256 MiB: in the kernel's low memory)
         std::vector<uint8_t> probe = a64DeviceTree(b, o.append, 1, initrd.empty() ? 0 : 1, rngSeed(o));
-        const uint64_t end = ram->base + std::min<uint64_t>(ram->size, 0x40000000ull);
+        const uint64_t end = ram->base + std::min<uint64_t>(ram->size, m.core_ == 3 ? 0x10000000ull : 0x40000000ull);
         dtbAddr = (end - probe.size() - 64) & ~0xfffull;
         uint64_t is = 0, ie = 0;
         if (!initrd.empty()) {
@@ -413,7 +433,31 @@ int runA64(const Options& o, const std::string& text, const fs::path& dir) {
         throw std::runtime_error("no program");
     }
     std::vector<uint8_t> f = readFile(prog);
-    if (f.size() >= 4 && !memcmp(f.data(), "\x7f" "ELF", 4)) {
+    if (m.core_ == 3) {
+        // a 32-bit Arm program on the a7: an ELF, or a Linux zImage at the
+        // RAM's base + 0x8000 (Documentation/arch/arm/booting.rst: SVC
+        // mode, the MMU off, r0 0, r1 the machine type (~0: a device tree),
+        // r2 the device tree)
+        uint64_t entry;
+        if (f.size() >= 4 && !memcmp(f.data(), "\x7f" "ELF", 4)) {
+            Elf e = readElf(prog);
+            uint64_t top = ram->base;
+            for (auto& s : e.segs) { pokeA64(m, s.addr, s.data.data(), s.data.size()); top = std::max(top, s.addr + s.data.size()); }
+            placeDtb(top);
+            entry = e.entry;
+        } else {
+            const uint64_t load = ram->base + 0x8000;
+            pokeA64(m, load, f.data(), f.size());
+            placeDtb(load + 4 * f.size());  // (room for the kernel it unpacks)
+            entry = load;
+        }
+        for (auto& c : m.cpus) { c->aa32el1 = true; c->a32 = true; c->sctlr = 0x00c50078; }
+        m.reset32(c0, (uint32_t)entry);
+        c0.x[0] = 0;
+        c0.x[1] = 0xffffffffu;
+        c0.x[2] = (uint32_t)dtbAddr;
+        c0.off = false;
+    } else if (f.size() >= 4 && !memcmp(f.data(), "\x7f" "ELF", 4)) {
         Elf e = readElf(prog);
         uint64_t top = ram->base;
         for (auto& s : e.segs) { pokeA64(m, s.addr, s.data.data(), s.data.size()); top = std::max(top, s.addr + s.data.size()); }
@@ -431,14 +475,16 @@ int runA64(const Options& o, const std::string& text, const fs::path& dir) {
         placeDtb(load + std::max<uint64_t>(imageSize, f.size()));
         c0.pc = load;
     }
-    c0.x[0] = dtbAddr;
-    c0.off = false;
+    if (m.core_ != 3) {
+        c0.x[0] = dtbAddr;
+        c0.off = false;
+    }
     m.program = prog;
     if (g_ext) g_ext->prepareA64(m);
     if (m.profile)
         for (auto& c : m.cpus) c->prof = std::make_unique<a64::Prof>();
     if (o.map) {
-        std::cout << "mvplat: " << m.cpus.size() << " AArch64 processor" << (m.cpus.size() == 1 ? "" : "s") << ", "
+        std::cout << "mvplat: " << m.cpus.size() << (m.core_ == 3 ? " Armv7-A processor" : " AArch64 processor") << (m.cpus.size() == 1 ? "" : "s") << ", "
                   << 1e6 / (double)m.cyclePs_ << " MHz\n";
         for (auto& d : m.bus.devices()) {
             char buf[160];
