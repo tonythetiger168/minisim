@@ -306,9 +306,31 @@ struct Hart {
     // CSRs are then illegal, as on the DiffTest references for Rocket Chip
     // and NutShell, and user and supervisor accesses are not checked).
     unsigned pmpEntries = 16;
+    // misa bits software may clear and set again (0: misa is read-only).
+    // Rocket Chip lets M, A, F, D and C go; a cleared extension's
+    // instructions are illegal, and without C jumps to an address that is
+    // not 4-byte aligned raise instruction-address-misaligned.
+    uint64_t misaWritable = 0;
+    // medeleg bits that can be set (besides bit 0, which is writable only
+    // while C is off, since the exception cannot happen with C).
+    uint32_t medelegMask = 0xb3fe;
+    // mtval of instruction-address-misaligned: the target (false: 0, as Rocket Chip has it).
+    bool misalignFetchTval = true;
     // Misaligned loads and stores raise address-misaligned (causes 4 and 6)
     // instead of being done, as on cores that leave them to software.
     bool alignTrap = false;
+    // Sdtrig: address triggers (mcontrol, type 2, and mcontrol6, type 6)
+    // that raise a breakpoint exception on an instruction fetch, load or
+    // store. 0: none (tselect reads 0, tinfo says "no trigger", tcontrol is
+    // illegal), as on the DiffTest references for Rocket Chip and NutShell.
+    static constexpr unsigned MAX_TRIGGERS = 4;
+    unsigned triggers = MAX_TRIGGERS;
+    // tdata1 kept in RV64's layout (type in bits 63:60; RV32 shows it in 31:28)
+    uint64_t tdata1[MAX_TRIGGERS] = {15ull << 60, 15ull << 60, 15ull << 60, 15ull << 60};
+    uint64_t tdata2[MAX_TRIGGERS] = {};
+    unsigned tsel = 0;
+    uint8_t tcontrol = 0;    // mte (bit 3), mpte (bit 7)
+    bool trigArmed = false;  // some trigger can fire
     // mvendorid, marchid and mimpid (0: not implemented).
     uint64_t vendorId = 0, archId = 0, implId = 0;
     bool skipBp = false;    // resume over the breakpoint at pc

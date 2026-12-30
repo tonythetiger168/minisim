@@ -90,7 +90,15 @@ struct Ref {
         h->refMode = true;
         h->pmpEntries = 0;  // as the DiffTest references for both (CONFIG_PMP_NUM 0)
         h->alignTrap = true;  // both leave misaligned accesses to software
-        if (fp) { h->archId = 1; h->implId = 0x20181004; }  // Rocket Chip's marchid and mimpid
+        h->triggers = 0;  // CONFIG_TRIGGER_NUM 0 on both
+        if (fp) {  // Rocket Chip, as its DiffTest reference has it
+            h->archId = 1;
+            h->implId = 0x20181004;
+            h->misaWritable = MISA_M | MISA_A | MISA_F | MISA_D | MISA_C;
+            h->misalignFetchTval = false;  // Rocket writes 0 to mtval for a misaligned target
+            // no delegation of access faults (instruction, load, store)
+            h->medelegMask &= ~((1u << 1) | (1u << 5) | (1u << 7));
+        }
         h->misa = MISA_I | MISA_M | MISA_A | MISA_C | MISA_S | MISA_U | (fp ? MISA_F | MISA_D : 0);
         // addiw t0, zero, 1; slli t0, t0, 31; jr t0
         const uint32_t stub[] = {0x0010029bu, 0x01f29293u, 0x00028067u};
@@ -138,8 +146,8 @@ struct Ref {
         c.priv = h->priv;
         c.mstatus = csrr(0x300);
         c.sstatus = csrr(0x100);
-        c.mepc = h->mepc;
-        c.sepc = h->sepc;
+        c.mepc = vp::Machine::epcRead(*h, h->mepc);  // as software reads it (bit 1 is 0 without C)
+        c.sepc = vp::Machine::epcRead(*h, h->sepc);
         c.mtval = h->mtval;
         c.stval = h->stval;
         c.mtvec = h->mtvec;
