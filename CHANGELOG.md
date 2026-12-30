@@ -23,8 +23,10 @@ Spec references are IEEE 1800-2023 clauses.
   quarter of the budget (at least one run) explores the tests estimated
   saturated. It prints the uncovered items and features and the runs so far
   against the runs planned, writes `TEST SEED` lines (`-next-file`, default
-  `next.runs`) for `mregress -runs`, and exits 1 without a file when it
-  plans no run. The runs are extra seeds on top of the full regression,
+  `next.runs`, written whole, first line saying when and from which
+  results) for `mregress -runs`. The last plan moves to `next.runs.prev`;
+  when it plans no run it exits 1 and leaves no `next.runs`, so an old
+  plan cannot be run by mistake. The runs are extra seeds on top of the full regression,
   never a replacement for it.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).

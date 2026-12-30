@@ -1896,11 +1896,21 @@ def cmd_rank(a):
         rows, runs, info = next_runs(pts, a.next, a.by, plan, data)
         print(f"\nnext {a.next} runs, by what another seed of each test may add:")
         print_next(rows, runs, a.next, info)
+        # The last plan is kept as <file>.prev and never stays the active
+        # one: when this round plans nothing there is no <file> at all, so
+        # a later mregress -runs <file> stops instead of running old runs.
+        if os.path.exists(a.next_file):
+            os.replace(a.next_file, a.next_file + ".prev")
         if not runs:
             # No empty run list: an empty selection must not read as done.
             return 1
-        with open(a.next_file, "w", encoding="utf-8") as f:
-            f.write("".join(f"{t} {s}\n" for t, s in runs))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        head = (f"# mplan rank -next {a.next}: {len(runs)} run(s) planned {stamp} from "
+                + " ".join(os.path.abspath(r) for r in (a.results or [])) + "\n")
+        tmp = f"{a.next_file}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(head + "".join(f"{t} {s}\n" for t, s in runs))
+        os.replace(tmp, a.next_file)   # whole or not at all
         print(f"mplan: {a.next_file}: run them with mregress LIST -runs {a.next_file} "
               "(extra seeds on top of the full regression, never instead of it)")
     return 0

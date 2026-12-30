@@ -210,8 +210,11 @@ run time instead, which gives the cheapest way to the same coverage.
   per run. It prints the uncovered items (and, with a plan, the features
   still open) and the runs so far against the runs planned, and writes
   `TEST SEED` lines to `-next-file` (default `next.runs`) for
-  `mregress tests.list -runs next.runs`. When it plans no run it writes no
-  file and exits 1: an empty plan of runs is not a pass. These runs are
+  `mregress tests.list -runs next.runs`, written whole (a temporary file
+  renamed into place) with a first comment line saying when and from which
+  results. The last plan moves to `next.runs.prev` first. When it plans no
+  run it writes no file and exits 1, so no old plan stays active: an empty
+  plan of runs is not a pass, and `mregress -runs next.runs` then stops. These runs are
   extra seeds on top of the full regression and its fixed-seed tests; they
   never stand in for it, and the plan's goals and gates still decide
   signoff. In a test with one saturated and one open covergroup test (4

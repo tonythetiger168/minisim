@@ -226,20 +226,25 @@ execute_process(COMMAND ${MPLAN} rank -results ${OUT}/seeds -next 4 -next-file $
 expect("rank -next" ${rc} 0 "${out}" "\neasy +3 +0 +0.00 +[0-9.]+ +1 +1\n" "uncovered: [0-9]+ of [0-9]+ items"
        "runs so far 6, planned 4 of 4: 3 by estimate, 1 exploring the 1 test\\(s\\) estimated saturated")
 file(READ ${OUT}/next.runs nxt)
-if(NOT nxt STREQUAL "hard 4\nhard 5\nhard 6\neasy 7\n")
+if(NOT nxt MATCHES "^# mplan rank -next 4: 4 run\\(s\\) planned [0-9T:Z-]+ from [^\n]*/seeds\nhard 4\nhard 5\nhard 6\neasy 7\n$")
   message(FATAL_ERROR "rank -next wrote:\n${nxt}")
 endif()
 # The planned runs go through mregress -runs as a selection.
 execute_process(COMMAND ${MREGRESS} ${SRC}/tests/plan/seeds.list -exe ${MSIM} -o ${OUT}/seeds2 -cov -runs ${OUT}/next.runs -q
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
 expect("mregress -runs next.runs" ${rc} 0 "${out}" "4 passed, 0 failed" "a selection of 4 run\\(s\\)")
-# A plan whose features are all covered aims no seed: no file, status 1
-# (an empty plan of runs is not a pass).
+# A plan whose features are all covered aims no seed: status 1, and the
+# last plan (still in next.runs from above) moves to next.runs.prev, so no
+# old selection stays active: mregress -runs next.runs then stops.
 file(WRITE ${OUT}/easy.mplan "plan s \"s\"\n  feature easy \"easy bins\"\n    cover cg_tb.cg_easy\n")
-execute_process(COMMAND ${MPLAN} rank ${OUT}/easy.mplan -results ${OUT}/seeds -next 4 -next-file ${OUT}/none.runs
+execute_process(COMMAND ${MPLAN} rank ${OUT}/easy.mplan -results ${OUT}/seeds -next 4 -next-file ${OUT}/next.runs
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
 expect("rank -next, nothing left in the plan" ${rc} 1 "${out}" "every item of the plan's features is covered"
        "no run planned; this is not a pass")
-if(EXISTS ${OUT}/none.runs)
-  message(FATAL_ERROR "rank -next wrote an empty run list")
+file(READ ${OUT}/next.runs.prev prev)
+if(EXISTS ${OUT}/next.runs OR NOT prev MATCHES "\nhard 4\nhard 5\nhard 6\neasy 7\n$")
+  message(FATAL_ERROR "rank -next left an active run list, or lost the last one:\n${prev}")
 endif()
+execute_process(COMMAND ${MREGRESS} ${SRC}/tests/plan/seeds.list -exe ${MSIM} -o ${OUT}/seeds3 -runs ${OUT}/next.runs -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+expect("mregress -runs after a round with no plan" ${rc} 2 "${out}" "No such file")
