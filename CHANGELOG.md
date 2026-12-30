@@ -14,6 +14,10 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
+- msim `-fork-runs FILE`: the shared start of a regression (reset, boot)
+  runs once; at the first `$save` msim forks one run per line
+  (`DIR [-seed N] [+plusarg ...]`), each going on from that state in
+  memory with no replay; `-fork-jobs N` at a time (docs/CHECKPOINT.md).
 - Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under
