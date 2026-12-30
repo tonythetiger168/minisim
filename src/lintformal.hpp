@@ -27,6 +27,7 @@
 #include <functional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <optional>
 
 #include "lintir.hpp"
@@ -182,6 +183,9 @@ struct Solver {
     const Symbol& scope;
     bool params = false;  // the last question read a parameter, here or in a cone
     FirstCache* cache = nullptr;
+    // Semi-naive questions: for each register, how many of its values were
+    // known the last time this question was asked (see search below).
+    const std::unordered_map<const ValueSymbol*, size_t>* since = nullptr;
 
     bool dry = false;  // only check the size, as if every register could take every value
     unsigned slack = 0;  // ...allowing this many more bits, since registers usually take fewer
@@ -276,6 +280,22 @@ struct Solver {
             mainComp = parts.back();
             parts.pop_back();
         }
+        // The part each derived net belongs to (-1: no signal, a constant).
+        std::vector<int> derivedComp(cone.derived.size(), -1);
+        for (size_t i = 0; i < cone.derived.size(); i++) {
+            std::vector<int> ls = leavesOf([&](Support& su) { support(*cone.derived[i].second, su); });
+            if (!ls.empty()) derivedComp[i] = find(ls[0]);
+        }
+        // A new value outside the main part can change whether the other
+        // parts hold, and so every answer: then the whole search again.
+        bool otherNew = false;
+        if (since)
+            for (size_t i = 0; i < L; i++) {
+                auto& l = cone.leaves[i];
+                if (!l.dom || find((int)i) == mainComp) continue;
+                auto it = since->find(l.sym);
+                if (it == since->end() || it->second < l.dom->size()) otherNew = true;
+            }
         auto inPart = [&](int part, const std::vector<int>& ls) {
             if (ls.empty()) return part == mainComp;   // a constant condition goes with the question
             return find(ls[0]) == part;
@@ -353,31 +373,99 @@ struct Solver {
             }
             std::vector<uint64_t> idx(mine.size(), 0);
             long long hits = 0;
+            auto evalDerived = [&](size_t i) {
+                ConstantValue cv = cone.derived[i].second->eval(ctx);
+                if (cv.bad()) return false;
+                const Type& t = cone.derived[i].first->getType();
+                *dslot[i] = cv.convertToInt(t.getBitWidth(), t.isSigned(), false);
+                return true;
+            };
+            // Nets made only of other parts' signals keep one value here:
+            // computed once, not for every combination.
+            std::vector<size_t> ownDerived;
+            for (size_t i = 0; i < cone.derived.size(); i++) {
+                if (derivedComp[i] == part || (derivedComp[i] < 0 && part == mainComp)) ownDerived.push_back(i);
+                else if (!evalDerived(i)) return -1;
+            }
+            // One combination, already in the slots: 0 go on, 1 stop, -1 error.
+            auto step = [&]() -> int {
+                for (size_t i : ownDerived)
+                    if (!evalDerived(i)) return -1;
+                for (const Cond* cd : mineConds) {
+                    int h = holds(*cd, ctx);
+                    if (h < 0) return -1;
+                    if (!h) return 0;
+                }
+                hits++;
+                return hit() ? 0 : 1;
+            };
+            // Semi-naive: only the combinations with at least one value that is
+            // new since the last time this question was asked (`since`: how
+            // many values of each register were there then). The rest were
+            // all seen then, with the same answers.
+            bool semi = since && part == mainComp && !otherNew;
+            if (semi) {
+                std::vector<std::vector<uint64_t>> oldL(mine.size()), newL(mine.size()), allL(mine.size());
+                bool anyNew = false;
+                for (size_t j = 0; j < mine.size(); j++) {
+                    auto& l = cone.leaves[mine[j]];
+                    std::unordered_set<uint64_t> oldSet;
+                    bool tracked = false;
+                    if (l.dom) {
+                        auto it = since->find(l.sym);
+                        if (it != since->end()) {
+                            tracked = true;
+                            size_t k = std::min(it->second, l.dom->size());
+                            oldSet.insert(l.dom->begin(), l.dom->begin() + k);
+                        }
+                    }
+                    for (uint64_t x = 0; x < sizeOf(j); x++) {
+                        uint64_t v = pinned[j] ? only[j][x] : l.dom ? (*l.dom)[x] : x;
+                        allL[j].push_back(v);
+                        // No count for a register: all its values are new.
+                        bool old = l.dom ? tracked && oldSet.count(v) : true;
+                        (old ? oldL[j] : newL[j]).push_back(v);
+                    }
+                    anyNew |= !newL[j].empty();
+                }
+                if (!anyNew) return 0;   // nothing new: nothing to find
+                for (size_t p = 0; p < mine.size(); p++) {
+                    if (newL[p].empty()) continue;
+                    std::vector<const std::vector<uint64_t>*> use(mine.size());
+                    bool empty = false;
+                    for (size_t j = 0; j < mine.size(); j++) {
+                        use[j] = j < p ? &oldL[j] : j == p ? &newL[j] : &allL[j];
+                        empty |= use[j]->empty();
+                    }
+                    if (empty) continue;
+                    std::vector<size_t> at(mine.size(), 0);
+                    while (true) {
+                        for (size_t j = 0; j < mine.size(); j++) {
+                            auto& l = cone.leaves[mine[j]];
+                            *slot[mine[j]] = SVInt(l.w, (*use[j])[at[j]], l.sgn);
+                        }
+                        int r = step();
+                        if (r < 0) return -1;
+                        if (r > 0) return hits;
+                        size_t j = 0;
+                        for (; j < at.size(); j++) {
+                            if (++at[j] < use[j]->size()) break;
+                            at[j] = 0;
+                        }
+                        if (j == at.size()) break;
+                    }
+                }
+                return hits;
+            }
             for (uint64_t c = 0; c < n; c++) {
                 for (size_t j = 0; j < mine.size(); j++) {
                     auto& l = cone.leaves[mine[j]];
                     uint64_t v = pinned[j] ? only[j][idx[j]] : l.dom ? (*l.dom)[idx[j]] : idx[j];
                     *slot[mine[j]] = SVInt(l.w, v, l.sgn);
                 }
-                for (size_t i = 0; i < cone.derived.size(); i++) {
-                    ConstantValue cv = cone.derived[i].second->eval(ctx);
-                    if (cv.bad()) return -1;
-                    const Type& t = cone.derived[i].first->getType();
-                    *dslot[i] = cv.convertToInt(t.getBitWidth(), t.isSigned(), false);
-                }
-                bool all = true;
-                for (const Cond* cd : mineConds) {
-                    int h = holds(*cd, ctx);
-                    if (h < 0) return -1;
-                    if (!h) {
-                        all = false;
-                        break;
-                    }
-                }
-                if (all) {
-                    hits++;
-                    if (!hit()) return hits;
-                }
+                int r = step();
+                if (r < 0) return -1;
+                if (r > 0) return hits;
                 for (size_t j = 0; j < idx.size(); j++) {   // next combination
                     if (++idx[j] < sizeOf(j)) break;
                     idx[j] = 0;
@@ -1068,18 +1156,62 @@ inline void run(Compilation& comp, Report& rep, const Options& opt, unsigned thr
     std::sort(regsList.begin(), regsList.end(), [](auto* a, auto* b) {
         return std::tie(a->location, a->name) < std::tie(b->location, b->name);
     });
+    // What each register's next values are computed from: the leaves of the
+    // cones of its assignments (conditions and right-hand sides). An
+    // iteration only recomputes a register when one of these grew in the
+    // previous one: the same enumeration over the same sets finds nothing new.
+    std::unordered_map<const ValueSymbol*, std::vector<const ValueSymbol*>> deps;
+    for (auto* v : regsList) {
+        Support su;
+        for (auto* ra : byReg[v]) {
+            if (ra->resetBranch) continue;
+            for (const Cond* c : ra->path) {
+                support(*c->e, su);
+                if (c->kind == Cond::Item)
+                    for (auto& it : c->cs->items)
+                        for (const Expression* x : it.expressions) support(*x, su);
+            }
+            support(*ra->rhs, su);
+        }
+        Cone cone;
+        std::set<const ValueSymbol*> seen;
+        for (auto* u : su.vars) cone.add(m, u, seen, 0);
+        auto& d = deps[v];
+        for (auto& l : cone.leaves) d.push_back(l.sym);
+    }
     // Fixed point. A register whose set cannot be computed drops out, and the
     // rest start again without it.
+    // With formal.fast, a later round goes on from the sets reached so far
+    // instead of from the reset values: a register that drops out can then
+    // take any value, which only adds values to the others, so every value
+    // already found is still reachable and the fixed point is the same.
     std::set<const ValueSymbol*> active(regsList.begin(), regsList.end());
     bool settled = false;
+    std::set<const ValueSymbol*> full;  // every value reached: nothing more to learn
+    std::unordered_set<const ValueSymbol*> grown;   // registers whose set changed in the last iteration
+    std::set<const ValueSymbol*> dropped;           // dropped out in the last round
+    std::unordered_map<const RegAssign*, std::optional<std::unordered_map<const ValueSymbol*, size_t>>> asked;
     for (int round = 0; round < 32 && !settled; round++) {
-        m.domain.clear();
-        for (auto* v : regsList)
-            if (active.count(v)) m.domain[v] = {};
+        bool fresh = round == 0 || !opt.fast;
+        if (fresh) {
+            m.domain.clear();
+            for (auto* v : regsList)
+                if (active.count(v)) m.domain[v] = {};
+            full.clear();
+            grown.clear();
+        } else {
+            for (auto* v : dropped) m.domain.erase(v);
+            // What grew in the iteration the round stopped in is still news,
+            // and the dropped registers are now free: their readers look again.
+            grown.insert(dropped.begin(), dropped.end());
+        }
+        // Domains change between rounds (dropped registers go free): every
+        // question starts over.
+        asked.clear();
         std::set<const ValueSymbol*> failed;
         // Reset values first.
         for (auto* v : regsList) {
-            if (!active.count(v)) continue;
+            if (!fresh || !active.count(v)) continue;
             for (auto* ra : byReg[v]) {
                 if (!ra->resetBranch) continue;
                 Support s;
@@ -1098,12 +1230,19 @@ inline void run(Compilation& comp, Report& rep, const Options& opt, unsigned thr
             }
         }
         bool converged = false;
-        std::set<const ValueSymbol*> full;  // every value reached: nothing more to learn
         for (int it = 0; it < 300 && failed.empty(); it++) {
             // Every register from the same sets (in parallel), then merged in order.
             std::vector<const ValueSymbol*> todo;
-            for (auto* v : regsList)
-                if (active.count(v) && !full.count(v)) todo.push_back(v);
+            for (auto* v : regsList) {
+                if (!active.count(v) || full.count(v)) continue;
+                bool stale = (fresh && it == 0) || !opt.fast;
+                for (auto* u : deps[v]) stale = stale || grown.count(u);
+                if (stale) todo.push_back(v);
+            }
+            grown.clear();
+            // What each question saw, for the semi-naive search next time.
+            for (auto* v : todo)
+                for (auto* ra : byReg.find(v)->second) asked[ra];
             std::vector<std::vector<uint64_t>> adds(todo.size());
             std::vector<char> bad(todo.size(), 0), usedParams(todo.size(), 0);
             par::parallelFor(todo.size(), threads, [&](size_t k) {
@@ -1117,6 +1256,13 @@ inline void run(Compilation& comp, Report& rep, const Options& opt, unsigned thr
                 for (auto* ra : byReg.find(v)->second) {
                     if (ra->resetBranch) continue;
                     Solver sv{m, *procs[owner.find(v)->second].sym};
+                    auto& seenBefore = asked.find(ra)->second;
+                    std::unordered_map<const ValueSymbol*, size_t> now;
+                    for (auto* u : deps.find(v)->second) {
+                        auto d = m.domain.find(u);
+                        if (d != m.domain.end()) now[u] = d->second.size();
+                    }
+                    if (opt.fast && seenBefore) sv.since = &*seenBefore;
                     long long r = sv.run(ra->path, {ra->rhs}, [&](EvalContext& ctx, const Cone&) {
                         ConstantValue cv = ra->rhs->eval(ctx);
                         if (cv.bad() || !cv.isInteger() || cv.integer().hasUnknown()) return true;
@@ -1129,6 +1275,7 @@ inline void run(Compilation& comp, Report& rep, const Options& opt, unsigned thr
                         return have < seen.size();  // all values: stop
                     });
                     usedParams[k] |= sv.params;
+                    seenBefore = std::move(now);
                     if (r < 0) {
                         bad[k] = 1;
                         return;
@@ -1147,6 +1294,7 @@ inline void run(Compilation& comp, Report& rep, const Options& opt, unsigned thr
                 auto& d = m.domain[v];
                 for (uint64_t x : adds[k]) d.push_back(x);
                 grew |= !adds[k].empty();
+                if (!adds[k].empty()) grown.insert(v);
                 if (d.size() == (size_t(1) << v->getType().getBitWidth())) full.insert(v);
             }
             if (!failed.empty()) break;
@@ -1157,6 +1305,7 @@ inline void run(Compilation& comp, Report& rep, const Options& opt, unsigned thr
         }
         // Registers whose set could not be computed drop out; the rest start again.
         for (auto* v : failed) active.erase(v);
+        dropped = failed;
         if (failed.empty()) {
             if (!converged) active.clear();  // no fixed point in time: trust nothing
             settled = true;
