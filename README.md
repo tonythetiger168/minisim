@@ -733,7 +733,7 @@ same: `simv` counts the UVM messages on its own output and reports them,
 `$finish` and `-maxtime` back to msim. Only when `simv` dies before it can
 (a crash) are the counts unknown, and then `uvm` is `null`, never zeros.
 
-slang is pinned to release **v12.1**. Mimalloc is off by default (`-mno-outline` is not a g++ flag); pass `-DSLANG_USE_MIMALLOC=ON` to turn it back on.
+slang is pinned to release **v12.3**. Mimalloc is off by default (`-mno-outline` is not a g++ flag); pass `-DSLANG_USE_MIMALLOC=ON` to turn it back on.
 
 ### Datapath library: `dw/`
 

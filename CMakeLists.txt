@@ -111,12 +111,11 @@ if(MINISIM_WITH_SLANG)
   set(SLANG_USE_MIMALLOC OFF CACHE BOOL "g++ rejects mimalloc's -mno-outline")
   include(FetchContent)
   # cmake/slang-*.patch: fixes taken ahead of a slang release, applied by
-  # cmake/slang-patches.cmake (a re-configure finds them applied).
-  #   randomize-inherited: randomize(v) accepts an inherited property (18.11),
-  #   as slang's master does.
+  # cmake/slang-patches.cmake (a re-configure finds them applied). None at
+  # v12.3: randomize(v) of an inherited property (18.11) is upstream now.
   FetchContent_Declare(slang
     GIT_REPOSITORY https://github.com/MikePopoloski/slang.git
-    GIT_TAG v12.1
+    GIT_TAG v12.3
     GIT_SHALLOW TRUE
     PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/slang-patches.cmake)
   FetchContent_MakeAvailable(slang)
