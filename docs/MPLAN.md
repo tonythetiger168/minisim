@@ -193,7 +193,8 @@ run time instead, which gives the cheapest way to the same coverage.
   test loses them).
 - Tests that add nothing are listed as redundant. `-keep FILE` writes the
   others, one name a line, in rank order: a short regression with the same
-  coverage.
+  coverage. `mregress tests.list -runs keep.list` runs only those (for single
+  seeds, rank the runs with `mcov rank regress.d/runs/*/cov.json -o keep.txt`).
 - Failing tests are left out; `-all` ranks them too. The seeds of a test
   count together.
 - `-next N` plans the next N runs: a seed goes where another seed is most
