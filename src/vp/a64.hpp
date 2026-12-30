@@ -44,7 +44,7 @@ using u128 = unsigned __int128;
 
 // Exception classes (ESR_ELx.EC, D23.2.41).
 enum : uint32_t {
-    EC_UNKNOWN = 0x00, EC_WFX = 0x01, EC_FP = 0x07, EC_SVE = 0x19, EC_SME = 0x1d, EC_ILLEGAL = 0x0e, EC_SVC = 0x15, EC_HVC = 0x16,
+    EC_UNKNOWN = 0x00, EC_WFX = 0x01, EC_CP15RT = 0x03, EC_CP15RRT = 0x04, EC_SVC32 = 0x11, EC_BKPT32 = 0x38, EC_FP = 0x07, EC_SVE = 0x19, EC_SME = 0x1d, EC_ILLEGAL = 0x0e, EC_SVC = 0x15, EC_HVC = 0x16,
     EC_BTI = 0x0d, EC_SMC = 0x17, EC_SYS = 0x18, EC_IABT_LOW = 0x20, EC_IABT_CUR = 0x21, EC_PC_ALIGN = 0x22,
     EC_DABT_LOW = 0x24, EC_DABT_CUR = 0x25, EC_SP_ALIGN = 0x26, EC_FP_EXC = 0x2c, EC_BRK = 0x3c,
 };
@@ -93,6 +93,12 @@ struct Cpu {
     // instruction. 4: a BR from a page whose guard is still to be looked up
     // (curPc is the BR); 1 when not guarded, 3 when guarded.
     uint8_t btype = 0;
+    // AArch32 at EL0 (a32.inc): the state is AArch32; T32 (else A32); the
+    // IT state (ITSTATE as in CPSR bits 15:10,26:25 joined: firstcond:mask);
+    // the GE flags; the Q flag; the length of the instruction executing and
+    // whether the syndrome's IL bit is to be clear (a 16-bit T32 one)
+    bool a32 = false, thumb = false, qflag = false, esrIl16 = false;
+    uint8_t itState = 0, ge = 0, insnLen = 4;
     // SIMD and floating point
     u128 v[32] = {};
     uint32_t fpcr = 0, fpsr = 0;

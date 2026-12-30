@@ -915,6 +915,35 @@ if [ -n "${MVPLAT_ARM64_KERNEL:-}" ] && [ -n "${MVPLAT_ARM64_BUSYBOX:-}" ] && co
 " > linux-arm64-pcie.out 2>&1; rc=$?
   expect "arm64: virtio-blk behind the PCIe host (2 processors)" 0 linux-arm64-pcie.out "^MVPLATDISK"
   grep -q "0000:00:01.0  0000:00:02.0" linux-arm64-pcie.out && ok "arm64: both PCIe devices enumerated" || bad "arm64: PCIe enumeration"
+  # AArch32 at EL0 on the a53 and a35: Ubuntu's armhf BusyBox (32-bit A32 / T32 with VFP and
+  # Advanced SIMD) under the arm64 kernel; then random A32 and T32 blocks against qemu-arm
+  BB32=${MVPLAT_ARM32_BUSYBOX:-$(dirname "$MVPLAT_ARM64_BUSYBOX")/busybox-armhf}
+  if [ -f "$BB32" ]; then
+    python3 "$T/mkcpio.py" bb32.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt "f:bin/busybox:$MVPLAT_ARM64_BUSYBOX" \
+      "f:bin/busybox32:$BB32" "f:init:$T/busybox_init.sh"
+    for core in a53 a35; do
+      "$MVPLAT" -kernel "$MVPLAT_ARM64_KERNEL" -initrd bb32.cpio -append "console=ttyAMA0 rdinit=/init quiet" -cpu $core -q \
+        -input "busybox32 sh -c 'echo a32 \$((6*7))'; busybox32 linux32 busybox32 uname -m; busybox32 linux32 busybox32 grep -m1 Features /proc/cpuinfo; busybox32 md5sum /bin/busybox; busybox md5sum /bin/busybox; busybox32 awk 'BEGIN { printf \"%.4f\\n\", 2/3 }'; busybox32 sh -c 'kill -SEGV \$\$'; echo rc=\$?; poweroff -f
+" > linux-a32-$core.out 2>&1; rc=$?
+      expect "arm64 Linux runs 32-bit (armhf) BusyBox on -cpu $core" 0 linux-a32-$core.out "^a32 42"
+      grep -q "^armv8l" linux-a32-$core.out && grep -q "Features.*half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt" linux-a32-$core.out &&
+        [ "$(grep -c "  /bin/busybox" linux-a32-$core.out)" = 2 ] && [ "$(grep "  /bin/busybox" linux-a32-$core.out | cut -d' ' -f1 | sort -u | wc -l)" = 1 ] &&
+        grep -q "^0.6667" linux-a32-$core.out && grep -q "^rc=139" linux-a32-$core.out &&
+        ok "AArch32 EL0 on $core: compat hwcaps, md5sum, floating point, a signal" || { bad "AArch32 EL0 on $core"; tail -20 linux-a32-$core.out | sed 's/^/      /'; }
+    done
+    QEMU_A32=$(command -v qemu-arm || true)
+    if [ -n "$QEMU_A32" ] && command -v clang > /dev/null 2>&1 && command -v ld.lld > /dev/null 2>&1; then
+      for m in arm thumb; do
+        if bash "$T/a32/difftest32.sh" "$MVPLAT" "$QEMU_A32" "$MVPLAT_ARM64_KERNEL" "$MVPLAT_ARM64_BUSYBOX" difftest32 3 400 24 $m > difftest32-$m.out 2>&1; then
+          ok "aarch32: 400 random $m blocks match qemu-arm"
+        else bad "aarch32: random $m blocks differ from qemu-arm"; tail -30 difftest32-$m.out | sed 's/^/      /'; fi
+      done
+    else
+      echo "skip  aarch32 random blocks: needs qemu-arm, clang and ld.lld"
+    fi
+  else
+    echo "skip  AArch32 EL0: no $BB32 (tests/vplat/get-linux-arm64.sh fetches it)"
+  fi
 else
   echo "skip  Linux arm64: set MVPLAT_ARM64_KERNEL and MVPLAT_ARM64_BUSYBOX (tests/vplat/get-linux-arm64.sh fetches them)"
 fi
