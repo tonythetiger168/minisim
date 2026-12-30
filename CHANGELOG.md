@@ -25,6 +25,15 @@ Spec references are IEEE 1800-2023 clauses.
 - A `fork ... join_none` in a loop body again sees its own pass's automatic class handle, string or real (0.1.1 regression: every process saw the last pass's handle), and now also its own unpacked struct (9.3.2, 6.21, `9.3.2-fork-loop-automatic-types`).
 - msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
 
+### Changed
+- `msim -compile` with `-vcd` / `-fst` writes waveforms faster: the wire
+  substitution of plain copies (port connections, `assign a = b`) now runs
+  with a waveform too, and each copy is declared as an alias of its source
+  (one FST handle / one VCD identifier), so a change is written once. On a
+  16-core generated SoC over 200,000 cycles: FST 4.6 s to 2.6 s, VCD 3.6 s to
+  2.4 s and 1.23 GB to 0.80 GB. The waves are the same signal by signal; the
+  early values are now those the compiled design computes without a dump.
+
 ## [0.1.1] - 2026-12-11
 
 Compiled mode gets a 2-state backend and a cheaper activity pass, plus the

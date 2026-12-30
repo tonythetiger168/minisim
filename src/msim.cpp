@@ -2325,7 +2325,8 @@ static void mergeCombCycles(LowerResult& lowered) {
 // assignment substitution does. Only when a has no other writer and every
 // place that reads it is a process (or a subroutine, a final block) msim
 // can rewrite: designs with clocking blocks, concurrent assertions,
-// covergroups, timing checks, paths or dumps keep their assigns.
+// covergroups, timing checks or paths keep their assigns. With a waveform, a
+// is a mirror of b (Sim::addMirror): written as an alias of b, never twice.
 // a's own value is no longer updated (nothing reads it).
 // MSIM_NOWIRESUB turns it off; MSIM_WHYWIRESUB reports the count.
 static void substituteWires(LowerResult& lowered) {
@@ -5516,7 +5517,7 @@ static int msimMain(int argc, char** argv) {
         netXInit() = std::move(changed);
     }
     netXInit().insert(openZero().begin(), openZero().end());
-    if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !vcdPath && !std::getenv("MSIM_NOWIRESUB"))
+    if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOWIRESUB"))
         substituteWires(lowered);
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOCYCMERGE"))
         mergeCombCycles(lowered);
