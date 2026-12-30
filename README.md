@@ -920,6 +920,12 @@ magent ask "run tb.sv, and if it fails tell me why" -show
 magent chat -write
 ```
 
+Every agent improves itself: it reads a playbook of lessons from earlier
+runs, and `magent improve` rewrites each playbook on benchmark tasks, keeping
+a change only when the engines' scores go up and the held-out tasks do no
+worse. The improver's own playbook is rewritten the same way
+(docs/AGENTS.md).
+
 ### Support agents: `msupport`
 
 Each product has an AI support agent that answers users' questions from that

@@ -19,6 +19,7 @@ from pathlib import Path
 SRC = Path(sys.argv[1]).resolve()
 BIN = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 HAVE = BIN is not None and (BIN / "msim").exists()
+os.environ["MAGENT_PLAYBOOKS"] = tempfile.mkdtemp(prefix="magent-playbooks-")   # never the user's own
 spec = importlib.util.spec_from_file_location("magent", SRC / "tools" / "magent.py")
 ma = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ma)
@@ -537,6 +538,157 @@ class AskEngines(unittest.TestCase):
             self.assertEqual(r["changed"], ["m.sv"])
             self.assertIn("-  logic [3:0] u;", r["patch"])
             self.assertEqual(r["jobs"][0]["kind"], "lintfix")
+
+
+class Colour(Say):
+    """A model whose answer depends on its playbook: BLUE when the playbook says so."""
+
+    def __init__(self):
+        super().__init__([])
+
+    def start(self, system, text, tools):
+        super().start(system, text, tools)
+        word = "BLUE" if "say BLUE" in system else "GREEN" if "say GREEN" in system else "RED"
+        self.steps = [f"the answer is {word}"]
+
+
+class Proposer(Scripted):
+    """The improver's model: proposes the playbooks it is given, one per call."""
+    def __init__(self, texts):
+        super().__init__([])
+        self.texts = texts
+
+    def start(self, system, text, tools):
+        super().start(system, text, tools)
+        self.intro = text
+        self.steps = [[("propose_playbook", {"playbook": self.texts.pop(0) if self.texts else "- keep going",
+                                             "reason": "lesson"})]] if "propose_playbook" in self.tool_names else []
+
+
+def colour_tasks(d, expects):
+    tasks = [{"id": f"c{i}", "agent": "ask", "args": [f"colour {i}?"], "expect": [e]} for i, e in enumerate(expects)]
+    p = Path(d, "tasks.json")
+    p.write_text(json.dumps(tasks))
+    return str(p), tasks
+
+
+class Improve(unittest.TestCase):
+    """magent improve: a playbook is kept only when the engines' scores go up."""
+
+    def improve(self, d, bench, proposer, *extra):
+        out = Path(d, "improve.json")
+        made = []
+
+        def mk(purpose, task):
+            b = proposer if purpose == "improve" else Colour()
+            made.append(purpose)
+            return b
+        rc = ma.main(["improve", "-bench", bench, "-playbooks", str(Path(d, "pb")), "-root", d, "-o", str(out)] + list(extra),
+                     make_backend=mk)
+        return rc, json.loads(out.read_text()), made
+
+    def test_playbook_reaches_the_prompt_and_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            pb = Path(d, "pb")
+            pb.mkdir()
+            (pb / "ask.md").write_text("- say BLUE")
+            b = Colour()
+            rc, r = ask(["ask", "colour?", "-root", d, "-playbooks", str(pb)], b)
+            self.assertEqual(r["answer"], "the answer is BLUE")
+            self.assertIn("## Your playbook", b.system)
+            h = [json.loads(l) for l in (pb / "history.jsonl").read_text().splitlines()]
+            self.assertEqual((h[-1]["agent"], h[-1]["playbook"] is not None), ("ask", True))
+            b = Colour()
+            rc, r = ask(["ask", "colour?", "-root", d, "-playbooks", str(pb), "-no-playbook", "-no-history"], b)
+            self.assertEqual(r["answer"], "the answer is RED")
+            self.assertEqual(len((pb / "history.jsonl").read_text().splitlines()), 1)
+
+    def test_better_playbook_is_kept_and_improver_learns(self):
+        with tempfile.TemporaryDirectory() as d:
+            bench, _ = colour_tasks(d, ["BLUE"] * 3)
+            prop = Proposer(["- say GREEN", "- say BLUE", "- the improver: name the word to say"])
+            rc, r, made = self.improve(d, bench, prop, "-apply", "-rounds", "3")
+            self.assertEqual(rc, 0)
+            row = r["agents"]["ask"]
+            self.assertEqual(row["before"]["learn"]["solved"], 0)
+            self.assertEqual([p["kept"] for p in row["proposals"]], [False, True])   # then everything solved: stop
+            self.assertEqual(row["stopped"], "every task solved at the least cost")
+            self.assertEqual(row["after"]["held_out"]["solved"], 1)
+            self.assertEqual(Path(d, "pb", "ask.md").read_text().strip(), "- say BLUE")
+            self.assertEqual(Path(d, "pb", "improve.md").read_text().strip(), "- the improver: name the word to say")
+            self.assertIn('"kept": false', prop.intro)          # the improver saw its own record
+            self.assertNotIn("RED", Path(d, "pb", "ask.md").read_text())
+
+    def test_held_out_tasks_block_overfitting(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, tasks = colour_tasks(d, ["BLUE"] * 3)
+            learn, held = ma.split_tasks(tasks, 0.34)
+            for t in tasks:                        # the held-out task wants the old behaviour
+                t["expect"] = ["RED"] if t in held else ["BLUE"]
+            bench = Path(d, "tasks.json")
+            bench.write_text(json.dumps(tasks))
+            rc, r, _ = self.improve(d, str(bench), Proposer(["- say BLUE"]), "-apply", "-rounds", "1")
+            p = r["agents"]["ask"]["proposals"][0]
+            self.assertFalse(p["kept"])
+            self.assertEqual(p["why"], "worse on the held-out tasks")
+            self.assertFalse(Path(d, "pb", "ask.md").exists())
+
+    def test_without_apply_nothing_is_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            bench, _ = colour_tasks(d, ["BLUE"] * 2)
+            rc, r, _ = self.improve(d, bench, Proposer(["- say BLUE"]), "-rounds", "1")
+            self.assertTrue(r["agents"]["ask"]["changed"])
+            self.assertFalse(Path(d, "pb", "ask.md").exists())
+
+    def test_shipped_tasks_and_scores(self):
+        tasks = ma.load_tasks([str(SRC / "tests" / "agent_bench")])
+        self.assertEqual({t["agent"] for t in tasks}, {"fix", "lintfix", "covclose", "ask"})
+        for t in tasks:
+            if t.get("dir"):
+                self.assertTrue(os.path.isdir(t["dir"]), t)
+        self.assertEqual(ma.task_score("fix", {"closed": True, "metrics": {}}, {}), 1.0)
+        self.assertEqual(ma.task_score("fix", {"closed": False, "metrics": {"gates": 2, "passing_after": 1}}, {}), 0.25)
+        self.assertEqual(ma.task_score("lintfix", {"metrics": {"findings_before": 2, "removed": 2, "added": 1}}, {}), 0.0)
+        self.assertEqual(ma.task_score("covclose", {"metrics": {"goal_met": False, "goal": {"branch": 100},
+                                                                "after": {"branch": 50}}}, {}), 0.45)
+
+    def test_support_desk_takes_its_playbook(self):
+        ms = ma._load_sibling("msupport")
+        products = ms.load_products()
+        desk = ms.Desk(products["msim"], allow_run=False, playbook="- quote the option table")
+        self.assertIn("- quote the option table", desk.system)
+        self.assertNotIn("## Playbook", ms.Desk(products["msim"], allow_run=False, playbook="").system)
+
+
+@unittest.skipUnless(HAVE and BIN and (BIN / "mregress").exists(), "needs msim and mregress")
+class ImproveFix(unittest.TestCase):
+    def test_fix_task_learns_from_the_engines(self):
+        """The fix agent edits the right line only when its playbook says where to look."""
+        class Fixer(Scripted):
+            def __init__(self):
+                super().__init__([])
+
+            def start(self, system, text, tools):
+                super().start(system, text, tools)
+                good = "load path" in system
+                old, new = ("q <= d + 1;", "q <= d;") if good else ("q <= q + 1;", "q <= q + 3;")
+                self.steps = [[("edit_files", {"edits": [{"file": "rtl/dut.sv", "old": old, "new": new}], "reason": "x"})],
+                              [("finish", {"summary": "done"})]]
+        with tempfile.TemporaryDirectory() as d:
+            tasks = [{"id": "fix_load", "agent": "fix", "dir": str(SRC / "tests" / "agent_bench" / "fix_load"),
+                      "args": ["rtl/dut.sv", "-top", "dut", "-regress", "tb/tests.list", "-no-lint"]}]
+            bench = Path(d, "t.json")
+            bench.write_text(json.dumps(tasks))
+            out = Path(d, "r.json")
+            prop = Proposer(["- check the load path first"])
+            rc = ma.main(["improve", "-bench", str(bench), "-playbooks", str(Path(d, "pb")), "-root", d, "-o", str(out),
+                          "-bin", str(BIN), "-bin", str(SRC / "tools"), "-rounds", "1", "-apply"],
+                         make_backend=lambda purpose, task: prop if purpose == "improve" else Fixer())
+            r = json.loads(out.read_text())
+            row = r["agents"]["fix"]
+            self.assertEqual((row["before"]["learn"]["solved"], row["after"]["learn"]["solved"]), (0, 1), row)
+            self.assertTrue(row["proposals"][0]["kept"])
+            self.assertIn("load path", Path(d, "pb", "fix.md").read_text())
 
 
 class OpenAIWire(unittest.TestCase):

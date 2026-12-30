@@ -192,6 +192,55 @@ result) and `ctx.derive_list(files, extra_args)`, which rewrites the lists to
 run the same tests on another view of the design, such as a netlist and its
 cell models.
 
+## improve: self-improvement (RSI)
+
+Every agent (`ask`/`chat`, `triage`, `lintfix`, `covclose`, `fix`, and the
+msupport desks) reads a **playbook**: lessons from earlier runs, appended to
+its instructions. Playbooks live in the playbook directory (`-playbooks`,
+`$MAGENT_PLAYBOOKS`, default `~/.minisim/magent/playbooks`): `<agent>.md`,
+and `support-<product>.md` or `support.md` for msupport. Each run appends a
+line to `history.jsonl` there (agent, model, score, metrics, which playbook);
+`-no-playbook` and `-no-history` turn either off for one run.
+
+```
+magent improve [-agent fix,lintfix] [-bench tasks.json] [-rounds 3] [-holdout 0.34] [-jobs 4] [-apply]
+```
+
+`magent improve` changes playbooks only when the engines say they help:
+
+1. Each agent's tasks are split by a stable hash into learning and held-out
+   tasks. Every task runs in a fresh copy of its tree with the current
+   playbook and gets a score from 0 to 1 taken from the engines' report
+   (fix: closed, or half the share of passing gates; lintfix: findings
+   removed, 0 if any was added; covclose: the goal, or how near; triage:
+   labels right, or groups diagnosed; ask and support: the task's `expect`
+   and `reject` patterns).
+2. The improver model reads the learning runs (score, metrics, the end of
+   each log) and proposes a whole new playbook, at most `-max-playbook`
+   characters, without naming tasks or answers.
+3. The tasks run again. The proposal is kept only if the learning tasks do
+   better (more solved, then a higher mean score, then fewer model calls)
+   and the held-out tasks do no worse. Otherwise the old playbook stays.
+4. This repeats `-rounds` times per agent, and stops early once every task
+   is solved at the lowest cost.
+
+The improver has a playbook of its own (`improve.md`). After a run it reads
+every proposal it made, with whether each was kept and why not, and
+rewrites `improve.md`, so later rounds propose better. Without `-apply` the
+report shows the new playbooks and nothing is written.
+
+Tasks are JSON lists: `{"id", "agent", "dir"` (a tree copied for each run),
+`"args"` (the agent's arguments; `{root}` is the copy), optional `"expect"` /
+`"reject"` regexes, `"plugins"`, and for msupport `"product"` and
+`"question"`}. With no `-bench` it uses the tasks that ship with magent
+(`share/minisim/agent/bench`; `tests/agent_bench` in the source tree): two
+fix bugs, two lint findings, one coverage goal and three questions on the
+manuals. A plug-in adds its own with `magent_bench()`.
+
+The model is never trusted to grade itself. Only the engines' measurements
+decide what is kept, and the held-out tasks catch a playbook that fits only
+the tasks it learned from. Benchmark runs do not go into `history.jsonl`.
+
 ## Cost and safety
 
 Each model turn is a paid request when the model is a hosted one. The agents
