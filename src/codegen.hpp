@@ -305,7 +305,7 @@ public:
             else {   // mixed mode: a process codegen cannot compile runs in msim's interpreter
                 std::ostringstream c;
                 try {
-                    if (procs[i].interp) throw CodegenUnsupported("a program process, or a gate whose delays change at run time");
+                    if (procs[i].interp) throw CodegenUnsupported("a program process, protected code, or a gate whose delays change at run time");
                     const bool fn = procs[i].seq && seqOrProc(c, procs, i);
                     if (!procs[i].seq) emitProc(c, (int)i, *procs[i].prog, procs[i].kind);
                     const bool flat = !flatSubs_.empty();

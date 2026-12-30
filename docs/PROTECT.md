@@ -312,8 +312,14 @@ Unless `visibility = "full"`:
 - **mlint / mdft**: findings located in protected code are counted, not
   shown (`mlint: 1 finding in protected code (details hidden)`), and hidden
   objects in other findings and in the chain plan print as `<protected>`.
-- **-compile** runs the interpreter, because the generated C++ would hold the
-  design in the clear.
+- **-compile** compiles the clear-text part of the design and leaves every
+  process of protected code (and of instances inside it), its initial values
+  and its parameter arrays to the interpreter (mixed mode), so the generated
+  C++, its objects and the library hold nothing of the IP: they refer to its
+  signals by number only. `tests/protect_interop.sh` checks this by searching
+  the build directory for the IP's names, constants, memory values and
+  strings. With `-cov` or `-upf`, which have no mixed mode yet, the whole
+  design runs in the interpreter.
 - The cleartext only exists in memory. Line numbers after an envelope are
   those of the encrypted file (msim inserts a `` `line `` directive).
 
