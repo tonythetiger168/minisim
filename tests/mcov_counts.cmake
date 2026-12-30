@@ -1,0 +1,88 @@
+# The counts file msim writes beside a coverage database (<db>.cnt): runs of
+# one design share its layout digest, and mcov merging with the counts files
+# gives the same database, byte for byte, as merging the JSON alone. A counts
+# file older than its database is not used.
+#   cmake -DPY=<python3> -DMSIM=<msim> -DSRC=<source dir> -DOUT=<dir> -P mcov_counts.cmake
+file(REMOVE_RECURSE ${OUT})
+file(MAKE_DIRECTORY ${OUT}/fast ${OUT}/json)
+set(MCOV ${PY} ${SRC}/tools/mcov.py)
+function(msim name)
+  execute_process(COMMAND ${MSIM} ${ARGN} -cov fast/${name}.json WORKING_DIRECTORY ${OUT}
+                  RESULT_VARIABLE rc OUTPUT_QUIET ERROR_VARIABLE err)
+  if(NOT rc EQUAL 0 AND NOT rc EQUAL 1)
+    message(FATAL_ERROR "msim ${name} exited ${rc}: ${err}")
+  endif()
+  if(NOT EXISTS ${OUT}/fast/${name}.json.cnt)
+    message(FATAL_ERROR "msim -cov wrote no counts file for ${name}")
+  endif()
+  file(COPY ${OUT}/fast/${name}.json DESTINATION ${OUT}/json)
+endfunction()
+function(digest name var)
+  file(READ ${OUT}/fast/${name}.json.cnt h OFFSET 16 LIMIT 8 HEX)
+  set(${var} ${h} PARENT_SCOPE)
+endfunction()
+function(same what a b)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files ${OUT}/${a} ${OUT}/${b} RESULT_VARIABLE rc)
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "${what}: ${a} and ${b} differ")
+  endif()
+endfunction()
+function(merge out)
+  execute_process(COMMAND ${MCOV} merge ${ARGN} -o ${out} WORKING_DIRECTORY ${OUT} RESULT_VARIABLE rc ERROR_VARIABLE err OUTPUT_QUIET)
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "mcov merge -o ${out} exited ${rc}: ${err}")
+  endif()
+endfunction()
+
+# Covergroups (a cross lists only its hit bins), assertions, per-instance
+# lines, decisions and conditions, FSMs.
+msim(c0 ${SRC}/tests/cov/counter.sv +define+MODE=0)
+msim(c1 ${SRC}/tests/cov/counter.sv +define+MODE=1)
+msim(c2 ${SRC}/tests/cov/counter.sv +define+MODE=2)
+msim(i0 ${SRC}/tests/cov/inst.sv)
+msim(f0 ${SRC}/tests/cov/fsm.sv)
+msim(f1 ${SRC}/tests/cov/fsm.sv +define+MORE)
+digest(c0 d0)
+digest(c1 d1)
+if(NOT d0 STREQUAL d1)
+  message(FATAL_ERROR "two runs of one design have different layout digests: ${d0} ${d1}")
+endif()
+digest(i0 d2)
+if(d0 STREQUAL d2)
+  message(FATAL_ERROR "two designs have the same layout digest ${d0}")
+endif()
+
+set(runs c0 f0 c1 i0 f1 c2 f0 f1)
+set(fast "")
+set(json "")
+foreach(r ${runs})
+  list(APPEND fast fast/${r}.json)
+  list(APPEND json json/${r}.json)
+endforeach()
+merge(m_fast.json ${fast})
+merge(m_json.json ${json})
+same("merge with counts files" m_fast.json m_json.json)
+# In parallel (-j 2: each worker adds its share) the same again.
+merge(m_fast2.json ${fast} -j 2)
+same("merge -j 2 with counts files" m_fast2.json m_json.json)
+# Runs of one layout only: the merge that takes the counts path all the way.
+merge(f_fast.json fast/c0.json fast/c1.json fast/c2.json fast/c0.json)
+merge(f_json.json json/c0.json json/c1.json json/c2.json json/c0.json)
+same("one layout" f_fast.json f_json.json)
+
+# A database written after its counts file (here: another run copied over
+# it) is read from its JSON.
+execute_process(COMMAND ${CMAKE_COMMAND} -E sleep 0.05)
+file(COPY_FILE ${OUT}/json/f1.json ${OUT}/fast/f0.json)
+merge(s_fast.json fast/f0.json fast/f0.json)
+file(MAKE_DIRECTORY ${OUT}/stale)
+file(COPY_FILE ${OUT}/json/f1.json ${OUT}/stale/f0.json)
+merge(s_json.json stale/f0.json stale/f0.json)
+same("stale counts file" s_fast.json s_json.json)
+# mcov's own output has no counts file, and a stale one there is removed.
+file(WRITE ${OUT}/m_fast.json.cnt "stale")
+merge(m_fast.json ${json})
+if(EXISTS ${OUT}/m_fast.json.cnt)
+  message(FATAL_ERROR "mcov merge -o left an old counts file beside its output")
+endif()
+message(STATUS "mcov counts files: ok")

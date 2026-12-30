@@ -103,11 +103,14 @@ an exclusion to review), 2 on bad usage.
 """
 
 import argparse
+import array
 import fnmatch
 import html
 import json
+import operator as _op
 import os
 import re
+import struct
 import sys
 
 VERSION = "0.1.1"
@@ -127,10 +130,21 @@ def load_into(db, path):
         raise SystemExit(f"mcov: {path}: no such database")
     if is_ucis(path):
         return load_ucis_into(db, path)
+    return _add(db, _read_json(path), path)
+
+
+def _read_json(path):
     with open(path, "rb") as f:
         d = json.loads(f.read())
     if d.get("format") != "msim-cov":
         raise SystemExit(f"mcov: {path} is not an msim coverage database")
+    return d
+
+
+def _add(db, d, path, toggle_ints=None):
+    """Add a decoded msim-cov database. toggle_ints: its toggles as
+    (name, width, rise, fall) with the masks as numbers, in place of
+    d["toggles"]."""
     files = d["files"]
     lines, branches, toggles = db["lines"], db["branches"], db["toggles"]
     db["tests"] += d.get("tests", [os.path.basename(path)])
@@ -152,8 +166,8 @@ def load_into(db, path):
         k = (files[fi], ln, n)
         old = branches.get(k)
         branches[k] = (old[0] + t, old[1] + fl) if old else (t, fl)
-    for name, w, rise, fall in d["toggles"]:
-        r, f = int(rise or "0", 16), int(fall or "0", 16)
+    for name, w, r, f in toggle_ints if toggle_ints is not None else \
+            ((t[0], t[1], int(t[2] or "0", 16), int(t[3] or "0", 16)) for t in d["toggles"]):
         old = toggles.get(name)
         toggles[name] = (max(w, old[0]), r | old[1], f | old[2]) if old else (w, r, f)
     if d.get("instances"):
@@ -302,10 +316,131 @@ def merge_into(out, db):
     return out
 
 
+# The counts file msim writes beside a database (<db>.cnt, see
+# writeCovCounts in src/msim.cpp): the database's count words and a digest
+# of its layout. Runs of one design and selection share the layout, so only
+# the first run of a layout has its JSON decoded; the others add their count
+# words to it, which is most of the time of a large merge saved.
+_CNT_MAGIC = b"MSIMCNT1"
+_CNT_HEAD = struct.Struct("<8s8Q")
+
+
+def _read_counts(path):
+    """(digest, count words, toggle bits, JSON tail) of path's counts file,
+    or None when there is none or it does not belong to this database."""
+    cp = path + ".cnt"
+    try:
+        cs, js = os.stat(cp), os.stat(path)
+        if cs.st_mtime_ns < js.st_mtime_ns:
+            return None
+        with open(cp, "rb") as f:
+            raw = f.read()
+        magic, jsize, digest, e0, e1, e2, e3, ntog, nrest = _CNT_HEAD.unpack_from(raw)
+    except (OSError, struct.error):
+        return None
+    at = _CNT_HEAD.size
+    if magic != _CNT_MAGIC or jsize != js.st_size or not e0 <= e1 <= e2 <= e3 or \
+            len(raw) != at + 8 * (e3 + ntog) + nrest:
+        return None
+    words = array.array("Q")
+    words.frombytes(raw[at:at + 8 * e3])
+    if sys.byteorder != "little":
+        words.byteswap()
+    tog = int.from_bytes(raw[at + 8 * e3:at + 8 * (e3 + ntog)], "little")
+    try:
+        rest = json.loads(raw[at + 8 * (e3 + ntog):])
+    except ValueError:
+        return None
+    return digest, (e0, e1, e2, e3, ntog), words, tog, rest
+
+
+class _Runs:
+    """Runs of one layout added up word by word (the template is the first
+    run's decoded JSON); flush() puts the sums into the database once. A run
+    with another layout flushes first, so the result is the same, in the same
+    order, as load_into() of each run in turn."""
+
+    def __init__(self):
+        self.digest = None
+
+    def add(self, db, path):
+        c = _read_counts(path)
+        if c is None:
+            return False
+        digest, ends, words, tog, rest = c
+        if digest != self.digest or ends != self.ends:
+            self.flush(db)
+            d = _read_json(path)
+            if not self._fits(d, ends):
+                _add(db, d, path)
+                return True
+            self.digest, self.ends, self.tmpl = digest, ends, d
+            self.sum, self.tog = list(words), tog
+        else:
+            self.sum = list(map(_op.add, self.sum, words))
+            self.tog |= tog
+        tests = rest.get("tests") if isinstance(rest.get("tests"), list) else [os.path.basename(path)]
+        _add(db, {"files": self.tmpl["files"], "tests": tests, "lines": (), "branches": (), "toggles": (),
+                  "fsms": rest.get("fsms", ()), "covergroups": rest.get("covergroups"),
+                  "assertions": rest.get("assertions")}, path)
+        return True
+
+    @staticmethod
+    def _fits(d, ends):
+        """d's rows match the counts file part by part."""
+        insts = d.get("instances") or ()
+        e0 = len(d["lines"])
+        e1 = e0 + 2 * len(d["branches"])
+        e2 = e1 + sum(len(c[6]) for c in d.get("conditions", ()))
+        e3 = e2 + sum(len(i[2]) + 2 * len(i[3]) + sum(len(c[1]) for c in i[4]) for i in insts)
+        ntog = sum(2 * ((t[1] + 63) // 64) for t in d["toggles"])
+        return (e0, e1, e2, e3, ntog) == ends
+
+    def flush(self, db):
+        if self.digest is None:
+            return
+        d, s = self.tmpl, self.sum
+        e0, e1, e2, _, ntog = self.ends
+        out = {"files": d["files"], "tests": [],
+               "lines": [[r[0], r[1], h] for r, h in zip(d["lines"], s)],
+               "branches": [[r[0], r[1], r[2], s[k], s[k + 1]] for r, k in zip(d["branches"], range(e0, e1, 2))]}
+        bits = self.tog.to_bytes(8 * ntog, "little")
+        toggles, at = [], 0
+        for name, w, _, _ in d["toggles"]:
+            n = 8 * ((w + 63) // 64)
+            toggles.append((name, w, int.from_bytes(bits[at:at + n], "little"),
+                            int.from_bytes(bits[at + n:at + 2 * n], "little")))
+            at += 2 * n
+        conds, k = [], e1
+        for c in d.get("conditions", ()):
+            n = len(c[6])
+            conds.append(c[:6] + [s[k:k + n]])
+            k += n
+        out["conditions"] = conds
+        insts, k = [], e2
+        for name, module, lns, brs, cds in d.get("instances") or ():
+            il = [[r[0], r[1], h] for r, h in zip(lns, s[k:k + len(lns)])]
+            k += len(lns)
+            ib = [[r[0], r[1], r[2], s[k + 2 * j], s[k + 2 * j + 1]] for j, r in enumerate(brs)]
+            k += 2 * len(brs)
+            ic = []
+            for ci, h in cds:
+                ic.append([ci, s[k:k + len(h)]])
+                k += len(h)
+            insts.append([name, module, il, ib, ic])
+        out["instances"] = insts
+        _add(db, out, "", toggle_ints=toggles)
+        self.digest = self.tmpl = self.sum = None
+
+
 def _load_chunk(paths):
-    db = empty()
+    db, runs = empty(), _Runs()
     for p in paths:
+        if os.path.isfile(p) and not is_ucis(p) and runs.add(db, p):
+            continue
+        runs.flush(db)
         load_into(db, p)
+    runs.flush(db)
     return db
 
 
@@ -353,6 +488,8 @@ def is_ucis(path):
 
 
 def save(db, path):
+    if os.path.exists(path + ".cnt"):   # counts msim wrote for an earlier database there
+        os.remove(path + ".cnt")
     if path.lower().endswith(".xml"):
         return save_ucis(db, path)
     files = sorted({k[0] for k in db["lines"]} | {k[0] for k in db["branches"]} | {k[0] for k in db["conds"]} |
