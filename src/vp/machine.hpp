@@ -4319,8 +4319,8 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                 const uint64_t ra = h.f[rs1], rb = h.f[rs2];
                 auto A = [&](fpu::Op o, uint64_t c) {
                     if (rm > 4) return false;
-                    if (dbl) FD(fpu::arith<double>(o, ra, rb, c, rm, fl));
-                    else FD(fpu::box(fpu::arith<float>(o, fpu::unbox(ra), fpu::unbox(rb), fpu::unbox(c), rm, fl)));
+                    if (dbl) FD(fpu::arith<double>(o, ra, rb, c, rm, fl, h.fcsr));
+                    else FD(fpu::box(fpu::arith<float>(o, fpu::unbox(ra), fpu::unbox(rb), fpu::unbox(c), rm, fl, h.fcsr)));
                     return true;
                 };
                 cls = C_ALU;

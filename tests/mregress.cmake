@@ -185,6 +185,30 @@ if(NOT rc EQUAL 1 OR NOT st STREQUAL "incomplete" OR NOT miss STREQUAL "bad seed
    OR EXISTS ${OUT}/nocov_part/cov.json.cnt OR NOT err MATCHES "coverage incomplete: 1 of 2 run")
   message(FATAL_ERROR "-cov, one database missing: rc=${rc} status=${st} missing=${miss} merged=${ncov}\n${out}${err}")
 endif()
+# %fork: the tests and seeds of one design run their shared start once
+# (msim -fork-runs, to the testbench's $save) and fork a run each; a define
+# makes its own group; verdicts, logs and coverage are per run.
+execute_process(COMMAND ${MR} ${SRC}/tests/regress/fork.list -exe ${MSIM} -o ${OUT}/fork -seed 5 -seeds 2 -cov -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(GLOB groups RELATIVE ${OUT}/fork/fork ${OUT}/fork/fork/*)
+list(SORT groups)
+file(READ ${OUT}/fork/runs/one_s6/sim.log log)
+file(READ ${OUT}/fork/results.json res)
+string(JSON st GET "${res}" coverage status)
+string(JSON grp GET "${res}" runs 0 fork)
+if(NOT rc EQUAL 1 OR NOT out MATCHES "6 passed, 2 failed" OR NOT groups STREQUAL "alone_s5;one_s5" OR NOT st STREQUAL "complete"
+   OR NOT log MATCHES "reset done acc=1000\n[^\n]*forked at time 1000\nn=1 acc=1001" OR NOT grp MATCHES "^fork/")
+  message(FATAL_ERROR "%fork: rc=${rc} groups=${groups} coverage=${st} fork=${grp}\n${out}${err}\n${log}")
+endif()
+# A %fork group whose testbench never reaches a $save fails every run with
+# the reason, and leaves no coverage file where the shared start ran.
+file(WRITE ${OUT}/nosave.list "%fork\na: ${SRC}/examples/cli/init.sv +A\nb: ${SRC}/examples/cli/init.sv +B\n")
+execute_process(COMMAND ${MR} ${OUT}/nosave.list -exe ${MSIM} -o ${OUT}/nosave -seed 1 -cov
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 1 OR NOT out MATCHES "0 passed, 2 failed" OR NOT out MATCHES "ended before a \\$save or \\$incsave"
+   OR EXISTS ${SRC}/examples/cli/cov.json)
+  message(FATAL_ERROR "%fork without a $save: rc=${rc}\n${out}${err}")
+endif()
 # Two tests whose run directories would be one (a/b and a_b) are refused.
 file(WRITE ${OUT}/clash.list "a/b: ${SRC}/examples/cli/init.sv\na_b: ${SRC}/examples/cli/init.sv\n")
 execute_process(COMMAND ${MR} ${OUT}/clash.list -exe ${MSIM} -o ${OUT}/clash

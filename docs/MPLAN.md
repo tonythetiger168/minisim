@@ -197,6 +197,29 @@ run time instead, which gives the cheapest way to the same coverage.
   seeds, rank the runs with `mcov rank regress.d/runs/*/cov.json -o keep.txt`).
 - Failing tests are left out; `-all` ranks them too. The seeds of a test
   count together.
+- `-next N` plans the next N runs: a seed goes where another seed is most
+  likely to add items. For each test, the items exactly one of its seeds
+  covered, divided by its seed count, estimate what one more seed finds
+  (the Good-Turing estimate of the unseen). A test whose seeds keep covering
+  the same items is *estimated* saturated: no item seen once is not proof
+  that a rare bin is not still waiting, so while items stay uncovered a
+  quarter of the budget (at least one run) goes to exploration seeds for
+  those tests, fewest seeds first, and all of it when no test has an
+  estimate above zero. With a plan, only the tests and items of features
+  that still have uncovered items count; `-by rate` divides by the seconds
+  per run. It prints the uncovered items (and, with a plan, the features
+  still open) and the runs so far against the runs planned, and writes
+  `TEST SEED` lines to `-next-file` (default `next.runs`) for
+  `mregress tests.list -runs next.runs`, written whole (a temporary file
+  renamed into place) with a first comment line saying when and from which
+  results. The last plan moves to `next.runs.prev` first. When it plans no
+  run it writes no file and exits 1, so no old plan stays active: an empty
+  plan of runs is not a pass, and `mregress -runs next.runs` then stops. These runs are
+  extra seeds on top of the full regression and its fixed-seed tests; they
+  never stand in for it, and the plan's goals and gates still decide
+  signoff. In a test with one saturated and one open covergroup test (4
+  and 256 bins), equal seeds per test reached 202 items in 32 runs and
+  `-next 8` rounds 211 in 24, about a quarter fewer runs.
 - With a plan, each feature lists the tests that cover points of its own
   coverage metrics, most points first.
 - `-json FILE` writes all of it; `-n N` prints only the first N ranks.

@@ -1,0 +1,7 @@
+# mregress self-test of %fork (tests/mregress.cmake): one shared start, a
+# forked run per test and seed.
+%fork
+one: fork_tb.sv +N=1 @pass=n=1 acc=1001
+two: fork_tb.sv +N=2 @pass=n=2 acc=1002
+bad: fork_tb.sv +N=9
+alone: fork_tb.sv +N=3 +define+OTHER @pass=n=3 acc=1003

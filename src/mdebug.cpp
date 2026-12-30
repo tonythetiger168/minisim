@@ -1495,9 +1495,30 @@ struct Tool {
         }
         const Symbol* s = find(base);
         if (!s) return false;
+        // The trace visits the fan-in cone one signal at a time; read the
+        // cone's waves in one pass over the file first (a lazy VCD would
+        // otherwise be scanned once per signal).
+        std::set<const Symbol*> cone;
+        coneOf(s, depth + 1, cone);
+        std::vector<std::string> names;
+        for (const Symbol* c : cone) names.push_back(path(*c));
+        if (!elem.empty()) names.push_back(path(*s) + elem);
+        vcd.fetch(names);
         Seen seen;
         active(s, at ? *at : vcd.end, depth, 0, seen, elem);
         return true;
+    }
+    // Every signal of the static fan-in cone of s, `depth` levels deep: the
+    // signals each driver reads, and those its conditions read.
+    void coneOf(const Symbol* s, int depth, std::set<const Symbol*>& out) {
+        if (!out.insert(s).second || depth <= 0) return;
+        auto it = db.driversOf.find(s);
+        if (it == db.driversOf.end()) return;
+        for (int i : it->second) {
+            const Driver& d = db.drivers[i];
+            for (const Symbol* r : d.reads) coneOf(r, depth - 1, out);
+            for (const Symbol* c : d.creads) coneOf(c, depth - 1, out);
+        }
     }
 
     // ------------------------------------------------------------ database

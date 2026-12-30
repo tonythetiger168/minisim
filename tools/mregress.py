@@ -10,6 +10,7 @@ optional ``@key=value`` settings on the same line:
     # comment
     %sim msim                   default simulator (the -sim option wins)
     %common +define+FAST        arguments added to every test
+    %fork                       tests share their start (see "Shared start")
     -f more.list                include another list (relative to this one)
     adder: rtl/adder.sv tb/adder_tb.sv -top adder_tb @seeds=4 @timeout=60
     smoke: tb.sv @expect=inline @pass=TEST PASSED
@@ -57,6 +58,17 @@ runs, never run directories left from an earlier one, and records in
 results.json (``"coverage"``) whether every run that ran wrote its
 database: coverage that is not complete exits 1, and a failed merge leaves
 no cov.json behind.
+
+Shared start. ``%fork`` in a list says its testbenches end the start every
+test shares (reset, boot, link training) with a ``$save`` and read their
+test plusargs only after it. The runs of one design (same arguments but for
+run-time plusargs, every test and seed) then go as one ``msim -fork-runs``:
+the start runs once and each run forks from it in memory, in its own run
+directory, with its seed and plusargs. Each run's log is the shared start's
+output followed by its own, and its verdict, coverage and result are its
+own. ``@fork=0`` keeps a test out. A group's testbench that never reaches a
+``$save`` fails its runs. Not with ``-farm``. 8 tests with a 30M-cycle
+reset on 4 cores: 13.3 s, 5.8 s with %fork.
 
 Farm. ``-farm`` sends every run to a compute farm instead of this machine:
 
@@ -165,6 +177,9 @@ def parse_list(path, tests, settings, seen=None):
                 continue
             if line.startswith("%common "):
                 settings.setdefault("common", []).extend(shlex.split(line.split(None, 1)[1]))
+                continue
+            if line == "%fork":
+                settings["fork"] = True
                 continue
             if line.startswith("-f "):
                 parse_list(os.path.join(base, line[3:].strip()), tests, settings, seen)
@@ -644,6 +659,125 @@ def runs_jobs(path, tests, seed=None, seeds=None):
     return jobs
 
 
+FORK_RUN_RX = re.compile(r"^msim: run (.+): (?:passed|failed) \(exit status (-?\d+)\)$")
+
+
+def fork_groups(jobs, common, sim, compiled, farm):
+    """%fork: the jobs that can share one start, as lists of jobs, and the
+    rest. A group is the jobs (tests and seeds) of one build key: same
+    directory and arguments but for run-time plusargs, which go on each
+    forked run's line (so none may hold white space)."""
+    if sim != "msim" or farm is not None:
+        return [], list(jobs)
+    keyed, rest = {}, []
+    for j in jobs:
+        t = j[0]
+        plus = [x for x in resolve(common + t.args, t.base) if x.startswith("+")]
+        if (t.opts.get("fork", "1") == "0" or sim in t.opts.get("skip", "").split(",")
+                or any(c.isspace() for x in plus for c in x)):
+            rest.append(j)
+            continue
+        keyed.setdefault(build_key(t, common), []).append(j)
+    groups = []
+    for g in keyed.values():
+        (groups if len(g) > 1 else rest).append(g if len(g) > 1 else g[0])
+    return groups, rest
+
+
+def run_fork_group(group, sim, exe, outdir, timeout_default, common, cov=False, fork_jobs=1, compiled=False, build=None):
+    """One msim -fork-runs for a group: the shared start (to the testbench's
+    first $save) runs once, then one forked run per job, each in its own run
+    directory. A run's verdict is checked on the shared start's output
+    followed by its own, which is what a whole run prints."""
+    test0, seed0 = group[0]
+    key_args = list(build_key(test0, common)[1])
+    name = f"{build or test0.name.replace('/', '_')}_s{seed0}"
+    gdir = os.path.join(outdir, "fork", name)
+    os.makedirs(gdir, exist_ok=True)
+    lines, rundirs = [], []
+    for t, sd in group:
+        rundir = os.path.join(outdir, "runs", f"{t.name.replace('/', '_')}_s{sd}")
+        os.makedirs(rundir, exist_ok=True)
+        for old in ("cov.json", "cov.json.cnt", "msim.log"):
+            if os.path.exists(os.path.join(rundir, old)):
+                os.remove(os.path.join(rundir, old))
+        plus = [x for x in resolve(common + t.args, t.base)
+                if x.startswith("+") and not x.startswith(MSIM_PLUS_BUILD) and x not in MSIM_PLUS_BUILD_EXACT]
+        lines.append(" ".join([rundir, "-seed", str(sd)] + plus))
+        rundirs.append(rundir)
+    runs_file = os.path.join(gdir, "runs.txt")
+    with open(runs_file, "w", encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in lines))
+    args = key_args + ["-fork-runs", runs_file, "-fork-jobs", str(fork_jobs)]
+    if cov:
+        args += ["-cov", "cov.json"]   # a relative name: each forked run writes its own, in its directory
+    if compiled and "-compile" not in args:
+        args += ["-compile"]
+    if "-compile" in args and "-o" not in args:
+        args += ["-o", os.path.join(outdir, "build", build or test0.name.replace("/", "_"))]
+    cmd = command(sim, exe, args, seed0, gdir, 1)
+    for rundir in rundirs + [gdir]:
+        with open(os.path.join(rundir, "cmd.sh"), "w") as f:
+            f.write(f"#!/bin/sh\n# forked from the shared start of {os.path.relpath(gdir, outdir)}\n"
+                    f"cd {shlex.quote(test0.base)}\n{cmd}\n")
+    # The children share one wall clock: each run's own limit, once per wave of -fork-jobs runs.
+    waves = -(-len(group) // max(1, fork_jobs))
+    timeout = max(float(t.opts.get("timeout", timeout_default)) for t, _ in group) * (waves + 1)
+    start, timed_out = time.time(), False
+    stray = os.path.join(test0.base, "cov.json")
+    stray_before = os.path.exists(stray) and os.stat(stray).st_mtime
+    p = subprocess.Popen("exec " + cmd, shell=True, cwd=test0.base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(p.pid, 9)
+        except OSError:
+            pass
+        out, err = p.communicate()
+    secs = time.time() - start
+    text = out.decode("utf-8", errors="replace")
+    etext = err.decode("utf-8", errors="replace")
+    with open(os.path.join(gdir, "sim.log"), "w", encoding="utf-8") as f:
+        f.write(text + ("\n---- stderr ----\n" + etext if etext else ""))
+    if cov and os.path.exists(stray) and os.stat(stray).st_mtime != stray_before:
+        os.remove(stray)   # the shared start ended without forking and wrote the -cov file where it ran
+    status_of = {}
+    shared = []
+    for ln in text.splitlines():
+        m = FORK_RUN_RX.match(ln)
+        if m:
+            status_of[m.group(1)] = int(m.group(2))
+        elif not re.match(r"^msim: \d+ runs forked at time ", ln):
+            shared.append(ln)
+    results = []
+    for (t, sd), rundir in zip(group, rundirs):
+        try:
+            with open(os.path.join(rundir, "msim.log"), encoding="utf-8", errors="replace") as f:
+                own = f.read()
+        except OSError:
+            own = ""
+        with open(os.path.join(rundir, "sim.log"), "w", encoding="utf-8") as f:
+            f.write("\n".join(shared) + ("\n" if shared else "") + own
+                    + ("\n---- stderr of the shared start ----\n" + etext if etext else ""))
+        targs = resolve(common + t.args, t.base)
+        if rundir not in status_of:
+            why = ("timeout" if timed_out else
+                   "fork: the shared start ended before a $save or $incsave, no run was forked" if "no runs were forked" in etext
+                   else f"fork: no status for this run (msim exit status {p.returncode})")
+            status, reason = "fail", why
+        else:
+            status, reason = check(t, targs, status_of[rundir], shared + own.splitlines(), etext.splitlines(), False, sim)
+        if applies(t, "xfail", sim):
+            status, reason = ("xfail", t.opts["xfail"]) if status == "fail" else ("xpass", "passes: remove @xfail / //! xfail")
+        results.append({"test": t.name, "seed": sd, "status": status, "reason": reason,
+                        "seconds": round(secs / len(group), 3), "log": os.path.relpath(os.path.join(rundir, "sim.log"), outdir),
+                        "cmd": cmd, "fork": os.path.relpath(gdir, outdir)})
+    return results
+
+
 def write_junit(results, path, sim):
     suite = ET.Element("testsuite", name=f"mregress.{sim}", tests=str(len(results)),
                        failures=str(sum(r["status"] in ("fail", "xpass") for r in results)),
@@ -831,17 +965,25 @@ def main(argv=None):
         if a.cov and sim != "msim":
             ap.error("-cov needs -sim msim")
         builds = build_dirs(tests, settings.get("common", [])) if sim == "msim" else {}
-        futs = [pool.submit(run_one, j, sim, exe, outdir, a.timeout, settings.get("common", []), a.cov,
-                            threads if sim == "msim" else 0, a.compile, farm, builds.get(j[0].name)) for j in jobs]
+        common = settings.get("common", [])
+        # %fork: the jobs of one design share their start (one msim
+        # -fork-runs each); each group gets its share of the physical cores.
+        groups, single = fork_groups(jobs, common, sim, a.compile, farm) if settings.get("fork") else ([], jobs)
+        futs = [pool.submit(run_fork_group, g, sim, exe, outdir, a.timeout, common, a.cov,
+                            min(len(g), max(1, round(physical * len(g) / len(jobs)))), a.compile, builds.get(g[0][0].name))
+                for g in groups]
+        futs += [pool.submit(run_one, j, sim, exe, outdir, a.timeout, common, a.cov,
+                             threads if sim == "msim" else 0, a.compile, farm, builds.get(j[0].name)) for j in single]
         for fut in cf.as_completed(futs):
-            r = fut.result()
-            results.append(r)
-            if farm is not None and farm.dry:
-                continue
-            if not a.q:
-                tag = r["status"].upper()
-                extra = f"  {r['reason']}" if r["status"] in ("fail", "xpass", "xfail") else ""
-                print(f"{tag}  {r['test']}  seed={r['seed']}  {r['seconds']:.2f}s{extra}", flush=True)
+            got = fut.result()
+            for r in got if isinstance(got, list) else [got]:
+                results.append(r)
+                if farm is not None and farm.dry:
+                    continue
+                if not a.q:
+                    tag = r["status"].upper()
+                    extra = f"  {r['reason']}" if r["status"] in ("fail", "xpass", "xfail") else ""
+                    print(f"{tag}  {r['test']}  seed={r['seed']}  {r['seconds']:.2f}s{extra}", flush=True)
 
     if farm is not None and farm.dry:
         for r in sorted(results, key=lambda r: (r["test"], r["seed"])):

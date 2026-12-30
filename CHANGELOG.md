@@ -7,6 +7,9 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Changed
+- mvplat: RISC-V F and D add, subtract, multiply, divide, square root and (once inexact is set) fused multiply-add skip the host's rounding-mode and flag calls in the common case (round to nearest even, normal operands and result), with flags from exact error tests: same results and flags, 2.4 times as fast on a floating-point-heavy RV64 program (`MVPLAT_NO_HARDFLOAT=1` turns it off; `tests/test_fpu.cpp`).
+
 ### Added
 - mvplat: the hypervisor extension H on RV64 harts (HS, VS and VU modes, the H and VS CSRs, two-stage translation with Sv39x4/Sv48x4/Sv57x4 G stage, guest-page faults with htval/mtval2 and htinst/mtinst, virtual-instruction faults, HLV/HLVX/HSV, HFENCE, VS interrupts through hvip and hideleg), as XiangShan's default configuration has; `tests/vplat/hyp.c` (docs/VPLAT.md).
 - `mvplat -cpu a7` and `-cpumodel a7`: a model of in-order Armv7-A cores of that class (AArch32 at PL0 and PL1): the processor modes and banked registers, AArch32 exceptions and their returns, CP15 at PL1, the short-descriptor and LPAE translation with their fault codes, FPEXC / CPACR gating of VFPv4-D32 and Advanced SIMD; Armv8-only AArch32 instructions are UNDEFINED. 32-bit Arm ELFs and Linux zImages choose it by themselves. Ubuntu's armhf kernel boots to a BusyBox shell (2 processors, and 4 with `-mt`); random Armv7-A blocks match `qemu-arm -cpu cortex-a7`. The cycle model gets an A32 / T32 front end (`src/vp/a32timing.hpp`), which also times 32-bit code on a53 / a35. Fixed: MSR (immediate) in A32 was not decoded (docs/VPLAT.md).
@@ -18,6 +21,18 @@ Spec references are IEEE 1800-2023 clauses.
   conductance; Norton drivers `rnm_vsrc`, `rnm_isrc`, `rnm_rload`), the
   resistor `rnm_res`, the analog I/O pad `rnm_apad` with ESD clamps,
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
+- `mplan rank -next N`: plans the next N runs by coverage. Per test, the
+  items only one of its seeds covered, over its seed count, estimate what
+  another seed adds, and with a plan only features still short of full
+  coverage count. That is an estimate, so while items stay uncovered a
+  quarter of the budget (at least one run) explores the tests estimated
+  saturated. It prints the uncovered items and features and the runs so far
+  against the runs planned, writes `TEST SEED` lines (`-next-file`, default
+  `next.runs`, written whole, first line saying when and from which
+  results) for `mregress -runs`. The last plan moves to `next.runs.prev`;
+  when it plans no run it exits 1 and leaves no `next.runs`, so an old
+  plan cannot be run by mistake. The runs are extra seeds on top of the full regression,
+  never a replacement for it.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
 - msim `-fork-runs FILE`: the shared start of a regression (reset, boot)
@@ -45,6 +60,14 @@ Spec references are IEEE 1800-2023 clauses.
   results.json records the selection (expected, executed, skipped, every
   run) as not a full regression, and a full record in the same directory is
   kept as results.full.json / cov.full.json.
+- `mregress`: `%fork` in a test list runs the start that tests share once.
+  Its testbenches end the shared start (reset, boot) with a `$save` and read
+  their test plusargs after it; the tests and seeds of one design then go as
+  one `msim -fork-runs`, each run forked from the shared start in memory
+  into its own run directory with its seed and plusargs, with its own log
+  (shared start first), verdict and coverage. `@fork=0` keeps a test out; a
+  testbench that never reaches a `$save` fails its runs. 8 tests with a
+  30M-cycle reset on 4 cores: 13.3 s before, 5.8 s with `%fork`.
 - `mregress -cov` merges only the runs of this regression into cov.json, and
   removes a run's old database before it runs, so run directories left by an
   earlier regression in the same `-o` (another selection, an older design) no
@@ -59,12 +82,15 @@ Spec references are IEEE 1800-2023 clauses.
 - `msim -cov DB` also writes `DB.cnt`, the run's counts as binary words with a digest of the coverage layout. `mcov` decodes the JSON of only the first run of each layout and adds the other runs' counts word by word: merging 400 runs of a 100k-item design went from 29 s to 1.3 s on one core (6.3 s to 0.9 s on four), with the same merged database byte for byte. A counts file older than its database is ignored; JSON stays the database format.
 
 ### Changed
+- `mdebug -active` on a VCD reads the trace's whole fan-in cone in one pass
+  over the file instead of one pass per signal: 3.2 to 9.5 s down to 0.5 to
+  0.65 s on a 0.8 GB VCD, same output.
+- mlint is faster on large designs: OpenTitan's top_earlgrey lints in 15 s on four threads (was 25.7 s) and 24.5 s on one (was 46.8 s), with the same findings. The formal-assisted checks find reachable register values incrementally (8.9 s to 2.3 s); the CDC checker merges sorted source lists instead of sorting them and finds each clock net's domain once (7.7 s to 3.9 s).
+- mlint, mdft and mdebug read a command line as msim does: one compilation unit for all files (3.12.1) and names usable before their declaration, so an msim file list works unchanged (`--single-unit=false`, `--allow-use-before-declare=false` turn these off).
 - `mbug`: GitHub and Redmine look up every failure signature of a run in
   one listing instead of one request each (Jira already did), and each
   issue's reproduction command and attached log come from the shortest
   failing run of its signature instead of the first.
-- mlint is faster on large designs: OpenTitan's top_earlgrey lints in 15 s on four threads (was 25.7 s) and 24.5 s on one (was 46.8 s), with the same findings. The formal-assisted checks find reachable register values incrementally (8.9 s to 2.3 s); the CDC checker merges sorted source lists instead of sorting them and finds each clock net's domain once (7.7 s to 3.9 s).
-- mlint, mdft and mdebug read a command line as msim does: one compilation unit for all files (3.12.1) and names usable before their declaration, so an msim file list works unchanged (`--single-unit=false`, `--allow-use-before-declare=false` turn these off).
 
 ### Fixed
 - mvplat: medeleg bit 0 (instruction address misaligned) is read-only 0 while C is on, as the exception cannot happen then.

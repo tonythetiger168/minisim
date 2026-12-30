@@ -130,6 +130,12 @@ machine, for `-active` end to end:
 | `-threads 2` | 1.3 |
 | `-threads 4` | 0.9 |
 
+Only the signals a query needs are read. `-active` reads the whole static
+fan-in cone it may visit (`-depth` + 1 levels of drivers and their
+conditions) in one pass over the file, not one pass per signal: on a
+0.8 GB VCD of `bench/gen_soc.py 16 200000`, `-active` on an accumulator went
+from 3.2 s (depth 2) and 9.5 s (default depth) to 0.5 s and 0.65 s.
+
 An FST is decoded in time slices, one libfst reader per thread: a 19 MB FST
 of the same run (14.7 million changes) reads in about 3 s on one thread and 1.1 s
 on four.
