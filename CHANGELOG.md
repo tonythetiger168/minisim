@@ -18,6 +18,10 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
+- msim `-fork-runs FILE`: the shared start of a regression (reset, boot)
+  runs once; at the first `$save` msim forks one run per line
+  (`DIR [-seed N] [+plusarg ...]`), each going on from that state in
+  memory with no replay; `-fork-jobs N` at a time (docs/CHECKPOINT.md).
 - `mregress -compile` builds once per design instead of once per test:
   tests that differ only in run-time plusargs (`+UVM_TESTNAME=...`) share
   one simv, as the seeds of a test already did. Defines, include
@@ -47,12 +51,17 @@ Spec references are IEEE 1800-2023 clauses.
 - `mvplat -cpumodel xj-e2`: a cycle-accurate timing model of the Xianji-E2 cores (6-stage in-order dual issue, gshare/BTB/RAS, ITLB/DTLB, L1 I/D, a shared inclusive L2 with a directory, AXI4 memory) for RISC-V harts. Up to 8 cores run in the order of their cycles, the same every run; `mcycle` and `mtime` follow the model. `-cpumodel-from N` times only after N instructions, `-cpumodel-stats FILE` writes per-core counts. A 4-core Ubuntu kernel boots to `/init` under the model in about 40 s (docs/VPLAT.md).
 - `msim -cov DB` also writes `DB.cnt`, the run's counts as binary words with a digest of the coverage layout. `mcov` decodes the JSON of only the first run of each layout and adds the other runs' counts word by word: merging 400 runs of a 100k-item design went from 29 s to 1.3 s on one core (6.3 s to 0.9 s on four), with the same merged database byte for byte. A counts file older than its database is ignored; JSON stays the database format.
 
+### Changed
+- mlint is faster on large designs: OpenTitan's top_earlgrey lints in 15 s on four threads (was 25.7 s) and 24.5 s on one (was 46.8 s), with the same findings. The formal-assisted checks find reachable register values incrementally (8.9 s to 2.3 s); the CDC checker merges sorted source lists instead of sorting them and finds each clock net's domain once (7.7 s to 3.9 s).
+- mlint, mdft and mdebug read a command line as msim does: one compilation unit for all files (3.12.1) and names usable before their declaration, so an msim file list works unchanged (`--single-unit=false`, `--allow-use-before-declare=false` turn these off).
+
 ### Fixed
 - mvplat: medeleg bit 0 (instruction address misaligned) is read-only 0 while C is on, as the exception cannot happen then.
 - mvplat: a single step (gdb's `stepi`) no longer runs a second instruction after a WFI that does not wait, or after an instruction fetch fault or an illegal compressed instruction.
 - A cast to a signed type of an unsigned operation of the same width is signed again: `int'(u % 31) - k` under a divide, `>>>`, `%` or `<` worked as an unsigned value, so `(64 * (int'($urandom % 31) - 15)) / 100` gave 42949665 instead of -7 (6.24.1, 11.8.1, `6.24.1-cast-signed-operation`). The IR_Receiver testbench of the SoC IP portfolio hung on it.
 - A `fork ... join_none` in a loop body again sees its own pass's automatic class handle, string or real (0.1.1 regression: every process saw the last pass's handle), and now also its own unpacked struct (9.3.2, 6.21, `9.3.2-fork-loop-automatic-types`).
 - msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
+- mlint CDC/RDC: a combinational loop between whole signals gave findings that changed with `-threads` (on OpenTitan, 24,052 with one thread and 24,885 with four). Each loop is now one strongly connected component whose signals share all its sources, the same at every thread count.
 
 ## [0.1.1] - 2026-12-11
 
