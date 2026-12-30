@@ -42,6 +42,22 @@ directory per design under <o>/build: the seeds of a test, and tests that
 differ only in run-time plusargs (+UVM_TESTNAME=..., +N=...), share one C++
 build. Different sources, defines or options get their own.
 
+Ranked runs. ``-runs FILE`` runs only the runs in FILE, one a line: a test
+name (its usual seeds), ``NAME SEED``, or a run path such as
+regress.d/runs/NAME_s7/cov.json. ``mcov rank -o keep.txt`` writes the runs
+that add coverage that way and ``mplan rank -keep`` writes test names, so a
+nightly can run everything with -cov and the next regressions only what
+added coverage.
+A line that names no test, or a file that selects no run, is an error
+(status 2) before anything runs. results.json then records the selection
+(``"selection"``: file, expected, executed, skipped, runs) and says it is not
+a full regression; a full regression's record in the same directory is kept
+as results.full.json and cov.full.json. -cov merges only this regression's
+runs, never run directories left from an earlier one, and records in
+results.json (``"coverage"``) whether every run that ran wrote its
+database: coverage that is not complete exits 1, and a failed merge leaves
+no cov.json behind.
+
 Farm. ``-farm`` sends every run to a compute farm instead of this machine:
 
     -farm lsf                 bsub -K            (IBM Spectrum LSF, OpenLava)
@@ -510,7 +526,13 @@ def run_one(job, sim, exe, outdir, timeout_default, common, cov=False, threads=0
     rundir = os.path.join(outdir, "runs", f"{test.name.replace('/', '_')}_s{seed}")
     os.makedirs(rundir, exist_ok=True)
     if cov:
-        args = args + ["-cov", os.path.join(rundir, "cov.json")]
+        # A database left by an earlier regression in this directory must not
+        # count for this run if this run writes none.
+        db = os.path.join(rundir, "cov.json")
+        for old in (db, db + ".cnt"):   # the counts file msim writes beside it, too
+            if os.path.exists(old):
+                os.remove(old)
+        args = args + ["-cov", db]
     if sim == "msim" and compiled and "-compile" not in args:
         args = args + ["-compile"]
     if sim == "msim" and "-compile" in args and "-o" not in args:
@@ -574,6 +596,52 @@ def run_one(job, sim, exe, outdir, timeout_default, common, cov=False, threads=0
     return {"test": test.name, "seed": seed, "status": status, "reason": reason,
             "seconds": round(secs, 3), "log": os.path.relpath(os.path.join(rundir, "sim.log"), outdir),
             "cmd": cmd}
+
+
+RUN_DIR_RX = re.compile(r"(?:^|/)runs/([^/]+)_s(\d+)(?:/|$)")
+
+
+def runs_jobs(path, tests, seed=None, seeds=None):
+    """The runs a ranked list asks for. A line is a test name (its usual
+    seeds, as without -runs), "NAME SEED", or a path into a run directory
+    (<o>/runs/NAME_sSEED/...), as mcov rank -o writes; mplan rank -keep
+    writes names. A line that names no test, or a file that selects no run,
+    is an error (ValueError): a stale ranking must not pass as a green
+    regression with nothing run."""
+    byname = {t.name: t for t in tests}
+    bydir = {t.name.replace("/", "_"): t for t in tests}
+    first = seed if seed is not None else random.randrange(1, 2**31)
+    jobs, seen, unknown = [], set(), []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = RUN_DIR_RX.search(line.replace(os.sep, "/"))
+            words = line.split()
+            if m and m.group(1) in bydir:
+                want = [(bydir[m.group(1)], int(m.group(2)))]
+            elif len(words) == 2 and words[0] in byname and words[1].isdigit():
+                want = [(byname[words[0]], int(words[1]))]
+            elif len(words) == 1 and words[0] in byname:
+                t = byname[words[0]]
+                if "seed" in t.opts and seeds is None:
+                    want = [(t, int(t.opts["seed"]))]
+                else:
+                    want = [(t, first + i) for i in range(seeds if seeds is not None else int(t.opts.get("seeds", 1)))]
+            else:
+                unknown.append(line)
+                continue
+            for j in want:
+                if (j[0].name, j[1]) not in seen:
+                    seen.add((j[0].name, j[1]))
+                    jobs.append(j)
+    if unknown:
+        raise ValueError(f"-runs {path}: {len(unknown)} line(s) name no test in the list: "
+                         + ", ".join(unknown[:5]) + (" ..." if len(unknown) > 5 else ""))
+    if not jobs:
+        raise ValueError(f"-runs {path}: selects no run")
+    return jobs
 
 
 def write_junit(results, path, sim):
@@ -658,6 +726,9 @@ def main(argv=None):
     ap.add_argument("-timeout", type=float, default=300, help="seconds per run (default 300)")
     ap.add_argument("-filter", help="only tests whose name matches this regex")
     ap.add_argument("-rerun", action="store_true", help="rerun the failures recorded in <o>/results.json")
+    ap.add_argument("-runs", metavar="FILE",
+                    help="run only the tests (and seeds) listed in FILE: 'NAME', 'NAME SEED', or a run "
+                         "path such as regress.d/runs/NAME_sSEED/cov.json (mplan rank -keep, mcov rank -o)")
     ap.add_argument("-q", action="store_true", help="print only the summary")
     ap.add_argument("-chapters", action="store_true",
                     help="print a pass table per chapter (leading number of the test name; on by default with -spec)")
@@ -687,6 +758,13 @@ def main(argv=None):
         tests = [t for t in tests if re.search(a.filter, t.name)]
     if not tests:
         ap.error("no tests (give a test list or -spec DIR)")
+    # Run and build directories use the name with / as _: two tests that
+    # map to one directory would overwrite each other's logs and coverage.
+    dirs = {}
+    for t in tests:
+        other = dirs.setdefault(t.name.replace("/", "_"), t.name)
+        if other != t.name:
+            ap.error(f"tests {other} and {t.name} would share the run directory {t.name.replace('/', '_')}")
     sim = a.sim or settings.get("sim", "msim")
     if sim not in ("msim", "vcs", "xrun", "questa", "iverilog"):
         ap.error(f"unknown simulator {sim}")
@@ -720,6 +798,13 @@ def main(argv=None):
         failed = {(r["test"], r["seed"]) for r in previous if r["status"] in ("fail", "xpass")}
         byname = {t.name: t for t in tests}
         jobs = [(byname[n], s) for n, s in sorted(failed) if n in byname]
+    elif a.runs:
+        try:
+            jobs = runs_jobs(a.runs, tests, a.seed, a.seeds)
+        except ValueError as e:
+            ap.error(str(e))
+        except OSError as e:
+            ap.error(f"-runs {a.runs}: {e.strerror}")
     else:
         first = a.seed if a.seed is not None else random.randrange(1, 2**31)
         for t in tests:
@@ -778,19 +863,46 @@ def main(argv=None):
     summary = {"simulator": sim, "lists": [os.path.abspath(l) for l in a.lists],
                "spec": os.path.abspath(a.spec) if a.spec else None, "passed": npass, "failed": nfail, "skipped": nskip, "xfail": nxfail,
                "seconds": round(time.time() - start, 3), "runs": sorted(results, key=lambda r: (r["test"], r["seed"]))}
-    with open(os.path.join(outdir, "results.json"), "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=1)
-    write_junit(summary["runs"], os.path.join(outdir, "junit.xml"), sim)
-    write_html(summary["runs"], groups, os.path.join(outdir, "report.html"), sim)
-
+    if a.runs:
+        # A subset, recorded as one: the file, every run it asked for, and
+        # that it is not a full regression. A full regression's record in
+        # this directory is kept as results.full.json (cov.full.json).
+        summary["selection"] = {"file": os.path.abspath(a.runs), "expected": len(jobs), "executed": len(results) - nskip,
+                                "skipped": nskip, "runs": sorted([j[0].name, j[1]] for j in jobs), "full_regression": False}
+        try:
+            with open(os.path.join(outdir, "results.json"), encoding="utf-8") as f:
+                full = "selection" not in json.load(f)
+        except (OSError, ValueError):
+            full = False
+        if full:
+            for name in ("results", "cov"):
+                if os.path.exists(os.path.join(outdir, f"{name}.json")):
+                    shutil.copyfile(os.path.join(outdir, f"{name}.json"), os.path.join(outdir, f"{name}.full.json"))
     if a.cov:
-        dbs = sorted(glob.glob(os.path.join(outdir, "runs", "*", "cov.json")))
+        # Coverage of this record only, and said to be complete only when it
+        # is: the merged database and report of an earlier regression are
+        # removed first (a full one was kept above as cov.full.json), every
+        # run of this record that ran must have written its database, and a
+        # merge or report that fails leaves no merged database behind.
+        merged, cov_html = os.path.join(outdir, "cov.json"), os.path.join(outdir, "cov_html")
+        for old in (merged, merged + ".cnt"):
+            if os.path.exists(old):
+                os.remove(old)
+        shutil.rmtree(cov_html, ignore_errors=True)
+        want = [(r, os.path.join(outdir, "runs", f"{r['test'].replace('/', '_')}_s{r['seed']}", "cov.json"))
+                for r in summary["runs"] if r["status"] != "skip"]
+        dbs = [db for _, db in want if os.path.exists(db)]
+        missing = [f"{r['test']} seed {r['seed']}" for r, db in want if not os.path.exists(db)]
         here = os.path.dirname(os.path.abspath(__file__))
         mcov = next((c for c in (os.path.join(here, "mcov"), os.path.join(here, "mcov.py")) if os.path.exists(c)), None)
-        if dbs and mcov:
+        error = None
+        if not mcov:
+            error = "mcov not found next to mregress"
+        elif not dbs:
+            error = "no run wrote a coverage database"
+        else:
             # One load of the run databases (in parallel), then save and report
             # from memory, instead of a merge pass and a second load to report.
-            merged = os.path.join(outdir, "cov.json")
             try:
                 import importlib.machinery, importlib.util
                 sys.path.insert(0, here)
@@ -798,12 +910,32 @@ def main(argv=None):
                 mc = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mc)
                 sys.modules.setdefault("mcov", mc)   # worker processes unpickle mcov functions
-                db = mc.load_all(dbs, a.j)
-                mc.save(db, merged)
-                mc.main(["report", merged, "-html", os.path.join(outdir, "cov_html")])
-            except (AttributeError, ImportError, SyntaxError):   # an older mcov
-                subprocess.run([sys.executable, mcov, "merge", *dbs, "-o", merged], stdout=subprocess.DEVNULL, check=False)
-                subprocess.run([sys.executable, mcov, "report", merged, "-html", os.path.join(outdir, "cov_html")], check=False)
+                use_module = hasattr(mc, "load_all") and hasattr(mc, "save")
+            except (ImportError, SyntaxError):   # an older mcov
+                use_module = False
+            try:
+                if use_module:
+                    mc.save(mc.load_all(dbs, a.j), merged)
+                    rc = mc.main(["report", merged, "-html", cov_html]) or 0
+                else:
+                    rc = subprocess.run([sys.executable, mcov, "merge", *dbs, "-o", merged], stdout=subprocess.DEVNULL).returncode
+                    rc = rc or subprocess.run([sys.executable, mcov, "report", merged, "-html", cov_html]).returncode
+                if rc:
+                    error = f"mcov exited with status {rc}"
+            except (Exception, SystemExit) as e:   # a database mcov cannot read, a full disk
+                error = f"mcov: {e}"
+        if error:
+            for old in (merged, merged + ".cnt"):
+                if os.path.exists(old):
+                    os.remove(old)
+            shutil.rmtree(cov_html, ignore_errors=True)
+        summary["coverage"] = {"status": "failed" if error else "incomplete" if missing else "complete",
+                               "expected": len(want), "emitted": len(dbs), "missing": missing, "error": error}
+    with open(os.path.join(outdir, "results.json"), "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=1)
+    write_junit(summary["runs"], os.path.join(outdir, "junit.xml"), sim)
+    write_html(summary["runs"], groups, os.path.join(outdir, "report.html"), sim)
+
     if a.plan:
         here = os.path.dirname(os.path.abspath(__file__))
         mplan = next((c for c in (os.path.join(here, "mplan"), os.path.join(here, "mplan.py")) if os.path.exists(c)), None)
@@ -818,10 +950,21 @@ def main(argv=None):
     print(f"\nmregress: {npass} passed, {nfail} failed, {nskip} skipped" + (f", {nxfail} known gaps (xfail)" if nxfail else "")
           + f" on {sim} in {summary['seconds']:.1f}s"
           f"  ({os.path.relpath(outdir)}/report.html)")
+    if a.runs:
+        print(f"mregress: a selection of {len(jobs)} run(s) from {a.runs}, not a full regression")
+    cov_ok = True
+    if a.cov:
+        c = summary["coverage"]
+        cov_ok = c["status"] == "complete"
+        if not cov_ok:
+            print(f"mregress: coverage {c['status']}: {c['emitted']} of {c['expected']} run(s) wrote a database"
+                  + (f"; missing: {', '.join(c['missing'][:5])}{' ...' if len(c['missing']) > 5 else ''}" if c["missing"] else "")
+                  + (f"; {c['error']}" if c["error"] else "")
+                  + ("" if c["status"] == "incomplete" else "; no merged coverage"), file=sys.stderr)
     for sig, rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         names = sorted({r["test"] for r in rs})
         print(f"  {len(rs):4d}  {sig}\n        {', '.join(names[:8])}{' ...' if len(names) > 8 else ''}")
-    return 0 if nfail == 0 else 1
+    return 0 if nfail == 0 and cov_ok else 1
 
 
 if __name__ == "__main__":

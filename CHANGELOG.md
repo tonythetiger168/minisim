@@ -7,7 +7,11 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Changed
+- mvplat: RISC-V F and D add, subtract, multiply, divide, square root and (once inexact is set) fused multiply-add skip the host's rounding-mode and flag calls in the common case (round to nearest even, normal operands and result), with flags from exact error tests: same results and flags, 2.4 times as fast on a floating-point-heavy RV64 program (`MVPLAT_NO_HARDFLOAT=1` turns it off; `tests/test_fpu.cpp`).
+
 ### Added
+- mvplat: the hypervisor extension H on RV64 harts (HS, VS and VU modes, the H and VS CSRs, two-stage translation with Sv39x4/Sv48x4/Sv57x4 G stage, guest-page faults with htval/mtval2 and htinst/mtinst, virtual-instruction faults, HLV/HLVX/HSV, HFENCE, VS interrupts through hvip and hideleg), as XiangShan's default configuration has; `tests/vplat/hyp.c` (docs/VPLAT.md).
 - `mvplat -cpu a7` and `-cpumodel a7`: a model of in-order Armv7-A cores of that class (AArch32 at PL0 and PL1): the processor modes and banked registers, AArch32 exceptions and their returns, CP15 at PL1, the short-descriptor and LPAE translation with their fault codes, FPEXC / CPACR gating of VFPv4-D32 and Advanced SIMD; Armv8-only AArch32 instructions are UNDEFINED. 32-bit Arm ELFs and Linux zImages choose it by themselves. Ubuntu's armhf kernel boots to a BusyBox shell (2 processors, and 4 with `-mt`); random Armv7-A blocks match `qemu-arm -cpu cortex-a7`. The cycle model gets an A32 / T32 front end (`src/vp/a32timing.hpp`), which also times 32-bit code on a53 / a35. Fixed: MSR (immediate) in A32 was not decoded (docs/VPLAT.md).
 - mvplat: Sdtrig address triggers on RISC-V (four per hart, mcontrol and mcontrol6 on fetch, load, store and AMO addresses, raising breakpoint exceptions; `tcontrol.MTE` in M mode). `libmvplat_ref.so` now matches Spike as DiffTest's Rocket Chip reference on all 134 RV64 riscv-tests: Rocket's writable misa (M, A, F, D, C; without C, jumps to an address not 4-byte aligned trap and xepc bit 1 reads 0), its medeleg and its mtval for misaligned jumps; the test driver raises the interrupts a design would take.
 - mvplat AArch32 at EL0 on `-cpu a53|a35`: 32-bit A32 and T32 programs under an AArch64 kernel, with VFPv4 (D32) and Advanced SIMD, the EL0 CP15 registers and the AArch32 ID registers (compat hwcaps `half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt lpae`). Ubuntu's armhf BusyBox runs under the Ubuntu arm64 kernel; random A32 and T32 blocks match qemu-arm register by register (`tests/vplat/a32/difftest32.sh`) (docs/VPLAT.md).
@@ -36,10 +40,31 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under
   `share/minisim/rnm`; docs/RNM.md, tests/rnm run interpreted and compiled.
+- `mregress -runs FILE`: run only the runs a coverage ranking kept. A line
+  is a test name, `NAME SEED`, or a run path as `mcov rank -o` writes
+  (`regress.d/runs/NAME_sSEED/cov.json`, seed kept); `mplan rank -keep`
+  lists work as they are. It fails closed: a line naming no test, or a file
+  that selects nothing, stops with status 2 before anything runs.
+  results.json records the selection (expected, executed, skipped, every
+  run) as not a full regression, and a full record in the same directory is
+  kept as results.full.json / cov.full.json.
+- `mregress -cov` merges only the runs of this regression into cov.json, and
+  removes a run's old database before it runs, so run directories left by an
+  earlier regression in the same `-o` (another selection, an older design) no
+  longer count. Two tests whose run directories would be one (`a/b` and
+  `a_b`) are refused. The merged cov.json, cov.json.cnt and
+  cov_html from an earlier regression are removed first; results.json gets
+  a `coverage` record (complete, incomplete or failed; runs expected,
+  databases written, the runs that wrote none). Coverage that is not
+  complete makes the exit status 1, and a failed merge or report, or no
+  database at all, leaves no merged coverage behind.
 - `mvplat -cpumodel xj-e2`: a cycle-accurate timing model of the Xianji-E2 cores (6-stage in-order dual issue, gshare/BTB/RAS, ITLB/DTLB, L1 I/D, a shared inclusive L2 with a directory, AXI4 memory) for RISC-V harts. Up to 8 cores run in the order of their cycles, the same every run; `mcycle` and `mtime` follow the model. `-cpumodel-from N` times only after N instructions, `-cpumodel-stats FILE` writes per-core counts. A 4-core Ubuntu kernel boots to `/init` under the model in about 40 s (docs/VPLAT.md).
 - `msim -cov DB` also writes `DB.cnt`, the run's counts as binary words with a digest of the coverage layout. `mcov` decodes the JSON of only the first run of each layout and adds the other runs' counts word by word: merging 400 runs of a 100k-item design went from 29 s to 1.3 s on one core (6.3 s to 0.9 s on four), with the same merged database byte for byte. A counts file older than its database is ignored; JSON stays the database format.
 
 ### Changed
+- `mdebug -active` on a VCD reads the trace's whole fan-in cone in one pass
+  over the file instead of one pass per signal: 3.2 to 9.5 s down to 0.5 to
+  0.65 s on a 0.8 GB VCD, same output.
 - mlint is faster on large designs: OpenTitan's top_earlgrey lints in 15 s on four threads (was 25.7 s) and 24.5 s on one (was 46.8 s), with the same findings. The formal-assisted checks find reachable register values incrementally (8.9 s to 2.3 s); the CDC checker merges sorted source lists instead of sorting them and finds each clock net's domain once (7.7 s to 3.9 s).
 - mlint, mdft and mdebug read a command line as msim does: one compilation unit for all files (3.12.1) and names usable before their declaration, so an msim file list works unchanged (`--single-unit=false`, `--allow-use-before-declare=false` turn these off).
 
