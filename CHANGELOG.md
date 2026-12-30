@@ -14,9 +14,14 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
 - `mplan rank -next N`: plans the next N runs by coverage. Per test, the
   items only one of its seeds covered, over its seed count, estimate what
-  another seed adds; saturated tests get no seeds, and with a plan only
-  features still short of full coverage count. Writes `TEST SEED` lines
-  (`-next-file`, default `next.runs`) for `mregress -runs`.
+  another seed adds, and with a plan only features still short of full
+  coverage count. That is an estimate, so while items stay uncovered a
+  quarter of the budget (at least one run) explores the tests estimated
+  saturated. It prints the uncovered items and features and the runs so far
+  against the runs planned, writes `TEST SEED` lines (`-next-file`, default
+  `next.runs`) for `mregress -runs`, and exits 1 without a file when it
+  plans no run. The runs are extra seeds on top of the full regression,
+  never a replacement for it.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
 - Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,

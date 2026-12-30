@@ -216,14 +216,30 @@ execute_process(COMMAND ${PY} ${SRC}/tests/plan/serve_test.py ${SRC}/tools/mplan
 expect("serve" ${rc} 0 "${out}" "serve_test: ok")
 
 # rank -next: new seeds go to the test whose seeds still cover new items
-# (hard: 256 bins), none to the saturated one (easy: 4 bins).
+# (hard: 256 bins); the one estimated saturated (easy: 4 bins) still gets an
+# exploration seed, since an estimate is not proof that nothing is left.
 execute_process(COMMAND ${MREGRESS} ${SRC}/tests/plan/seeds.list -exe ${MSIM} -o ${OUT}/seeds -cov -seed 1 -seeds 3 -q
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
 expect("seeds regression" ${rc} 0 "${out}")
 execute_process(COMMAND ${MPLAN} rank -results ${OUT}/seeds -next 4 -next-file ${OUT}/next.runs
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
-expect("rank -next" ${rc} 0 "${out}" "next 4 run\\(s\\) over 1 test\\(s\\); 1 saturated test\\(s\\) get none" "\neasy +3 +0 +0.00 ")
+expect("rank -next" ${rc} 0 "${out}" "\neasy +3 +0 +0.00 +[0-9.]+ +1 +1\n" "uncovered: [0-9]+ of [0-9]+ items"
+       "runs so far 6, planned 4 of 4: 3 by estimate, 1 exploring the 1 test\\(s\\) estimated saturated")
 file(READ ${OUT}/next.runs nxt)
-if(NOT nxt STREQUAL "hard 4\nhard 5\nhard 6\nhard 7\n")
+if(NOT nxt STREQUAL "hard 4\nhard 5\nhard 6\neasy 7\n")
   message(FATAL_ERROR "rank -next wrote:\n${nxt}")
+endif()
+# The planned runs go through mregress -runs as a selection.
+execute_process(COMMAND ${MREGRESS} ${SRC}/tests/plan/seeds.list -exe ${MSIM} -o ${OUT}/seeds2 -cov -runs ${OUT}/next.runs -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+expect("mregress -runs next.runs" ${rc} 0 "${out}" "4 passed, 0 failed" "a selection of 4 run\\(s\\)")
+# A plan whose features are all covered aims no seed: no file, status 1
+# (an empty plan of runs is not a pass).
+file(WRITE ${OUT}/easy.mplan "plan s \"s\"\n  feature easy \"easy bins\"\n    cover cg_tb.cg_easy\n")
+execute_process(COMMAND ${MPLAN} rank ${OUT}/easy.mplan -results ${OUT}/seeds -next 4 -next-file ${OUT}/none.runs
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+expect("rank -next, nothing left in the plan" ${rc} 1 "${out}" "every item of the plan's features is covered"
+       "no run planned; this is not a pass")
+if(EXISTS ${OUT}/none.runs)
+  message(FATAL_ERROR "rank -next wrote an empty run list")
 endif()
