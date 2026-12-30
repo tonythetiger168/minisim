@@ -37,8 +37,10 @@ grouped by their first error line. Exit status: 0 all passed, 1 some failed,
 Speed: ``-j`` defaults to every logical CPU (hyper-threads included) and each
 msim run gets ``-threads`` = physical cores / runs, so parallel runs do not
 oversubscribe the machine. Runs start longest first, by the times in the
-last results.json. ``-compile`` runs every test with msim -compile in its own
-build directory under <o>/build, so the seeds of a test share one C++ build.
+last results.json. ``-compile`` runs every test with msim -compile, one build
+directory per design under <o>/build: the seeds of a test, and tests that
+differ only in run-time plusargs (+UVM_TESTNAME=..., +N=...), share one C++
+build. Different sources, defines or options get their own.
 
 Farm. ``-farm`` sends every run to a compute farm instead of this machine:
 
@@ -473,7 +475,33 @@ class Farm:
         return 1, "", "", False, time.time() - start, why + (f", {self.retries + 1} attempts" if self.retries else "")
 
 
-def run_one(job, sim, exe, outdir, timeout_default, common, cov=False, threads=0, compiled=False, farm=None):
+# msim options that start with "+" but change the design, not the run. Every
+# other "+arg" is a run-time plusarg (msim passes it to simv at run time).
+MSIM_PLUS_BUILD = ("+define+", "+incdir+", "+libext+", "+pulse_r/", "+pulse_e/")
+MSIM_PLUS_BUILD_EXACT = {"+fst", "+vcd", "+maxdelays", "+mindelays", "+typdelays", "+neg_tchk", "+notimingcheck",
+                         "+notimingchecks", "+pulse_on_detect", "+pulse_on_event", "+show_cancelled", "+showcancelled",
+                         "+noshow_cancelled", "+noshowcancelled", "+upf_verbose", "+vcs+lic+wait"}
+
+
+def build_key(test, common):
+    """What decides a test's msim -compile build: its directory and its
+    arguments without the run-time plusargs. Tests with equal keys differ
+    only in plusargs (and seeds), so they can run one simv."""
+    args = [a for a in resolve(common + test.args, test.base)
+            if not (a.startswith("+") and not a.startswith(MSIM_PLUS_BUILD) and a not in MSIM_PLUS_BUILD_EXACT)]
+    return (test.base, tuple(args))
+
+
+def build_dirs(tests, common):
+    """Test name -> build directory name for -compile: the first test (in list
+    order) with the same build key names the shared directory."""
+    first, out = {}, {}
+    for t in tests:
+        out[t.name] = first.setdefault(build_key(t, common), t.name.replace("/", "_"))
+    return out
+
+
+def run_one(job, sim, exe, outdir, timeout_default, common, cov=False, threads=0, compiled=False, farm=None, build=None):
     test, seed = job
     if sim in test.opts.get("skip", "").split(","):
         return {"test": test.name, "seed": seed, "status": "skip", "reason": f"@skip={test.opts['skip']}",
@@ -486,9 +514,10 @@ def run_one(job, sim, exe, outdir, timeout_default, common, cov=False, threads=0
     if sim == "msim" and compiled and "-compile" not in args:
         args = args + ["-compile"]
     if sim == "msim" and "-compile" in args and "-o" not in args:
-        # One build directory per test: its seeds reuse one simv (msim
-        # caches the build and serializes it), and tests do not share one.
-        args = args + ["-o", os.path.join(outdir, "build", test.name.replace("/", "_"))]
+        # One build directory per design: the seeds of a test, and tests that
+        # differ only in plusargs (build_dirs), reuse one simv. msim locks the
+        # directory, builds once and reuses the simv while the design is unchanged.
+        args = args + ["-o", os.path.join(outdir, "build", build or test.name.replace("/", "_"))]
     cmd = command(sim, exe, args, seed, rundir, threads)
     with open(os.path.join(rundir, "cmd.sh"), "w") as f:
         f.write(f"#!/bin/sh\ncd {shlex.quote(test.base)}\n{cmd}\n")
@@ -634,7 +663,7 @@ def main(argv=None):
                     help="print a pass table per chapter (leading number of the test name; on by default with -spec)")
     ap.add_argument("-md", metavar="FILE", help="also write the chapter table as Markdown")
     ap.add_argument("-compile", action="store_true",
-                    help="msim only: run every test with msim -compile (one C++ build per test, reused by its seeds)")
+                    help="msim only: run every test with msim -compile (one C++ build per design, shared by seeds and by tests that differ only in plusargs)")
     ap.add_argument("-cov", action="store_true",
                     help="msim only: collect coverage per run and merge it into <o>/cov.json (see mcov)")
     ap.add_argument("-farm", metavar="KIND",
@@ -716,8 +745,9 @@ def main(argv=None):
     with cf.ThreadPoolExecutor(max_workers=max(1, a.j)) as pool:
         if a.cov and sim != "msim":
             ap.error("-cov needs -sim msim")
+        builds = build_dirs(tests, settings.get("common", [])) if sim == "msim" else {}
         futs = [pool.submit(run_one, j, sim, exe, outdir, a.timeout, settings.get("common", []), a.cov,
-                            threads if sim == "msim" else 0, a.compile, farm) for j in jobs]
+                            threads if sim == "msim" else 0, a.compile, farm, builds.get(j[0].name)) for j in jobs]
         for fut in cf.as_completed(futs):
             r = fut.result()
             results.append(r)

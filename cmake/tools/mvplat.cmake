@@ -40,6 +40,6 @@ include(GNUInstallDirs)
 install(TARGETS mvplat RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS mvplat_ref LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/minisim)
 install(FILES src/vp/bus.hpp src/vp/devices.hpp src/vp/elf.hpp src/vp/ext.hpp src/vp/fdt.hpp src/vp/fpu.hpp src/vp/json.hpp
-              src/vp/machine.hpp src/vp/rv32.hpp src/vp/vector.inc src/vp/vcrypto.inc src/vp/virtio.hpp
+              src/vp/machine.hpp src/vp/rv32.hpp src/vp/vector.inc src/vp/vcrypto.inc src/vp/virtio.hpp src/vp/xj_e2.hpp
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/minisim/vp)
 install(FILES docs/VPLAT.md DESTINATION ${CMAKE_INSTALL_DOCDIR})

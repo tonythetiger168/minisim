@@ -394,6 +394,98 @@ them out.
 hand from the table (dual issue, forwarding, load use, MUL, FADD, L2 and
 memory latency).
 
+## Arm core models: a53, a35
+
+For AArch64 platforms mvplat has two levels of model for in-order Armv8.0-A
+cores of the a53 and a35 class: an instruction-level model (`-cpu a53`,
+`-cpu a35`) and a cycle-level model on the engine of xj-e2 (`-cpumodel a53`,
+`-cpumodel a35`; it implies `-cpu` of the same name unless `-cpu` says
+otherwise, e.g. `-cpu default`).
+
+These are models of cores of that class written from public material. They
+are not Arm's, not endorsed by Arm and not cycle-exact against any particular
+silicon; MIDR_EL1 has implementer 0 (software use), never Arm's code (a53:
+`0x000fa530`, a35: `0x000fa350`; a platform file's `"midr"` overrides it).
+"Cortex" is a trademark of Arm Limited.
+
+**Instruction level (`-cpu`, or `"cpu"` in the platform file).** The processor
+is Armv8.0-A as these cores are built without the optional Cryptographic
+Extension: the ID registers show FP, AdvSIMD and CRC32 and nothing later (no
+SVE, SME, MTE, PAuth, BTI, LSE), and the instructions of later versions are
+UNDEFINED: LSE atomics and CAS/CASP, LDAPR, LDLAR/STLLR, the non-hint PAuth
+instructions (PACIA, AUTIA, PACGA, RETAA, BRAA, LDRAA ...), half-precision
+scalar arithmetic, SQRDMLAH/SQRDMLSH, SDOT/UDOT, CFINV/XAFLAG/AXFLAG and SVE
+/ SME. The hint-space PAuth and BTI instructions (PACIASP, AUTIASP, BTI) stay
+NOPs, as on any Armv8.0 processor, so a kernel or a program built for later
+versions with those hints still runs. CTR_EL0 says the L1 I is VIPT and
+cache maintenance is needed (no DIC / IDC); CLIDR_EL1 and CCSIDR_EL1 describe
+L1 I, L1 D and the L2 (with `-cpumodel`, the model's sizes). An Ubuntu arm64
+kernel shows `Features: fp asimd evtstrm crc32 cpuid` and `CPU part: 0xa53`.
+
+**Cycle level (`-cpumodel a53[,KEY=VALUE...]`).** The same in-order engine as
+xj-e2 (caches, the shared inclusive L2 with a directory, branch predictors,
+TLBs, issue rules, the run order of the cores, the statistics) with an A64
+front end (`src/vp/a64timing.hpp`) that tells it what each instruction reads
+and writes (integer, SIMD/FP, SP and NZCV registers, the base write-back of
+pre/post-indexed and pair forms), its latency and its data address, and a
+walker for the VMSAv8-64 tables, whose descriptors are read through the L2.
+The numbers come from the cores' Technical Reference Manuals (sizes and
+shape) and LLVM's scheduling model `AArch64SchedA53.td` (latencies, issue
+width, the mispredict penalty; LLVM uses it for both cores):
+
+| | a53 | a35 |
+| --- | --- | --- |
+| Issue | 2 a cycle, one load/store pipe, past a predicted taken branch | 2 a cycle, one load/store pipe, not past a taken branch |
+| Results | ALU 1 (a shifted or extended operand 2), load to use 3, MUL/MADD 3, SDIV/UDIV 12 (W 8), FP 4, FMA 8, FP moves 2, FDIV S 13 / D 22, FSQRT S 12 / D 22 | the same; FDIV S 14 / D 29, FSQRT 14 / 29; 128-bit vector operations a cycle more (64-bit datapath) |
+| Branches | gshare 4096, BTB 256, return stack 8, indirect 256; a misprediction 9 cycles | gshare 1024, BTB 128, return stack 8, no indirect predictor; 8 cycles |
+| TLBs | micro ITLB and DTLB 10, main TLB 512 4-way (2 cycles) | the same, main TLB 2-way |
+| L1 | I 32 KiB 2-way, D 32 KiB 4-way, next-line D prefetch 2 deep | the same, 1 deep |
+| L2 | 512 KiB 16-way, 13 cycles | 256 KiB 8-way, 12 cycles |
+| Memory | 150 cycles to data | 150 cycles |
+
+Every number is a setting, with the xj-e2 keys plus `l1ikib l1iways` (an L1
+I unlike the D), `stlb stlbways stlblat` (the main TLB), `fmalat` and
+`qtwice`: calibrate with `-cpumodel a53,l2kib=1024,l2lat=15,memlat=180` to a
+given SoC. `-cpumodel-from` and `-cpumodel-stats` work as for xj-e2.
+
+`tests/vplat/a64/a53t.c` (on `tests/vplat/a64/timed.json`, whose counter
+runs at the core clock) checks the issue width and every latency above to
+the hundredth of a cycle; `cores.c` checks the ID registers and the
+UNDEFINED instructions. CoreMark (clang -O2 -mcpu=cortex-a53) gives 3.40
+CoreMark/MHz under a53 and 3.03 under a35, in the range published for these
+cores. A 2-core Ubuntu 6.8 kernel boots to a shell under `-cpumodel a53` in
+about 47 s (about 13 MIPS).
+
+**AArch32 at EL0.** With `-cpu a53` or `a35` an AArch64 kernel can run
+32-bit programs: ID_AA64PFR0_EL1 says EL0 has AArch32, and an ERET to an
+SPSR with M = 0x10 enters it. mvplat then runs A32 and T32
+(`src/vp/a32.inc`): the whole base instruction set of EL0 (data processing,
+multiply and divide, saturating, packing and parallel instructions, loads
+and stores of every form, exclusives and load-acquire / store-release,
+LDM/STM, branches and interworking, IT blocks, TBB/TBH, CBZ, CRC32), the
+EL0 CP15 registers (TPIDRURO, TPIDRURW, CNTFRQ, CNTVCT, CNTPCT, the CP15
+barriers when SCTLR_EL1.CP15BEN allows them), VFPv4 with 32 D registers and
+Advanced SIMD with the Armv8 additions (VSEL, VMAXNM, VRINT, VCVTA ...;
+`src/vp/a32simd.inc`, on the same FpCore as A64, with the standard FPSCR
+value for Advanced SIMD). The registers are the AArch64 ones (R0-R14 in
+X0-X14, D<2n>/D<2n+1> in V<n>, FPSCR in FPSR and FPCR); an exception from
+AArch32 goes to VBAR_EL1 + 0x600 with the AArch32 CPSR in SPSR_EL1 and the
+syndrome's IL bit clear for a 16-bit T32 instruction. The AArch32 ID
+registers (ID_PFR0 ... MVFR2) describe that, so the kernel's compat hwcaps
+are `half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt lpae
+evtstrm crc32`. Ubuntu's armhf BusyBox runs under the Ubuntu arm64 kernel
+(signals included), and `tests/vplat/a32/difftest32.sh` checks random A32
+and T32 blocks (integer, VFP, Advanced SIMD, loads and stores) register by
+register against qemu-arm, run as a separate program. With `-cpumodel`,
+32-bit code is timed as plain single-cycle instructions for now (its own
+front end comes with the a7 model). The default processor (no `-cpu`) stays
+AArch64-only at EL0. Big-endian data (SETEND) is UNDEFINED, as
+SCTLR_EL1.SED makes it.
+
+Not yet: the a7 (an Armv7-A core: AArch32 at EL1 too, its MMU and
+exceptions), EL2 and EL3, the PMU (PMCCNTR), and the optional Cryptographic
+Extension.
+
 ## Booting an operating system
 
 mvplat boots firmware and a kernel the way QEMU's `virt` board does, with the
@@ -454,6 +546,15 @@ has the recipe (`tests/vplat/android/run.sh`) and how far it gets.
 register written and the memory touched, in spike's format, so a run can be
 compared line by line with another simulator.
 
+Each RISC-V hart has four Sdtrig triggers for the software on it
+(`tselect`, `tdata1`, `tdata2`, `tinfo`, `tcontrol`): address match
+triggers, mcontrol (type 2) or mcontrol6 (type 6), on an instruction fetch,
+a load, a store or an AMO, equal to, at or above, or below `tdata2`, in M, S
+or U mode; a hit raises a breakpoint exception (cause 3, tval the address).
+In M mode they fire only with `tcontrol.MTE` set, which a trap into M
+clears and `mret` restores. Not implemented: debug mode actions, chaining,
+data value match, count, icount, itrigger and etrigger.
+
 *(extension)* `-gdb PORT` waits for gdb before the first instruction (`-gdb 0` takes any
 free port and `-gdb-portfile FILE` writes it down). gdb sees one thread per
 hart and needs no setup: the server sends the `riscv:rv32` or `riscv:rv64` target
@@ -504,28 +605,21 @@ size, which DiffTest passes to `difftest_init_v2`, picks one of two:
 | Block | Size | Design | misa | Also |
 |---|---|---|---|---|
 | integer registers, CSRs, pc | 408 bytes | NutShell | RV64IMAC, S, U | |
-| the same with f0-f31 and fcsr | 672 bytes | Rocket Chip | RV64IMAFDC, S, U | mstatus.FS reads Dirty whenever it is not Off; marchid 1, mimpid 0x20181004 |
+| the same with f0-f31 and fcsr | 672 bytes | Rocket Chip | RV64IMAFDC, S, U | as Rocket Chip: software can clear and set M, A, F, D and C in misa; access faults cannot be delegated (medeleg bits 1, 5, 7); mtval is 0 for a misaligned jump target; mstatus.FS reads Dirty whenever it is not Off; marchid 1, mimpid 0x20181004 |
 
 In both, as in DiffTest's own NEMU and Spike configurations for them,
-there is no PMP (its CSRs are illegal and user mode reaches all memory) and
-misaligned loads and stores trap.
+there is no PMP and there are no triggers (their CSRs are illegal; user mode
+reaches all memory), and misaligned loads and stores trap.
 
 `tests/mvplat_difftest.sh` drives the library the way DiffTest does
 (`tests/vplat/difftest_check.cpp`) on `tests/vplat/difftest.c`, both block
-layouts. With `MVPLAT_DIFFTEST_OTHER` set to another reference library it
-also runs both in lockstep and compares them after every instruction. Against
-Spike built as DiffTest's reference for Rocket Chip (`make CPU=ROCKET_CHIP`
-in its `difftest` directory), the test program agrees on all of its 20,595
-instructions, and 127 of the 134 RV64 riscv-tests (ui, um, ua, uc, uf, ud,
-mi, si, built for RV64IMAFDC) agree on every instruction. The other seven
-differ where the ISA leaves the choice to the implementation:
-
-- medeleg bit 0 (instruction address misaligned) is writable here; Spike
-  makes it read-only zero when C is present (`si-csr`, `si-ma_fetch`,
-  `si-sbreak`, `si-scall`).
-- misa is read-only here; Spike lets software clear C (`mi-ma_fetch`).
-- Trigger CSRs: Spike's configuration has none (`mi-breakpoint`).
-- `mi-illegal` waits for an interrupt with no design to raise one.
+layouts; where the design would take an interrupt the driver stands in for
+it with `difftest_raise_intr`. With `MVPLAT_DIFFTEST_OTHER` set to another
+reference library it also runs both in lockstep and compares them after
+every instruction. Against Spike built as DiffTest's reference for Rocket
+Chip (`make CPU=ROCKET_CHIP` in its `difftest` directory), the test program
+and all 134 RV64 riscv-tests (ui, um, ua, uc, uf, ud, mi, si, built for
+RV64IMAFDC) agree on every instruction.
 
 Not yet: H, V and the other extensions of XiangShan's block (its own
 layout), store comparison (`difftest_store_commit` returns 0) and more than
@@ -869,7 +963,8 @@ core: `MIDR_EL1` has implementer 0. It implements Armv8.0-A at EL0 and EL1:
   turns on its own tag checks when it sees MTE, and boots about 1.9 times
   slower (`kasan=off` avoids that and keeps MTE for user space). Not yet:
   SME2.1 and later, FEAT_MTE4 and the other MTE additions, the crypto
-  extensions, PAN and the rest of Armv8.1, and AArch32.
+  extensions, PAN and the rest of Armv8.1, and AArch32 (there with
+  `-cpu a53` or `a35`, at EL0: see the Arm core models).
 - **Exceptions.** Synchronous exceptions with ESR_EL1, FAR_EL1 and ELR_EL1,
   IRQs, SP_EL0/SP_EL1 selection, EL0 traps of system registers. HVC and SMC
   from EL1 go to a built-in firmware with PSCI 1.1 (`CPU_ON`, `CPU_OFF`,
@@ -1279,9 +1374,9 @@ checkpoints.
   offload, or multiqueue. Disk images are raw (no qcow2). The `user` network
   answers ARP and ping only; there is no NAT to the host or a TAP back end.
 - No hardware triggers, no Smepmp (`mseccfg`).
-- One instruction per cycle unless `-cpumodel xj-e2` (the Xianji-E2 cores); no
-  timing model of other cores. `-cpumodel` does not go with `-mt`, and times
-  RISC-V harts only.
+- One instruction per cycle unless `-cpumodel xj-e2` (the Xianji-E2 cores,
+  RISC-V) or `-cpumodel a53` / `a35` (AArch64); no timing model of other
+  cores. `-cpumodel` does not go with `-mt`.
 - No Spike or QEMU back end yet (Spike is BSD-licensed and could be linked;
   QEMU is GPL and could only run as a separate program).
 - One `rtl` window per platform, AXI4-Lite only (no AXI4 bursts, no

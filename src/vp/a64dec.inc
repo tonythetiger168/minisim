@@ -450,6 +450,7 @@ inline void decode(uint32_t i, Op& op) {
 inline void first(M& m, Cpu& c, const Op& op, uint64_t pc) {
     Op& o = const_cast<Op&>(op);
     decode(op.insn, o);
+    if (m.core_ && m.v80Undef(op.insn)) o.fn = &exec;  // -cpu a53/a35: exec makes it UNDEFINED
     o.fn(m, c, o, pc);
 }
 
