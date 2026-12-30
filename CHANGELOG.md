@@ -38,6 +38,14 @@ Spec references are IEEE 1800-2023 clauses.
   results.json records the selection (expected, executed, skipped, every
   run) as not a full regression, and a full record in the same directory is
   kept as results.full.json / cov.full.json.
+- `mregress`: `%fork` in a test list runs the start that tests share once.
+  Its testbenches end the shared start (reset, boot) with a `$save` and read
+  their test plusargs after it; the tests and seeds of one design then go as
+  one `msim -fork-runs`, each run forked from the shared start in memory
+  into its own run directory with its seed and plusargs, with its own log
+  (shared start first), verdict and coverage. `@fork=0` keeps a test out; a
+  testbench that never reaches a `$save` fails its runs. 8 tests with a
+  30M-cycle reset on 4 cores: 13.3 s before, 5.8 s with `%fork`.
 - `mregress -cov` merges only the runs of this regression into cov.json, and
   removes a run's old database before it runs, so run directories left by an
   earlier regression in the same `-o` (another selection, an older design) no
