@@ -133,7 +133,8 @@ def cursor(url, elements):
 
 def start_server(argv, cwd, log, seconds):
     """Start mdebug -serve with its output in a file (no pipe that can block),
-    and wait at most `seconds` for its first line. Returns (process, line)."""
+    and wait at most `seconds` for it to say it is serving. Returns
+    (process, started, message); the caller stops the process either way."""
     f = open(log, "w")
     srv = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     f.close()
@@ -141,12 +142,13 @@ def start_server(argv, cwd, log, seconds):
     while True:
         with open(log) as g:
             text = g.read()
-        if "serving" in text:
-            return srv, text.splitlines()[0]
+        first = text.splitlines()[0] if text.strip() else ""
         if srv.poll() is not None:
-            return srv, "mdebug exited (%d) before serving: %s" % (srv.returncode, text.strip()[-300:])
+            return srv, False, "mdebug exited (%d) before serving: %s" % (srv.returncode, text.strip()[-300:])
+        if first.startswith("mdebug: serving http"):
+            return srv, True, first
         if time.time() >= end:
-            return srv, "mdebug did not start serving within %.0f s: %s" % (seconds, text.strip()[-300:])
+            return srv, False, "mdebug did not start serving within %.0f s: %s" % (seconds, text.strip()[-300:])
         time.sleep(0.2)
 
 
@@ -204,9 +206,9 @@ def main():
                      (r.stdout + r.stderr).strip()[-300:]):
             return 1
         port = free_port()
-        srv, line = start_server([mdebug, "cnt.sv", "-top", "tb", "-fst", "run.fst", "-serve", str(port)],
+        srv, started, line = start_server([mdebug, "cnt.sv", "-top", "tb", "-fst", "run.fst", "-serve", str(port)],
                                  work, os.path.join(work, "mdebug.log"), a.startup_timeout)
-        if not check("mdebug serves the viewer", "serving" in line and srv.poll() is None, line.strip()):
+        if not check("mdebug serves the viewer", started, line.strip()):
             return 1
         br = Browser(a.url, token, a.ca)
         br.start()

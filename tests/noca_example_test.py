@@ -6,6 +6,7 @@ GUI_SMOKE_URL set (and msim/mdebug built) it runs the GUI smoke test.
 
 usage: noca_example_test.py <source dir> [<bin dir>]
 """
+import http.server
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -201,7 +203,35 @@ class Example(unittest.TestCase):
             f.write("t\n")
         return b, tok
 
-    def gui_fail(self, mdebug_body, timeout="2"):
+    def gui_fail(self, mdebug_body, timeout="2", stub=True):
+        """Run gui_smoke.py with fake msim/mdebug against a local stub browser
+        service (plain HTTP, records every request) or, with stub=False, a
+        closed port. Returns (report, requests the stub received)."""
+        seen = []
+
+        class Stub(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.path)
+                body = b'{"session_id": "s1"}' if self.path == "/session/initiate" else b'{"result": "ok"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = "http://127.0.0.1:%d" % (srv.server_address[1] if stub else closed_port())
+        try:
+            return self._gui_fail(mdebug_body, timeout, url), seen
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def _gui_fail(self, mdebug_body, timeout, url):
         with tempfile.TemporaryDirectory() as d:
             b, tok = self.fake_tools(d, mdebug_body)
             out = os.path.join(d, "out")
@@ -209,7 +239,7 @@ class Example(unittest.TestCase):
             os.mkdir(tmp)
             t0 = time.time()
             r = subprocess.run([sys.executable, os.path.join(EX, "gui_smoke.py"), "-bin", b,
-                                "-url", "https://127.0.0.1:%d" % closed_port(), "-token-file", tok,
+                                "-url", url, "-token-file", tok,
                                 "-startup-timeout", timeout, "-out", out],
                                env=dict(os.environ, TMPDIR=tmp), capture_output=True, text=True, timeout=60)
             took = time.time() - t0
@@ -226,16 +256,35 @@ class Example(unittest.TestCase):
             self.assertFalse(alive(pid), "mdebug left running")
             return rec
 
+    @staticmethod
+    def started(rec):
+        return [c for c in rec["checks"] if c["check"] == "mdebug serves the viewer"]
+
     def test_gui_smoke_bounded_when_mdebug_never_starts(self):
-        rec = self.gui_fail("exec sleep 300")
-        self.assertIn("did not start serving within 2 s", json.dumps(rec))
+        # Still running, and its output even contains the word "serving": not started.
+        rec, seen = self.gui_fail("echo 'loading; will start serving soon'; exec sleep 300")
+        [c] = self.started(rec)
+        self.assertFalse(c["pass"])
+        self.assertIn("did not start serving within 2 s", c["detail"])
+        self.assertEqual(seen, [])                                   # no browser session was opened
 
     def test_gui_smoke_reports_mdebug_exit(self):
-        rec = self.gui_fail("echo 'cannot read run.fst' >&2; exit 4")
-        self.assertIn("mdebug exited (4) before serving: cannot read run.fst", json.dumps(rec))
+        rec, seen = self.gui_fail("echo 'mdebug: serving http://127.0.0.1:1/'; echo 'bad fst' >&2; exit 4")
+        [c] = self.started(rec)
+        self.assertFalse(c["pass"])
+        self.assertIn("mdebug exited (4) before serving", c["detail"])
+        self.assertEqual(seen, [])
+
+    def test_gui_smoke_closes_session_on_failure(self):
+        # Started, so a session is opened; the stub's empty page fails the run,
+        # and the session must still be closed.
+        rec, seen = self.gui_fail("echo 'mdebug: serving http://127.0.0.1:1/'; exec sleep 300")
+        self.assertTrue(self.started(rec)[0]["pass"])
+        self.assertEqual(seen[0], "/session/initiate")
+        self.assertEqual(seen[-1], "/session/cleanup")
 
     def test_gui_smoke_cleans_up_when_browser_service_is_down(self):
-        rec = self.gui_fail("echo 'mdebug: serving http://127.0.0.1:1/'; exec sleep 300")
+        rec, _ = self.gui_fail("echo 'mdebug: serving http://127.0.0.1:1/'; exec sleep 300", stub=False)
         self.assertIn("URLError", rec["error"])
         self.assertTrue(any(c["check"] == "mdebug serves the viewer" and c["pass"] for c in rec["checks"]))
 
