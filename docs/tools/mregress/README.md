@@ -52,7 +52,7 @@ simulator error line, `$fatal`, or a failed `@pass` / `@expect` check. An
 | `-o DIR` | Output directory (default `regress.d`), one run directory per test and seed with `cmd.sh` and `sim.log` |
 | `-filter REGEX` | Only matching tests |
 | `-rerun` | Only the tests that failed last time |
-| `-runs FILE` | Only the runs in FILE: names, `NAME SEED`, or run paths from `mcov rank -o` / `mplan rank -keep` (keep the runs that add coverage) |
+| `-runs FILE` | Only the runs in FILE: names, `NAME SEED`, or run paths from `mcov rank -o` / `mplan rank -keep` (keep the runs that add coverage). A line naming no test, or no run at all, is an error (status 2); results.json marks the selection as not a full regression |
 | `-compile` | Run with `msim -compile` |
 | `-cov`, `-plan FILE` | Coverage per run, merged; then `mplan report` |
 | `-farm KIND`, `-farm-opts=...`, `-farm-cpus N`, `-farm-retries N` | Send runs to LSF, Slurm, Grid Engine, ssh hosts or a custom launcher |

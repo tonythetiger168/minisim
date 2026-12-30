@@ -119,13 +119,48 @@ endif()
 
 # -runs FILE: only the listed runs (a ranked list from mcov rank -o or
 # mplan rank -keep): run paths keep their seed, "NAME SEED" sets one, a bare
-# name gets the usual seeds, an unknown name is reported and skipped.
-file(WRITE ${OUT}/runs.txt "${OUT}/old/runs/unique_case_s5/cov.json\nadder_w8 11\n# a comment\nwrong_expect\nnosuch\n")
-execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs -runs ${OUT}/runs.txt -seed 3
+# name gets the usual seeds. It fails closed: a line naming no test, or a
+# file that selects nothing, is a usage error (2) with nothing run.
+file(WRITE ${OUT}/runs.txt "${OUT}/old/runs/unique_case_s5/cov.json\nadder_w8 11\n# a comment\nwrong_expect\n")
+file(WRITE ${OUT}/runs_bad.txt "adder_w8 11\nnosuch\n")
+file(WRITE ${OUT}/runs_empty.txt "# nothing kept\n")
+foreach(f bad empty)
+  execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs_${f} -runs ${OUT}/runs_${f}.txt
+                  RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT rc EQUAL 2 OR EXISTS ${OUT}/runs_${f} OR NOT err MATCHES "name no test in the list: nosuch|selects no run")
+    message(FATAL_ERROR "-runs ${f} selection: rc=${rc}\n${out}${err}")
+  endif()
+endforeach()
+# A full -cov regression, then a selection into the same directory: the full
+# record is kept as results.full.json, results.json records the selection, and
+# cov.json merges only the selected runs, not the run directories left over.
+execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs -cov -seed 3 -q
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
-file(GLOB ran RELATIVE ${OUT}/runs/runs ${OUT}/runs/runs/*)
-list(SORT ran)
-if(NOT rc EQUAL 1 OR NOT ran STREQUAL "adder_w8_s11;unique_case_s5;wrong_expect_s3"
-   OR NOT out MATCHES "2 passed, 1 failed" OR NOT err MATCHES "1 line\\(s\\) name no test in the list, skipped: nosuch")
-  message(FATAL_ERROR "-runs: rc=${rc} ran=${ran}\n${out}${err}")
+execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs -cov -runs ${OUT}/runs.txt -seed 3
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ ${OUT}/runs/results.json res)
+file(READ ${OUT}/runs/results.full.json full)
+file(READ ${OUT}/runs/cov.json cov)
+string(JSON nexp GET "${res}" selection expected)
+string(JSON nfull LENGTH "${full}" runs)
+string(JSON ncov LENGTH "${cov}" tests)
+string(JSON nres LENGTH "${res}" runs)
+set(ran "")
+math(EXPR last "${nres} - 1")
+foreach(i RANGE ${last})
+  string(JSON t GET "${res}" runs ${i} test)
+  string(JSON sd GET "${res}" runs ${i} seed)
+  list(APPEND ran "${t}_s${sd}")
+endforeach()
+if(NOT rc EQUAL 1 OR NOT ran STREQUAL "adder_w8_s11;unique_case_s5;wrong_expect_s3" OR NOT nexp EQUAL 3
+   OR NOT nfull EQUAL 7 OR NOT ncov EQUAL 3 OR NOT out MATCHES "2 passed, 1 failed"
+   OR NOT out MATCHES "a selection of 3 run\\(s\\) from [^\n]*, not a full regression")
+  message(FATAL_ERROR "-runs: rc=${rc} ran=${ran} expected=${nexp} full=${nfull} cov=${ncov}\n${out}${err}")
+endif()
+# Two tests whose run directories would be one (a/b and a_b) are refused.
+file(WRITE ${OUT}/clash.list "a/b: ${SRC}/examples/cli/init.sv\na_b: ${SRC}/examples/cli/init.sv\n")
+execute_process(COMMAND ${MR} ${OUT}/clash.list -exe ${MSIM} -o ${OUT}/clash
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 2 OR NOT err MATCHES "tests a/b and a_b would share the run directory a_b")
+  message(FATAL_ERROR "run directory clash: rc=${rc}\n${out}${err}")
 endif()
