@@ -203,7 +203,7 @@ line to `history.jsonl` there (agent, model, score, metrics, which playbook);
 `-no-playbook` and `-no-history` turn either off for one run.
 
 ```
-magent improve [-agent fix,lintfix] [-bench tasks.json] [-rounds 3] [-holdout 0.34] [-jobs 4] [-apply]
+magent improve [-agent fix,lintfix] [-bench tasks.json] [-tasks REGEX] [-rounds 3] [-holdout 0.34] [-jobs 4] [-apply]
 ```
 
 `magent improve` changes playbooks only when the engines say they help:

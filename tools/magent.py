@@ -1613,6 +1613,8 @@ def improve_main(srv, a, modules, backend=None, make_backend=None):
     want = set(a.agent.split(",")) if a.agent else None
     if want:
         tasks = [t for t in tasks if t.get("agent") in want]
+    if a.task_rx:
+        tasks = [t for t in tasks if re.search(a.task_rx, t["id"])]
     if a.list_tasks:
         for t in tasks:
             print(f"{t['agent']:9} {t['id']}")
@@ -1922,6 +1924,7 @@ def build_parser(modules=()):
     i.add_argument("-agent", help="agents to improve, comma separated (default: every agent the tasks cover)")
     i.add_argument("-bench", action="append", default=[],
                    help="task file (JSON list) or directory of them; default: the tasks shipped with magent")
+    i.add_argument("-tasks", dest="task_rx", help="only the tasks whose id matches this regex")
     i.add_argument("-rounds", type=int, default=3, help="proposals per agent")
     i.add_argument("-holdout", type=float, default=0.34, help="share of each agent's tasks kept out of learning")
     i.add_argument("-jobs", type=int, default=1, help="tasks run at once")
