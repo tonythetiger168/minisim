@@ -116,7 +116,7 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         case SR(3, 0, 0, 0, 0): ok = ro(midr_); break;                 // MIDR_EL1: implementer 0, architecture 0xf
         case SR(3, 0, 0, 0, 5): ok = ro(c.mpidr); break;               // MPIDR_EL1
         case SR(3, 0, 0, 0, 6): ok = ro(0); break;                     // REVIDR_EL1
-        case SR(3, 0, 0, 4, 0): ok = ro(1ull << 60 | 1ull << 56 | (core_ ? 0 : 1ull << 32) | 0x1000011); break;  // ID_AA64PFR0_EL1: CSV3, CSV2 (no speculation); SVE; EL0, EL1 AArch64; FP, AdvSIMD; GIC sysregs
+        case SR(3, 0, 0, 4, 0): ok = ro(1ull << 60 | 1ull << 56 | (core_ ? 0x1000012 : 1ull << 32 | 0x1000011)); break;  // ID_AA64PFR0_EL1: CSV3, CSV2 (no speculation); SVE; EL0 AArch64 (a53, a35: and AArch32), EL1 AArch64; FP, AdvSIMD; GIC sysregs
         case SR(3, 0, 0, 4, 4): ok = ro(core_ ? 0 : 1); break;                    // ID_AA64ZFR0_EL1: SVE2
         case SR(3, 0, 0, 6, 0): ok = ro(core_ ? 1u << 16 : 2u << 20 | 1u << 16); break;  // ID_AA64ISAR0_EL1: LSE atomics, CRC32
         case SR(3, 0, 0, 6, 1): ok = ro(core_ ? 0 : 1u << 28 | 1u << 8); break;   // ID_AA64ISAR1_EL1: GPI, API (PAuth, IMPLEMENTATION DEFINED algorithm)
@@ -241,6 +241,18 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
         default:
             // the rest of the identification space (op0 3, op1 0, CRn 0)
             // reads as zero: the feature is not there
+            if (op0 == 3 && op1 == 0 && crn == 0 && crm >= 1 && crm <= 3 && core_) {
+                // the AArch32 identification registers of the a53 and a35 (AArch32 at EL0): Armv8.0-A
+                // A32 / T32 with the divide instructions, VFPv4 D32 and Advanced SIMD with FP16
+                // conversions and fused multiply-add, CRC32 and SEVL, no cryptographic extension
+                static const uint32_t id32[3][8] = {
+                    {0x00000131, 0x10011011, 0x03010066, 0, 0x10101105, 0x40000000, 0x01260000, 0x02102211},  // PFR0 PFR1 DFR0 AFR0 MMFR0-3
+                    {0x02101110, 0x13112111, 0x21232042, 0x01112131, 0x00011142, 0x00010001, 0, 0},  // ISAR0-5, MMFR4
+                    {0x10110222, 0x12111111, 0x00000043, 0, 0, 0, 0, 0},                             // MVFR0-2
+                };
+                ok = ro(id32[crm - 1][reg & 7]);
+                break;
+            }
             if (op0 == 3 && op1 == 0 && crn == 0 && crm >= 1) { ok = ro(0); break; }
             // breakpoint and watchpoint registers (none implemented, but
             // BRPs and WRPs say one of each): kept as zero
