@@ -203,31 +203,52 @@ line to `history.jsonl` there (agent, model, score, metrics, which playbook);
 `-no-playbook` and `-no-history` turn either off for one run.
 
 ```
-magent improve [-agent fix,lintfix] [-bench tasks.json] [-tasks REGEX] [-rounds 3] [-holdout 0.34] [-jobs 4] [-apply]
+magent improve [-agent fix,lintfix] [-bench tasks.json] [-tasks REGEX] [-rounds 3] [-holdout 0.34]
+               [-repeats 3] [-min-holdout 1] [-max-model-calls 500] [-max-seconds 3600] [-jobs 4] [-apply]
 ```
 
-`magent improve` changes playbooks only when the engines say they help:
+`magent improve` changes playbooks only when the engines say they help. It
+is shadow by default: without `-apply` it writes nothing.
 
 1. Each agent's tasks are split by a stable hash into learning and held-out
    tasks. Every task runs in a fresh copy of its tree with the current
-   playbook and gets a score from 0 to 1 taken from the engines' report
-   (fix: closed, or half the share of passing gates; lintfix: findings
-   removed, 0 if any was added; covclose: the goal, or how near; triage:
-   labels right, or groups diagnosed; ask and support: the task's `expect`
-   and `reject` patterns).
-2. The improver model reads the learning runs (score, metrics, the end of
-   each log) and proposes a whole new playbook, at most `-max-playbook`
-   characters, without naming tasks or answers.
-3. The tasks run again. The proposal is kept only if the learning tasks do
-   better (more solved, then a higher mean score, then fewer model calls)
-   and the held-out tasks do no worse. Otherwise the old playbook stays.
-4. This repeats `-rounds` times per agent, and stops early once every task
-   is solved at the lowest cost.
+   playbook, `-repeats` times (a task's score is its worst run, and each
+   fix gate's status its worst too). The score, 0 to 1, comes from the
+   engines' report (fix: closed, or half the share of passing gates;
+   lintfix: findings removed, 0 if any was added; covclose: the goal, or how
+   near; triage: labels right, or groups diagnosed; ask and support: the
+   task's `expect` and `reject` patterns). The gates themselves (regression,
+   lint, coverage, and the add-ons' synthesis, timing, DRC, LVS ...) are the
+   task's own and never change; a playbook only changes what the agent
+   tries.
+2. The improver model (the coach) reads the learning runs (score, metrics,
+   the end of each log) and proposes a whole new playbook, at most
+   `-max-playbook` characters, without naming tasks or answers.
+3. The tasks run again. A proposal is adopted only if **no task scores lower
+   and no gate that passed stops passing**, on the learning and the held-out
+   tasks alike (a gain on one task never pays for a loss on another), the
+   learning tasks do better (more solved, then a higher mean score, then
+   fewer model calls), and the agent has at least `-min-holdout` held-out
+   tasks. Without enough held-out tasks a proposal that passes everything
+   else is written as `<agent>.candidate.md`, a candidate for a person to
+   look at, and not adopted.
+4. This repeats `-rounds` times per agent, stopping early once every task
+   is solved at the lowest cost, or when the run's budget is spent:
+   `-max-model-calls` (default 500) and `-max-seconds` (default 3600) count
+   every task, repeat and proposal together, and nothing is adopted once
+   either is reached.
 
-The improver has a playbook of its own (`improve.md`). After a run it reads
-every proposal it made, with whether each was kept and why not, and
-rewrites `improve.md`, so later rounds propose better. Without `-apply` the
-report shows the new playbooks and nothing is written.
+The coach has a playbook of its own (`improve.md`). After a run it reads
+every proposal it made, with whether each was adopted and why not, and
+writes `improve.candidate.md`. The next run A/B tests it: for the first
+round, the current and the candidate coach each propose, both proposals go
+through the same check, and the candidate becomes `improve.md` only if its
+proposal is adopted where the current coach's is not, or does better with
+no task worse. Either way the candidate file is then removed.
+
+The report records, for every task, a hash of its definition and of every
+file of its tree, the playbook hash of each proposal, and the model calls
+and seconds spent.
 
 Tasks are JSON lists: `{"id", "agent", "dir"` (a tree copied for each run),
 `"args"` (the agent's arguments; `{root}` is the copy), optional `"expect"` /

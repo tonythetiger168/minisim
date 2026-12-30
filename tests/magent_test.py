@@ -615,8 +615,12 @@ class Improve(unittest.TestCase):
             self.assertEqual(row["stopped"], "every task solved at the least cost")
             self.assertEqual(row["after"]["held_out"]["solved"], 1)
             self.assertEqual(Path(d, "pb", "ask.md").read_text().strip(), "- say BLUE")
-            self.assertEqual(Path(d, "pb", "improve.md").read_text().strip(), "- the improver: name the word to say")
+            self.assertFalse(Path(d, "pb", "improve.md").exists())     # the coach's own change is only a candidate
+            self.assertEqual(Path(d, "pb", "improve.candidate.md").read_text().strip(),
+                             "- the improver: name the word to say")
             self.assertIn('"kept": false', prop.intro)          # the improver saw its own record
+            self.assertEqual(r["mode"], "apply")
+            self.assertEqual(set(r["tasks"]), {"c0", "c1", "c2"})
             self.assertNotIn("RED", Path(d, "pb", "ask.md").read_text())
 
     def test_held_out_tasks_block_overfitting(self):
@@ -630,8 +634,76 @@ class Improve(unittest.TestCase):
             rc, r, _ = self.improve(d, str(bench), Proposer(["- say BLUE"]), "-apply", "-rounds", "1")
             p = r["agents"]["ask"]["proposals"][0]
             self.assertFalse(p["kept"])
-            self.assertEqual(p["why"], "worse on the held-out tasks")
+            self.assertTrue(p["why"].startswith("worse on "), p["why"])
             self.assertFalse(Path(d, "pb", "ask.md").exists())
+
+    def test_no_task_may_get_worse(self):
+        """Two tasks gain, one loses: the mean goes up but the proposal is rejected."""
+        with tempfile.TemporaryDirectory() as d:
+            tasks = [{"id": f"t{i}", "agent": "ask", "args": ["?"], "expect": [e]}
+                     for i, e in enumerate(["BLUE", "BLUE", "RED", "BLUE", "BLUE"])]
+            learn, held = ma.split_tasks(tasks, 0.2)
+            red = next(t for t in tasks if t["expect"] == ["RED"])
+            if red not in learn:                 # keep the losing task among the learning ones
+                held[0]["expect"], red["expect"] = ["RED"], ["BLUE"]
+                learn, held = ma.split_tasks(tasks, 0.2)
+                held[0]["expect"] = ["BLUE"]
+            for t in held:
+                t["expect"] = ["BLUE|RED"]
+            bench = Path(d, "t.json")
+            bench.write_text(json.dumps(tasks))
+            rc, r, _ = self.improve(d, str(bench), Proposer(["- say BLUE"]), "-apply", "-rounds", "1", "-holdout", "0.2")
+            p = r["agents"]["ask"]["proposals"][0]
+            self.assertFalse(p["kept"], p)
+            self.assertIn("score 1.0 -> 0.0", p["why"])
+            self.assertGreater(p["learn"]["score"], r["agents"]["ask"]["before"]["learn"]["score"])
+
+    def test_budget_stops_adoption(self):
+        with tempfile.TemporaryDirectory() as d:
+            bench, _ = colour_tasks(d, ["BLUE"] * 3)
+            rc, r, _ = self.improve(d, bench, Proposer(["- say BLUE"]), "-apply", "-rounds", "1", "-max-model-calls", "4")
+            self.assertTrue(r["metrics"]["budget_spent"])
+            self.assertEqual(r["metrics"]["kept"], 0)
+            self.assertFalse(Path(d, "pb", "ask.md").exists())
+
+    def test_coach_candidate_is_ab_tested(self):
+        """A coach candidate is adopted only when its proposal beats the current coach's."""
+        class Coach(Proposer):
+            def start(self, system, text, tools):
+                super().start(system, text, tools)
+                if "propose_playbook" in self.tool_names and "IMPROVE" not in text[:0]:
+                    word = "BLUE" if "name the colour" in system else "GREEN"
+                    self.steps = [[("propose_playbook", {"playbook": f"- say {word}", "reason": "r"})]]
+        with tempfile.TemporaryDirectory() as d:
+            bench, _ = colour_tasks(d, ["BLUE"] * 3)
+            pb = Path(d, "pb")
+            pb.mkdir()
+            (pb / "improve.candidate.md").write_text("- name the colour the tasks want")
+            rc, r, _ = self.improve(d, bench, Coach([]), "-apply", "-rounds", "1")
+            props = r["agents"]["ask"]["proposals"]
+            self.assertEqual([(p["coach"], p["kept"]) for p in props], [("current", False), ("candidate", True)])
+            self.assertTrue(r["coach"]["candidate_adopted"])
+            self.assertEqual((pb / "improve.md").read_text().strip(), "- name the colour the tasks want")
+            self.assertEqual((pb / "ask.md").read_text().strip(), "- say BLUE")
+
+    def test_repeats_take_the_worst_run(self):
+        class Flaky(Colour):
+            n = 0
+
+            def start(self, system, text, tools):
+                super().start(system, text, tools)
+                Flaky.n += 1
+                if Flaky.n % 2 == 0:
+                    self.steps = ["the answer is RED"]
+        with tempfile.TemporaryDirectory() as d:
+            bench, _ = colour_tasks(d, ["BLUE"] * 3)
+            (Path(d, "pb")).mkdir()
+            Path(d, "pb", "ask.md").write_text("- say BLUE")
+            out = Path(d, "o.json")
+            ma.main(["improve", "-bench", bench, "-playbooks", str(Path(d, "pb")), "-root", d, "-o", str(out),
+                     "-repeats", "2", "-rounds", "0"], make_backend=lambda p, t: Flaky())
+            r = json.loads(out.read_text())
+            self.assertEqual(r["agents"]["ask"]["before"]["learn"]["solved"], 0)
 
     def test_without_apply_nothing_is_written(self):
         with tempfile.TemporaryDirectory() as d:
@@ -686,9 +758,13 @@ class ImproveFix(unittest.TestCase):
                          make_backend=lambda purpose, task: prop if purpose == "improve" else Fixer())
             r = json.loads(out.read_text())
             row = r["agents"]["fix"]
-            self.assertEqual((row["before"]["learn"]["solved"], row["after"]["learn"]["solved"]), (0, 1), row)
-            self.assertTrue(row["proposals"][0]["kept"])
-            self.assertIn("load path", Path(d, "pb", "fix.md").read_text())
+            self.assertEqual(row["held_out"], [], row)                  # one task: nothing to hold out
+            self.assertEqual(row["proposals"][0]["learn"]["solved"], 1, row)     # the engines say it works ...
+            self.assertFalse(row["proposals"][0]["kept"])                       # ... but untested elsewhere
+            self.assertIn("candidate only", row["proposals"][0]["why"])
+            self.assertFalse(Path(d, "pb", "fix.md").exists())
+            self.assertIn("load path", Path(d, "pb", "fix.candidate.md").read_text())
+            self.assertTrue(r["tasks"]["fix_load"]["tree"])
 
 
 class OpenAIWire(unittest.TestCase):
