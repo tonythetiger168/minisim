@@ -571,6 +571,14 @@ struct FrontEnd {
                 std::cout << driver.cmdLine.getHelpText(helpTitle) << "\n";
                 return -1;  // handled, nothing to check
             }
+        // As msim, so its file lists read the same here: a name may be used
+        // before its declaration, and the files of one command line make one
+        // compilation unit (3.12.1), so a `define in one file reaches the
+        // files after it, library files included. --allow-use-before-declare=false
+        // and --single-unit=false turn these off.
+        if (auto& f = driver.options.compilationFlags[ast::CompilationFlags::AllowUseBeforeDeclare]; !f) f = true;
+        if (!driver.options.singleUnit) driver.options.singleUnit = true;
+        if (!driver.options.librariesInheritMacros) driver.options.librariesInheritMacros = *driver.options.singleUnit;
         if (!driver.processOptions()) return 2;
         if (!protfront::preload(driver, prot, pc, tool)) return 1;
         protfront::redact(driver, pc);
