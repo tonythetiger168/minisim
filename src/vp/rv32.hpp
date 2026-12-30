@@ -293,6 +293,24 @@ struct Hart {
     bool par = false;       // in the parallel phase of a round
     Stop stop = Stop::Budget;
     bool stepping = false;  // the debugger asked for one instruction
+    // Used as a DiffTest reference model (src/vp/difftest_ref.cpp): the
+    // design under test decides when an interrupt is taken, so exec() takes
+    // none of its own.
+    bool refMode = false;
+    // misa's extension bits when the platform has fewer than mvplat
+    // implements (0: all of them, Machine::MISA_EXT). Without F and D
+    // mstatus.FS stays Off, so floating-point instructions are illegal;
+    // without V the same holds for mstatus.VS.
+    uint64_t misa = 0;
+    // PMP entries implemented: 16, or 0 for a platform with no PMP (its
+    // CSRs are then illegal, as on the DiffTest references for Rocket Chip
+    // and NutShell, and user and supervisor accesses are not checked).
+    unsigned pmpEntries = 16;
+    // Misaligned loads and stores raise address-misaligned (causes 4 and 6)
+    // instead of being done, as on cores that leave them to software.
+    bool alignTrap = false;
+    // mvendorid, marchid and mimpid (0: not implemented).
+    uint64_t vendorId = 0, archId = 0, implId = 0;
     bool skipBp = false;    // resume over the breakpoint at pc
     int stopSig = 0;        // signal the debugger reports (5 = SIGTRAP)
     uint64_t watchAddr = 0; // the address a watchpoint hit
