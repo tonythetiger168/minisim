@@ -31,7 +31,7 @@ target_include_directories(minisim PRIVATE src)
 # net initial value (test_net), the demo VCD's time-0 $dumpvars sample (test_vcd),
 # and the Tcl interpreter of the tool line (test_tcl).
 enable_testing()
-foreach(t test_expr test_z test_sched test_net test_sys test_cpu test_upf test_tcl)
+foreach(t test_expr test_z test_sched test_net test_sys test_cpu test_upf test_tcl test_fpu)
   add_executable(${t} tests/${t}.cpp)
   target_include_directories(${t} PRIVATE src)
   target_compile_options(${t} PRIVATE -UNDEBUG)   # asserts stay on in Release too

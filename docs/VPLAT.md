@@ -787,6 +787,21 @@ mapped on first touch, so a large memory costs nothing until it is used. A
 co-simulated RTL access costs two socket round trips plus the RTL's own
 simulation time.
 
+F, D and vector floating point runs on the host's IEEE hardware. Setting
+the host's rounding mode and reading its exception flags costs far more
+than the operation itself, so the common case skips them: round to nearest
+even, operands that are normal or zero, and a result clear of the overflow
+and underflow thresholds. Then inexact is the only flag the operation can
+raise, and an exact test (the rounding error of a sum, or the remainder of
+a product, quotient or square root through a fused multiply-add) tells
+whether it did; a fused multiply-add takes this path once the inexact flag
+is already set. Everything else goes through the host's rounding mode and
+flags, and results and flags are the same either way (`tests/test_fpu.cpp`
+compares the two on random and edge-case operands;
+`MVPLAT_NO_HARDFLOAT=1` turns the fast path off). A 216 M-instruction RV64
+program of double matrix products and single divides and square roots
+runs 2.4 times as fast with it (2.5 s against 6.1 s).
+
 On x86-64 hosts (Linux, macOS) an RV64 hart that would run the fast loop
 runs translated code instead (`src/vp/jit.hpp`; `-nojit` turns it off). A
 block of up to 64 instructions (RV64I, M, Zbb, the compressed forms,

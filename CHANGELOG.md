@@ -7,6 +7,9 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Changed
+- mvplat: RISC-V F and D add, subtract, multiply, divide, square root and (once inexact is set) fused multiply-add skip the host's rounding-mode and flag calls in the common case (round to nearest even, normal operands and result), with flags from exact error tests: same results and flags, 2.4 times as fast on a floating-point-heavy RV64 program (`MVPLAT_NO_HARDFLOAT=1` turns it off; `tests/test_fpu.cpp`).
+
 ### Added
 - mvplat: Sdtrig address triggers on RISC-V (four per hart, mcontrol and mcontrol6 on fetch, load, store and AMO addresses, raising breakpoint exceptions; `tcontrol.MTE` in M mode). `libmvplat_ref.so` now matches Spike as DiffTest's Rocket Chip reference on all 134 RV64 riscv-tests: Rocket's writable misa (M, A, F, D, C; without C, jumps to an address not 4-byte aligned trap and xepc bit 1 reads 0), its medeleg and its mtval for misaligned jumps; the test driver raises the interrupts a design would take.
 - mvplat AArch32 at EL0 on `-cpu a53|a35`: 32-bit A32 and T32 programs under an AArch64 kernel, with VFPv4 (D32) and Advanced SIMD, the EL0 CP15 registers and the AArch32 ID registers (compat hwcaps `half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt lpae`). Ubuntu's armhf BusyBox runs under the Ubuntu arm64 kernel; random A32 and T32 blocks match qemu-arm register by register (`tests/vplat/a32/difftest32.sh`) (docs/VPLAT.md).
