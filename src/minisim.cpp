@@ -2803,6 +2803,7 @@ struct Sim {
     // One value line, no timestamp. Shared so $dumpvars and later changes match.
     void writeVal(int s);   // kernel object (MSIM_KDEF below)
     void writeVal(int s, const Val& val) {
+        if (__builtin_expect(!waveAlias.empty(), 0) && (size_t)s < waveAlias.size() && waveAlias[(size_t)s]) return;
         const int w = sigs[s].w;
 #ifdef MINISIM_FST
         if (fst) {
@@ -2855,6 +2856,11 @@ struct Sim {
     // msim -compile drops a copy a = b and reads b (msim.cpp substituteWires):
     // a waveform still shows a, with b's value. mirrors[b] lists such a.
     vector<vector<int>> mirrors;
+    // A mirror and its source always hold the same value, so the waveform
+    // declares them as one: the first of each group header() declares owns
+    // the FST handle (VCD identifier), the rest are aliases of it
+    // (waveAlias[s] set) and are never written. Each change is written once.
+    vector<char> waveAlias;
     void addMirror(int a, int b) {
         if ((size_t)b >= mirrors.size()) mirrors.resize((size_t)b + 1);
         mirrors[(size_t)b].push_back(a);
@@ -2866,8 +2872,18 @@ struct Sim {
     void dump(int s) { dump(s, sigs[s].val); }
     void dump(int s, const Val& v) {
         if (__builtin_expect(!mirrors.empty(), 0) && (size_t)s < mirrors.size())
-            for (int a : mirrors[(size_t)s]) { sigs[(size_t)a].val = v; dump(a, v); }
+            for (int a : mirrors[(size_t)s]) {
+                Val& av = sigs[(size_t)a].val;
+                if (v.hi.empty() && av.hi.empty()) { av.v = v.v; av.x = v.x; av.z = v.z; av.real = v.real; av.str = v.str; }
+                else av = v;
+                // An alias in the waveform (waveAlias) is written by its owner; a mirror
+                // with mirrors of its own still passes the value on.
+                if ((size_t)a < waveAlias.size() && waveAlias[(size_t)a] && ((size_t)a >= mirrors.size() || mirrors[(size_t)a].empty()))
+                    continue;
+                dump(a, v);
+            }
         if (sigs[s].hide) return;
+        if (__builtin_expect(!waveAlias.empty(), 0) && (size_t)s < waveAlias.size() && waveAlias[(size_t)s]) return;
 #ifdef MINISIM_FST
         if (fst) {
             if (dumpOff || !dumped((size_t)s)) return;
@@ -3804,6 +3820,24 @@ struct Sim {
             }
             sc->vars.push_back(i);
         }
+        // Mirror groups (msim -compile wire substitution): source -> members
+        // of the same width; owner[g] is the member declared first.
+        vector<int> groupOf(sigs.size(), -1);
+        for (size_t b = 0; b < mirrors.size(); b++) {
+            if (mirrors[b].empty() || !dumped(b) || sigs[b].val.real) continue;
+            groupOf[b] = (int)b;
+            for (int a : mirrors[b])
+                if (dumped((size_t)a) && sigs[(size_t)a].w == sigs[b].w && !sigs[(size_t)a].val.real) groupOf[(size_t)a] = (int)b;
+        }
+        std::unordered_map<int, size_t> owner;   // group -> the signal declared first
+        waveAlias.assign(mirrors.empty() ? 0 : sigs.size(), 0);
+        auto ownerOf = [&](size_t i) -> long {   // -1: declare it itself
+            if (groupOf.empty() || groupOf[i] < 0) return -1;
+            auto [it, fresh] = owner.emplace(groupOf[i], i);
+            if (fresh) return -1;
+            waveAlias[i] = 1;
+            return (long)it->second;
+        };
         std::function<void(const Scope&)> emit = [&](const Scope& sc) {
 #ifdef MINISIM_FST
             if (fst) {
@@ -3813,8 +3847,9 @@ struct Sim {
                     const string& n = sigs[i].name;
                     size_t d = n.rfind('.');
                     string leaf = d == string::npos ? n : n.substr(d + 1);
+                    long o = ownerOf(i);
                     fstH[i] = fstWriterCreateVar(f, sigs[i].net ? FST_VT_VCD_WIRE : FST_VT_VCD_REG, FST_VD_IMPLICIT,
-                                                 (uint32_t)sigs[i].w, leaf.c_str(), 0);
+                                                 (uint32_t)sigs[i].w, leaf.c_str(), o < 0 ? 0 : fstH[(size_t)o]);
                 }
                 for (const Scope& k : sc.kids) emit(k);
                 fstWriterSetUpscope(f);
@@ -3827,7 +3862,8 @@ struct Sim {
                 size_t d = n.rfind('.');
                 bool rl = sigs[i].val.real && sigs[i].w == 64;   // a real or shortreal variable (6.12, 21.7.2.1)
                 if (rl) { if (vcdReal.size() <= i) vcdReal.resize(sigs.size()); vcdReal[i] = 1; }
-                vcd << "$var " << (rl ? "real" : sigs[i].net ? "wire" : "reg") << " " << sigs[i].w << " " << vcdId(i) << " "
+                long o = ownerOf(i);
+                vcd << "$var " << (rl ? "real" : sigs[i].net ? "wire" : "reg") << " " << sigs[i].w << " " << vcdId(o < 0 ? i : (size_t)o) << " "
                     << (d == string::npos ? n : n.substr(d + 1)) << " $end\n";
             }
             for (const Scope& k : sc.kids) emit(k);
