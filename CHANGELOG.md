@@ -8,6 +8,13 @@ Spec references are IEEE 1800-2023 clauses.
 ## [Unreleased]
 
 ### Added
+- Protected IP is faster: `msim -compile` no longer runs a design with
+  protected code wholly in the interpreter; only the protected processes
+  stay there and the rest is compiled, with a test that the build directory
+  holds nothing of the IP (a protected testbench example: 3.2 s interpreted,
+  0.6 s compiled). The search for envelopes in source and library
+  directories reads files on up to 8 threads, and protection lookups for
+  waveforms, coverage and lint are cached.
 - Real-number modelling: `rnm_elec` electrical nodes (voltage, current,
   conductance; Norton drivers `rnm_vsrc`, `rnm_isrc`, `rnm_rload`), the
   resistor `rnm_res`, the analog I/O pad `rnm_apad` with ESD clamps,

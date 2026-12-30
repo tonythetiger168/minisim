@@ -165,4 +165,51 @@ sed 's/key_method = "rsa"/key_method = "rsa" /' v2.svp > v2_changed.svp
 "$MSIM" -keyfile Acme:acme-1=acme.pem v2_changed.svp "$T/interop_tb.sv" > log 2>&1 && fail "a changed tool block should fail the digest"
 want "end_toolblock digest does not match"
 
+# ---- -compile with protected IP: compiled testbench, interpreted IP --------
+# The processes of protected code stay in the interpreter and only the clear
+# text is compiled (mixed mode), so the generated C++, its objects and the
+# library msim builds hold nothing of the IP: no name, constant, memory value
+# or string from it. Same version 3 recipe as above, one tool block.
+"$OPENSSL" rand -out rootL.bin 64
+RL=$(hex rootL.bin)
+"$OPENSSL" rand -out ivL.bin 16
+"$OPENSSL" enc -aes-256-cbc -K "$(printf %s "$RL" | cut -c1-64)" -iv "$(hex ivL.bin)" -in "$T/leak_ip.sv" -out ctL.bin
+cat ivL.bin ctL.bin > dataL.bin
+printf '\000' > ptL.bin
+"$OPENSSL" rand $(( MODB - 65 )) >> ptL.bin
+cat rootL.bin >> ptL.bin
+"$OPENSSL" pkeyutl -encrypt -pubin -inkey acme_pub.pem -pkeyopt rsa_padding_mode:none -in ptL.bin -out kbL.bin
+{
+  echo '`pragma protect begin_protected'
+  echo '`pragma protect version=3'
+  echo '`pragma protect encrypt_agent="other_vendor_protect", encrypt_agent_info="4.2"'
+  echo '`pragma protect data_method="aes256-cbc-hmac-sha512"'
+  echo '`pragma protect begin_toolblock'
+  echo '`pragma protect key_keyowner="Acme", key_keyname="acme-1"'
+  echo '`pragma protect key_method="rsa_no_padding"'
+  echo '`pragma protect key_block'
+  "$OPENSSL" base64 -in kbL.bin
+  echo '`pragma protect end_toolblock'
+  echo '`pragma protect data_block'
+  "$OPENSSL" base64 -in dataL.bin
+  printf '`pragma protect end_protected'
+} > bodyL.txt
+"$OPENSSL" dgst -sha512 -mac HMAC -macopt hexkey:"$(printf %s "$RL" | cut -c65-128)" -binary -out sigL.bin bodyL.txt
+{ cat bodyL.txt; printf '="%s"\n' "$("$OPENSSL" base64 -A -in sigL.bin)"; } > leak.svp
+"$MSIM" "$T/leak_ip.sv" "$T/leak_tb.sv" > plainL.log 2>&1 || { cp plainL.log log; fail "the plain leak design failed"; }
+expect=$(grep "leak_tb:" plainL.log) || { cp plainL.log log; fail "the plain leak design printed nothing"; }
+rm -rf cbuild
+"$MSIM" -compile -o cbuild -keyfile Acme:acme-1=acme.pem leak.svp "$T/leak_tb.sv" > log 2>&1 || fail "-compile with protected IP failed"
+want "$expect"
+if grep -qF "using the interpreter" log; then fail "-compile fell back to the interpreter for the whole design"; fi
+[ -d cbuild ] && [ -n "$(ls -A cbuild)" ] || fail "-compile wrote no build directory"
+# Text and binaries alike: strings(1) is not everywhere, so grep -a.
+for s in zq_leak_ip zq_secret ZQ_SECRET_STRING_7731 c0ffee42 3237998146 deadb0b1 3735924913 0badf00d 195948557 \
+         5ec2e7a1 1589831585 7a11f0e5 2047996133 6d3a91c5 1832554949 13579bdf 324508639; do
+  if grep -rqai -- "$s" cbuild; then
+    grep -rlai -- "$s" cbuild > log
+    fail "the -compile build directory holds '$s' from the protected IP"
+  fi
+done
+
 echo "ok    msim opens IEEE 1735 and clause 34 envelopes it did not make"

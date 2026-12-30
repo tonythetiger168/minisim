@@ -21,6 +21,11 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <shared_mutex>
+#include <thread>
+#include <atomic>
+#include <algorithm>
+#include <unordered_map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -118,11 +123,34 @@ struct ProtectedCode {
             return nullptr;
         loc = sm->getFullyOriginalLoc(loc);
         if (!loc.buffer().valid() || !sm->isFileLoc(loc)) return nullptr;
-        auto it = files.find(sm->getFullPath(loc.buffer()).string());
-        if (it == files.end()) return nullptr;
-        for (auto& e : it->second)
+        const std::vector<Envelope>* envs = envelopesOf(loc.buffer());
+        if (!envs) return nullptr;
+        for (auto& e : *envs)
             if (loc.offset() >= e.begin && loc.offset() < e.end) return &e;
         return nullptr;
+    }
+
+    // Lookups are cached: by buffer (the file's envelopes, or none) and by
+    // instance body (whether a path through it is opaque). Waveform, coverage
+    // and lint ask once per signal or statement, so without the caches each
+    // question built the file's full path and walked the scope chain again.
+    // The caches hold only pointers and flags, never cleartext. Shared by
+    // threads (lint), so guarded.
+    mutable std::unordered_map<uint32_t, const std::vector<Envelope>*> bufCache;
+    mutable std::unordered_map<const slang::ast::Scope*, bool> bodyCache;
+    mutable std::shared_mutex cacheMu;
+
+    const std::vector<Envelope>* envelopesOf(slang::BufferID b) const {
+        {
+            std::shared_lock lk(cacheMu);
+            auto it = bufCache.find(b.getId());
+            if (it != bufCache.end()) return it->second;
+        }
+        auto it = files.find(sm->getFullPath(b).string());
+        const std::vector<Envelope>* r = it == files.end() ? nullptr : &it->second;
+        std::unique_lock lk(cacheMu);
+        bufCache.emplace(b.getId(), r);
+        return r;
     }
     bool contains(slang::SourceLocation loc) const { return envelopeAt(loc) != nullptr; }
     // Protected, and the tool block does not grant visibility = "full".
@@ -143,18 +171,27 @@ struct ProtectedCode {
     // (9.2), so clear-text children and modules bound into it are hidden
     // too (9.4.2.2: no part of the path to a visible object may be protected).
     bool insideProtected(const slang::ast::Scope* sc) const {
+        if (files.empty()) return false;
         while (sc) {
             const slang::ast::Symbol& sy = sc->asSymbol();
-            if (sy.kind == slang::ast::SymbolKind::InstanceBody) {
-                const auto* inst = sy.as<slang::ast::InstanceBodySymbol>().parentInstance;
-                if (!inst) return false;
-                if (hidden(inst->getDefinition().location)) return true;
-                sc = inst->getParentScope();
-            } else {
-                sc = sy.getParentScope();
-            }
+            if (sy.kind == slang::ast::SymbolKind::InstanceBody) return bodyOpaque(sc);
+            sc = sy.getParentScope();
         }
         return false;
+    }
+    // The instance body `body`, or an instance above it, is protected code
+    // the rights do not open.
+    bool bodyOpaque(const slang::ast::Scope* body) const {
+        {
+            std::shared_lock lk(cacheMu);
+            auto it = bodyCache.find(body);
+            if (it != bodyCache.end()) return it->second;
+        }
+        const auto* inst = body->asSymbol().as<slang::ast::InstanceBodySymbol>().parentInstance;
+        bool r = inst && (hidden(inst->getDefinition().location) || insideProtected(inst->getParentScope()));
+        std::unique_lock lk(cacheMu);
+        bodyCache.emplace(body, r);
+        return r;
     }
     bool visible(const slang::ast::Symbol& s) const {
         const Envelope* e = envelopeAt(s.location);
@@ -290,13 +327,39 @@ inline bool preload(slang::driver::Driver& driver, const Options& o, ProtectedCo
             if (!ec2) files.insert(c.string());
         }
     }
-    std::vector<std::pair<std::string, std::string>> found;
-    for (auto& f : files) {
-        std::ifstream in(f, std::ios::binary);
-        if (!in) continue;
-        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (text.find("begin_protected") != std::string::npos) found.emplace_back(f, std::move(text));
+    // Look for envelopes on several threads: a source or library directory
+    // can hold thousands of files, and most runs have no envelope at all.
+    // Each file is read with one read() of its size; only files that hold
+    // "begin_protected" are kept, in path order, so the result does not
+    // depend on the thread count.
+    std::vector<std::string> paths(files.begin(), files.end());
+    std::vector<std::string> texts(paths.size());
+    std::vector<char> hit(paths.size(), 0);
+    auto scan = [&](size_t i) {
+        std::ifstream in(paths[i], std::ios::binary | std::ios::ate);
+        if (!in) return;
+        std::streamoff n = in.tellg();
+        if (n <= 0) return;
+        std::string text((size_t)n, '\0');
+        in.seekg(0);
+        if (!in.read(text.data(), n)) return;
+        if (text.find("begin_protected") == std::string::npos) return;
+        texts[i] = std::move(text);
+        hit[i] = 1;
+    };
+    size_t nt = std::min<size_t>({paths.size() / 16 + 1, 8, std::max(1u, std::thread::hardware_concurrency())});
+    if (nt <= 1) {
+        for (size_t i = 0; i < paths.size(); i++) scan(i);
+    } else {
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> pool;
+        for (size_t t = 0; t < nt; t++)
+            pool.emplace_back([&] { for (size_t i; (i = next++) < paths.size();) scan(i); });
+        for (auto& th : pool) th.join();
     }
+    std::vector<std::pair<std::string, std::string>> found;
+    for (size_t i = 0; i < paths.size(); i++)
+        if (hit[i]) found.emplace_back(paths[i], std::move(texts[i]));
     if (found.empty()) return true;
 #ifdef MINISIM_HAVE_OPENSSL
     try {

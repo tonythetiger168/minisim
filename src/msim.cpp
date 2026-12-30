@@ -1454,6 +1454,7 @@ static void rotateAtStar(LowerResult& lowered, bool compiled) {
         arm.kind = "Always";
         arm.loops = false;
         arm.scope = pr.scope;
+        arm.prot = pr.prot;
         Instr w1 = waitInstr(std::vector<std::pair<int, Edge>>(ev.begin(), ev.end() - 1));
         Instr set;
         set.k = IK::Assign;
@@ -3176,7 +3177,7 @@ static int runCompiled(const LowerResult& lowered, const std::string& dir, const
         c.seq = pl.seq[i];
         c.seqEv = pl.ev[i];
         c.loops = lowered.procs[i].loops;
-        c.interp = lowered.procs[i].program >= 0 || lowered.procs[i].reactive;
+        c.interp = lowered.procs[i].program >= 0 || lowered.procs[i].reactive || lowered.procs[i].prot;
         // A gate's delays that SDF (32.4.1) or vpi_put_delays (38.10) may
         // change at run time: the interpreter reads them from its record.
         if (gateDyn)
@@ -4987,6 +4988,7 @@ static int msimMain(int argc, char** argv) {
         hideSigIf() = [&pc](const slang::ast::Symbol& s) { return !pc.visible(s); };
         hideLocIf() = [&pc](slang::SourceLocation l) { return !pc.coverable(l); };
         hideMsgIf() = [&pc](slang::SourceLocation l) { return pc.hidden(l); };
+        protCodeIf() = [&pc](slang::SourceLocation l) { return pc.contains(l); };
     }
     // slang parses on a pool of one thread per CPU, and a pool that cannot
     // start all its threads ends the run (std::terminate). On a loaded
@@ -5446,8 +5448,10 @@ static int msimMain(int argc, char** argv) {
     if (staticSeq && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOARRFIX")) fixArrayNbas(lowered);
     if (staticSeq && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !vcdPath && !std::getenv("MSIM_NOSEQTMP")) localizeSeqBlocking(lowered);   // -cov counts each branch once   // -no-static-comb keeps them, as the reference
     // Fallbacks to the interpreter, before the rewrites only -compile makes.
-    // Generated C++ would hold the protected design in the clear.
-    if (compiled && pc.any()) {
+    // Generated C++ would hold the protected design in the clear, so its
+    // processes stay in the interpreter and the rest compiles (mixed mode).
+    // Without mixed mode (-cov, -upf), all of it is interpreted.
+    if (compiled && pc.any() && !needMix("protected code")) {
         std::cerr << "msim: -compile: the design has protected code; using the interpreter\n";
         compiled = false;
     }

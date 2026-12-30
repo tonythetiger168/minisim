@@ -188,6 +188,9 @@ inline std::shared_ptr<ArrShape> eventArrayShape(const slang::ast::Type& t0) {
 // covers (P[i][j], P[i][7:0]): its elements become signals that one process
 // sets at time 0, and the read is an ordinary array read.
 inline std::vector<std::pair<int, E>>& paramArrayInits() { static std::vector<std::pair<int, E>> v; return v; }
+// The same for parameter arrays declared in protected code: a process of
+// their own, which -compile leaves to the interpreter (LoweredProc::prot).
+inline std::vector<std::pair<int, E>>& paramArrayInitsProt() { static std::vector<std::pair<int, E>> v; return v; }
 inline std::unordered_set<const slang::ast::Symbol*>& assignedEvents() {
     static std::unordered_set<const slang::ast::Symbol*> m;
     return m;
@@ -714,6 +717,12 @@ inline bool protectedInstance(const slang::ast::InstanceSymbol* inst) {
         if (hideMsgIf()(inst->getDefinition().location)) return true;
     return false;
 }
+// Code inside any protected envelope, whatever its visibility rights: set
+// by msim when the design has protected code.
+inline std::function<bool(slang::SourceLocation)>& protCodeIf() {
+    static std::function<bool(slang::SourceLocation)> f;
+    return f;
+}
 inline void noteHidden(const slang::ast::Symbol& s, int first, int count) {
     if (hideSigIf() && hideSigIf()(s))
         for (int i = 0; i < count; i++) hiddenSigs().push_back(first + i);
@@ -734,6 +743,10 @@ struct LoweredProc {
     int portDir = -1;
     int program = -1;
     bool reactive = false;
+    // Lowered from protected code (an IEEE 1735 / clause 34 envelope), or
+    // from an instance inside one: -compile leaves it to the interpreter, so
+    // the generated C++ on disk never holds the protected design.
+    bool prot = false;
 };
 
 // One module-level task or function. Arguments and the function result are
@@ -4519,7 +4532,7 @@ struct Lowerer {
             int id = mkSig(base + "[" + std::to_string(k) + "]", shape->elemW, false);
             if (!k) shape->base = id;
             else if (id != shape->base + k) return false;
-            paramArrayInits().push_back({id, elems[(size_t)k]});
+            (protCodeIf() && protCodeIf()(b.location) ? paramArrayInitsProt() : paramArrayInits()).push_back({id, elems[(size_t)k]});
         }
         arrMap()[&b] = shape;
         return true;
@@ -13728,6 +13741,11 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
     // function are not module members and are handled by Lowerer.
     std::unique_ptr<Lowerer> init;   // runs as a procedure (stmtDepth 1): an initializer may call $value$plusargs, $sscanf, pop() ...
     std::unique_ptr<Lowerer> init0;   // default values (no initializer): run before every initializer
+    // While a protected instance is visited, init / init0 are swapped with
+    // these, so protected initial values get processes of their own that
+    // -compile leaves to the interpreter (LoweredProc::prot).
+    std::unique_ptr<Lowerer> initP, init0P;
+    int protDepth = 0;
     void handle(const slang::ast::VariableSymbol& v) {
         const slang::ast::Expression* e = v.getInitializer();
         if (initEventArray(v)) return;
@@ -14247,11 +14265,18 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         finishAssign(lw, i);
     }
     // Moves the initializer process to the front of `out.procs`.
+    // Order: default values (clear, then protected), then initializers.
     void placeInit() {
-        if (init) out.procs.insert(out.procs.begin(), {std::move(init->prog), false, "init"});
-        if (init0) out.procs.insert(out.procs.begin(), {std::move(init0->prog), false, "init"});
-        init.reset();
-        init0.reset();
+        auto put = [&](std::unique_ptr<Lowerer>& l, bool prot) {
+            if (!l) return;
+            out.procs.insert(out.procs.begin(), {std::move(l->prog), false, "init"});
+            out.procs.front().prot = prot;
+            l.reset();
+        };
+        put(initP, true);
+        put(init, false);
+        put(init0P, true);
+        put(init0, false);
     }
 
     static uint8_t strengthOf(slang::ast::DriveStrength s) {
@@ -15212,7 +15237,13 @@ struct ProcCollector : slang::ast::ASTVisitor<ProcCollector> {
         if (g_cov) g_covInst = covInstIdOf(inst);
         int saved = program;
         if (inst.getDefinition().definitionKind == slang::ast::DefinitionKind::Program) program = out.programs++;
+        size_t firstProc = out.procs.size();
+        const bool prot = protCodeIf() && protCodeIf()(inst.getDefinition().location);
+        if (prot && protDepth++ == 0) { std::swap(init, initP); std::swap(init0, init0P); }
         visitDefault(inst);
+        if (prot && --protDepth == 0) { std::swap(init, initP); std::swap(init0, init0P); }
+        if (prot || protDepth)
+            for (size_t k = firstProc; k < out.procs.size(); k++) out.procs[k].prot = true;
         program = saved;
         g_covInst = savedInst;
         curScope = std::move(savedScope);
@@ -15832,6 +15863,7 @@ inline LowerResult lower(slang::ast::Compilation& comp, MkSig mkSig,
     }
     arrMap().clear();
     paramArrayInits().clear();
+    paramArrayInitsProt().clear();
     localMap().clear();
     localArr().clear();
     localDyn().clear();
@@ -16728,14 +16760,17 @@ inline LowerResult lower(slang::ast::Compilation& comp, MkSig mkSig,
             fsmDefs().push_back(std::move(d));
         }
     }
-    if (!paramArrayInits().empty()) {   // parameter arrays read through a run-time index: set first
+    for (int pr = 0; pr < 2; pr++) {   // parameter arrays read through a run-time index: set first
+        auto& inits = pr ? paramArrayInitsProt() : paramArrayInits();
+        if (inits.empty()) continue;
         Prog p;
-        for (auto& [sig, e] : paramArrayInits()) {
+        for (auto& [sig, e] : inits) {
             Instr i; i.k = IK::Assign; i.sig = sig; i.e = e;
             p.emit(i);
         }
         out.procs.insert(out.procs.begin(), {std::move(p), false, "init"});
-        paramArrayInits().clear();
+        out.procs.front().prot = pr == 1;
+        inits.clear();
     }
     out.sigOf = sigmap;
     out.subrs = std::move(owned);
