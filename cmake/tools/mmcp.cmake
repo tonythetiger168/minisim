@@ -33,3 +33,16 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/magent_test.py ${CMAKE_SOURCE_DIR})
   endif()
 endif()
+
+# examples/noca: mmcp registered with a computer-use agent, and a GUI smoke test
+# of the mdebug viewer through the agent's browser service (run when
+# GUI_SMOKE_URL names one; otherwise that part is skipped).
+if(Python3_FOUND)
+  if(TARGET msim AND TARGET mlint AND TARGET mdebug)
+    add_test(NAME noca_example
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/noca_example_test.py ${CMAKE_SOURCE_DIR} $<TARGET_FILE_DIR:msim>)
+  else()
+    add_test(NAME noca_example
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/noca_example_test.py ${CMAKE_SOURCE_DIR})
+  endif()
+endif()

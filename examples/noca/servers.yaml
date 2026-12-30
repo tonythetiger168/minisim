@@ -1,0 +1,18 @@
+# Registry entry for an MCP client that reads a servers.yaml list (for
+# example NOCA, ~/.noca/mcp/servers.yaml). setup.sh writes the same entry
+# with the client's own command; this file shows what it contains.
+#
+# mmcp runs inside the agent's sandbox, so the image must have minisim
+# installed (see Dockerfile). /work is the project folder in that sandbox;
+# mmcp reads and writes only below it.
+servers:
+  minisim:
+    execution_host: agent
+    summary: >-
+      minisim verification tools: run SystemVerilog simulations (msim), lint
+      and CDC checks (mlint), coverage merge and gaps (mcov), regressions
+      (mregress), source-level debug queries (mdebug) and test plan scoring.
+      Results come back as JSON with file and line.
+    command: mmcp
+    args: ["-root", "/work"]
+    cwd: /work
