@@ -21,6 +21,7 @@ cmake --build build -j --target mvplat
 mvplat prog.elf                                   # the built-in RV32 board
 mvplat -platform soc.json prog.elf -harts 8       # eight harts, on every core
 mvplat prog.elf -trace commits.log                # commit log in spike's format
+emu --diff lib/minisim/libmvplat_ref.so -i p.bin  # as DiffTest's reference model (docs/VPLAT.md)
 mvplat -bios fw_dynamic.bin -kernel Image -initrd root.cpio -append "console=ttyS0"   # Linux under OpenSBI
 ```
 

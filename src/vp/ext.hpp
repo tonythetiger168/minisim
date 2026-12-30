@@ -23,7 +23,7 @@ namespace vp {
 
 // Changes whenever Ext, Machine, Hart or Device change shape, so a library
 // built against other headers is refused rather than misread.
-constexpr int EXT_ABI = 18;
+constexpr int EXT_ABI = 19;
 
 struct Ext {
     virtual ~Ext() = default;
