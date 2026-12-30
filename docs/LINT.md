@@ -1,7 +1,10 @@
 # mlint: lint rules, configuration and waivers
 
 `mlint` checks RTL on the same front end as `msim`, so a design that
-simulates needs no extra setup to be linted:
+simulates needs no extra setup to be linted. As in msim, the files of one
+command line are one compilation unit (a `` `define `` in one file reaches the
+files after it, 3.12.1) and a name may be used before its declaration;
+`--single-unit=false` and `--allow-use-before-declare=false` turn these off.
 
 ```sh
 mlint rtl/*.sv -top soc_top                    # the default rules
@@ -370,9 +373,18 @@ How the search is kept short, with the same answers as enumerating every
 combination: the items of a case are checked together in one pass over the
 selector's values; path conditions that share no signal with the question
 are only checked once for a value that satisfies them, not multiplied in;
-and the item a selector value lands on is remembered for the block. On
-Ibex the checks take 0.07 s. `formal.fast=0` turns the shortcuts off;
-the tests compare the two.
+and the item a selector value lands on is remembered for the block. The
+reachable values are found incrementally: a register is looked at again only
+when a register its assignments read gained a value, and then only the
+combinations with at least one new value are tried (the others gave their
+answers last time). When a register drops out, the fixed point goes on from
+the values reached so far instead of from reset; a dropped register can then
+take any value, which only adds values to the others, so the result is the
+same. Net values made only of signals the question does not depend on are
+computed once per question, not per combination. On Ibex the checks take
+0.07 s; on OpenTitan's top_earlgrey (49,500 processes) 2.3 s on four threads
+(8.9 s before the incremental search) and 3.9 s on one (22.7 s).
+`formal.fast=0` turns the shortcuts off; the tests compare the two.
 
 What they leave alone, by design:
 
@@ -687,6 +699,13 @@ of 4000 distinct modules (120,000 lines, 12,000 processes) takes 1.3 s on
 one thread and 1.0 s on four, of which the rules themselves are 0.16 s and
 0.08 s. The same design took 13 s before the signal-joining structure got
 path compression, which `mdft` shares.
+
+OpenTitan's top_earlgrey (3,881 module bodies, 49,513 processes, every
+default rule, 2026-12-30): 15 s on four threads and 24.5 s on one, down from
+25.7 s and 46.8 s. Parsing and elaboration take 2 s, the design model 1.6 s,
+clock and reset crossings 3.9 s, formal-assisted checks 2.3 s and the
+slang-tidy checks 4.1 s (each check walks the whole design on one thread, so
+the longest, about 3.7 s, bounds that stage).
 
 ## Adding a rule
 
