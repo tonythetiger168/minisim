@@ -19,7 +19,7 @@ standard library only.
 ```sh
 mregress tests.list -j 8 -seeds 3              # every logical CPU by default
 mregress tests.list -rerun                     # repeat only the failures
-mregress tests.list -compile                   # each test through msim -compile, seeds share a build
+mregress tests.list -compile                   # msim -compile, one build per design (shared by seeds and plusarg-only variants)
 mregress tests.list -cov -plan uart.mplan      # collect coverage, then score a plan (mplan)
 mregress tests.list -farm slurm                # on a farm: lsf, slurm, sge, ssh:hosts, cmd:TEMPLATE
 mregress -spec tests/spec -sim iverilog        # the clause-by-clause spec suite on another simulator
@@ -53,7 +53,7 @@ simulator error line, `$fatal`, or a failed `@pass` / `@expect` check. An
 | `-filter REGEX` | Only matching tests |
 | `-rerun` | Only the tests that failed last time |
 | `-runs FILE` | Only the runs in FILE: names, `NAME SEED`, or run paths from `mcov rank -o` / `mplan rank -keep` (keep the runs that add coverage). A line naming no test, or no run at all, is an error (status 2); results.json marks the selection as not a full regression |
-| `-compile` | Run with `msim -compile` |
+| `-compile` | Run with `msim -compile`, one build per design under `<o>/build`: seeds and tests that differ only in run-time plusargs share it |
 | `-cov`, `-plan FILE` | Coverage per run, merged; then `mplan report` |
 | `-farm KIND`, `-farm-opts=...`, `-farm-cpus N`, `-farm-retries N` | Send runs to LSF, Slurm, Grid Engine, ssh hosts or a custom launcher |
 | `-spec DIR`, `-chapters`, `-md FILE` | Run the `tests/spec` suite and print a per-chapter table |

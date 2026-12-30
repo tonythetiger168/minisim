@@ -517,6 +517,51 @@ expect "aarch64: every SME2 encoding form decodes (about 520 forms)" 0 a64sme2co
 expect "aarch64: MTE (-mte): IRG .. SUBPS, LDG .. STZGM, DC GVA / GZVA, synchronous, asynchronous and asymmetric tag checks, TCO" 0 a64mte.out "mte: all passed"
 "$MVPLAT" "$A/mte.elf" -q > a64nomte.out 2>&1; rc=$?
 expect "aarch64: no MTE without -mte" 0 a64nomte.out "mte: not implemented"
+# -cpu a53 / a35: the instruction-level core models (Armv8.0-A ID registers,
+# own MIDR, cache geometry; later instructions UNDEFINED, hints NOPs)
+"$MVPLAT" "$A/cores.elf" -q > a64cores.out 2>&1; rc=$?
+expect "aarch64: the default processor has LSE and PAuth" 0 a64cores.out "pacia ran"
+"$MVPLAT" "$A/cores.elf" -cpu a53 -q > a64a53.out 2>&1; rc=$?
+if [ $rc = 0 ] && grep -q "midr 00000000000fa530" a64a53.out && grep -q "isar0 0000000000010000" a64a53.out \
+   && grep -q "clidr 000000000a200023" a64a53.out && grep -q "ccsidr-l1d 00000000700fe01a" a64a53.out \
+   && grep -q "ccsidr-l2 00000000703fe07a" a64a53.out && grep -q "lse undefined" a64a53.out \
+   && grep -q "pacia undefined" a64a53.out && grep -q "hints nop" a64a53.out; then ok "aarch64: -cpu a53: Armv8.0-A ID registers, caches, LSE and PAuth UNDEFINED, hints NOPs"
+else bad "aarch64: -cpu a53 (exit $rc)"; sed 's/^/      /' a64a53.out; fi
+"$MVPLAT" "$A/cores.elf" -cpu a35 -q > a64a35.out 2>&1; rc=$?
+if [ $rc = 0 ] && grep -q "midr 00000000000fa350" a64a35.out && grep -q "ccsidr-l2 00000000703fe03a" a64a35.out \
+   && grep -q "lse undefined" a64a35.out; then ok "aarch64: -cpu a35: its MIDR and a 256 KiB 8-way L2"
+else bad "aarch64: -cpu a35 (exit $rc)"; sed 's/^/      /' a64a35.out; fi
+"$MVPLAT" "$A/trap.elf" -cpu a53 -q > a64a53trap.out 2>&1; rc=$?
+expect "aarch64: -cpu a53 runs the exception tests" 0 a64a53trap.out "trap: all passed"
+"$MVPLAT" "$A/cores.elf" -cpu a99 -q > a64nocore.out 2>&1; rc=$?
+expect "aarch64: -cpu names a processor that exists" 2 a64nocore.out "no AArch64 processor 'a99'"
+# -cpumodel a53 / a35: the cycle models. a53t's kernels give the model's
+# rules in hundredths of a cycle per instruction (pair for indep2).
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpumodel a53 -q > a53t.out 2>&1; rc=$?
+if [ $rc = 0 ] && [ "$(tr '\n' ' ' < a53t.out)" = "indep2 100 dep 100 load 300 mul 300 div 1200 fadd 400 fmadd 800 fdiv 2200 ldst 200 a53t: done " ]; then
+  ok "a53: micro-benchmark cycle counts (dual issue, ALU, load use 3, MAC 3, SDIV 12, FP 4, FMA 8, FDIV 22, one memory pipe)"
+else bad "a53: micro-benchmarks (exit $rc)"; sed 's/^/      /' a53t.out; fi
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpumodel a35 -q > a35t.out 2>&1; rc=$?
+expect "a35: its FDIV D is 29 cycles" 0 a35t.out "fdiv 2900"
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpumodel a53,loaduse=2,fmalat=6 -q > a53s.out 2>&1; rc=$?
+expect "a53: a setting changes the timing (loaduse=2)" 0 a53s.out "load 200"
+grep -q "fmadd 600" a53s.out && ok "a53: fmalat=6" || bad "a53: fmalat=6 ignored"
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpu a53 -q > a53f.out 2>&1; rc=$?
+expect "aarch64: without -cpumodel every instruction is one cycle" 0 a53f.out "fdiv 100"
+for r in 1 2; do
+  "$MVPLAT" "$A/smp.elf" -harts 4 -cpumodel a53 -cpumodel-stats a53smp$r.txt -q > a53smp$r.out 2>&1; rc=$?
+  expect "a53: 4 cores, PSCI, exclusives and a spin lock through the shared L2 (run $r)" 0 a53smp$r.out "smp: all passed"
+done
+cmp -s a53smp1.txt a53smp2.txt && grep -q "snoops [1-9]" a53smp1.txt && ok "a53: the same run twice, with snoops between the cores" \
+  || bad "a53: runs differ or no coherence traffic"
+"$MVPLAT" "$A/lse.elf" -cpumodel a53 -q > a53lse.out 2>&1; rc=$?
+expect "a53: the cycle model implies -cpu a53 (LSE UNDEFINED)" 1 a53lse.out "esr 0000000002000000"
+"$MVPLAT" "$A/lse.elf" -cpumodel a53 -cpu default -q > a53lse2.out 2>&1; rc=$?
+expect "a53: -cpu default keeps the full processor under the a53 timing" 0 a53lse2.out "lse: all passed"
+"$MVPLAT" "$A/hello.elf" -cpumodel xj-e2 -q > a64xj.out 2>&1; rc=$?
+expect "aarch64: xj-e2 is a RISC-V model" 2 a64xj.out "xj-e2 is a RISC-V model"
+"$MVPLAT" "$E/hello.elf" -cpumodel a53 -q > rva53.out 2>&1; rc=$?
+expect "RISC-V: a53 is an AArch64 model" 2 rva53.out "a53 is an AArch64 model"
 # x86-64 (tests/vplat/x86, built by its build.sh): the built-in PC is chosen
 # from the ELF's machine. alu.expected is the host processor's own results.
 X=$T/x86/elf
@@ -843,6 +888,11 @@ if [ -n "${MVPLAT_ARM64_KERNEL:-}" ] && [ -n "${MVPLAT_ARM64_BUSYBOX:-}" ] && co
 " > linux-arm64.out 2>&1; rc=$?
   expect "Linux arm64 and a BusyBox shell on 2 AArch64 processors" 0 linux-arm64.out "shell on aarch64, 2 harts"
   grep -q "^arm 42" linux-arm64.out && ok "the arm64 shell runs what is typed" || { bad "the arm64 shell"; sed 's/^/      /' linux-arm64.out | tail -20; }
+  "$MVPLAT" -kernel "$MVPLAT_ARM64_KERNEL" -initrd bb64.cpio -append "console=ttyAMA0 rdinit=/init quiet" -harts 2 -cpu a53 -q \
+    -input "grep -m1 Features /proc/cpuinfo; grep -m1 'CPU part' /proc/cpuinfo; poweroff -f
+" > linux-a53.out 2>&1; rc=$?
+  expect "Linux arm64 on -cpu a53 sees an Armv8.0 processor" 0 linux-a53.out "Features.*: fp asimd evtstrm crc32 cpuid"
+  grep -q "CPU part.*0xa53" linux-a53.out && ok "Linux arm64: -cpu a53's CPU part" || bad "Linux arm64: -cpu a53's CPU part"
   "$MVPLAT" -kernel "$MVPLAT_ARM64_KERNEL" -initrd bb64.cpio -append "console=ttyAMA0 rdinit=/init quiet" -harts 4 -mt -q \
     -input "echo mt \$((6*7)); poweroff -f
 " > linux-arm64-mt.out 2>&1; rc=$?
