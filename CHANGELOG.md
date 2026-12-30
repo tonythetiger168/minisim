@@ -17,11 +17,16 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
+- `mregress -compile` builds once per design instead of once per test:
+  tests that differ only in run-time plusargs (`+UVM_TESTNAME=...`) share
+  one simv, as the seeds of a test already did. Defines, include
+  directories, sources and options still get their own build.
 - Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under
   `share/minisim/rnm`; docs/RNM.md, tests/rnm run interpreted and compiled.
 - `mvplat -cpumodel xj-e2`: a cycle-accurate timing model of the Xianji-E2 cores (6-stage in-order dual issue, gshare/BTB/RAS, ITLB/DTLB, L1 I/D, a shared inclusive L2 with a directory, AXI4 memory) for RISC-V harts. Up to 8 cores run in the order of their cycles, the same every run; `mcycle` and `mtime` follow the model. `-cpumodel-from N` times only after N instructions, `-cpumodel-stats FILE` writes per-core counts. A 4-core Ubuntu kernel boots to `/init` under the model in about 40 s (docs/VPLAT.md).
+- `msim -cov DB` also writes `DB.cnt`, the run's counts as binary words with a digest of the coverage layout. `mcov` decodes the JSON of only the first run of each layout and adds the other runs' counts word by word: merging 400 runs of a 100k-item design went from 29 s to 1.3 s on one core (6.3 s to 0.9 s on four), with the same merged database byte for byte. A counts file older than its database is ignored; JSON stays the database format.
 
 ### Fixed
 - mvplat: a single step (gdb's `stepi`) no longer runs a second instruction after a WFI that does not wait, or after an instruction fetch fault or an illegal compressed instruction.
