@@ -16,6 +16,10 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
+- `mregress -compile` builds once per design instead of once per test:
+  tests that differ only in run-time plusargs (`+UVM_TESTNAME=...`) share
+  one simv, as the seeds of a test already did. Defines, include
+  directories, sources and options still get their own build.
 - Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under
