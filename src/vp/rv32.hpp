@@ -122,7 +122,17 @@ enum : uint32_t {
     SSTATUS_MASK = (1u << 1) | (1u << 5) | (1u << 8) | (1u << 9) | (1u << 10) | (1u << 13) | (1u << 14) | (1u << 18) | (1u << 19),
 };
 enum : uint32_t { MIP_MSIP = 1u << 3, MIP_MTIP = 1u << 7, MIP_MEIP = 1u << 11,
-                  MIP_SSIP = 1u << 1, MIP_STIP = 1u << 5, MIP_SEIP = 1u << 9 };
+                  MIP_SSIP = 1u << 1, MIP_STIP = 1u << 5, MIP_SEIP = 1u << 9,
+                  // H: the VS-level interrupts (hvip) and guest external (no guest files: never set)
+                  MIP_VSSIP = 1u << 2, MIP_VSTIP = 1u << 6, MIP_VSEIP = 1u << 10, MIP_SGEIP = 1u << 12,
+                  MIP_VS = MIP_VSSIP | MIP_VSTIP | MIP_VSEIP };
+// H: mstatus.GVA and MPV (RV64), and hstatus.
+constexpr uint64_t MSTATUS_GVA = 1ull << 38, MSTATUS_MPV = 1ull << 39;
+enum : uint64_t {
+    HSTATUS_VSBE = 1u << 5, HSTATUS_GVA = 1u << 6, HSTATUS_SPV = 1u << 7, HSTATUS_SPVP = 1u << 8,
+    HSTATUS_HU = 1u << 9, HSTATUS_VTVM = 1u << 20, HSTATUS_VTW = 1u << 21, HSTATUS_VTSR = 1u << 22,
+    HSTATUS_VSXL64 = 2ull << 32,
+};
 
 // vtype as a hart holds it (vill is a flag of its own): SEW in bits, log2
 // LMUL from -3 to 3, and the tail and mask agnostic bits.
@@ -162,10 +172,34 @@ struct Hart {
     uint32_t scounteren = 0;
     uint32_t medeleg = 0, mideleg = 0;
     bool pbmte = false;  // menvcfg.PBMTE (Svpbmt, RV64)
-    uint32_t mipSw = 0;  // SSIP, STIP, SEIP as software wrote them
+    uint32_t mipSw = 0;  // SSIP, STIP, SEIP (and hvip's VS bits) as software wrote them
     uint32_t mipExt = 0; // MSIP, MTIP, MEIP, SEIP from the CLINT and the PLIC
-    // Is paging on (Sv32 on RV32; Sv39, Sv48 or Sv57 on RV64)?
-    bool paging() const { return rv64 ? (satp >> 60) != 0 : (satp >> 31) != 0; }
+    // H extension (RV64, misa.H): the virtualization mode V and the
+    // hypervisor and virtual supervisor CSRs. In V=1 the supervisor CSRs
+    // software names are the VS ones (Machine::csrRead).
+    bool virt = false;
+    uint64_t hstatus = HSTATUS_VSXL64, hedeleg = 0, htval = 0, htinst = 0, hgatp = 0, htimedelta = 0;
+    uint64_t mtval2 = 0, mtinst = 0;
+    uint32_t hideleg = 0, hcounteren = 0;
+    bool hpbmte = false;  // henvcfg.PBMTE
+    uint64_t vsstatus = 0, vstvec = 0, vsscratch = 0, vsepc = 0, vscause = 0, vstval = 0, vsatp = 0;
+    // A guest-page fault's guest physical address and its transformed
+    // instruction (htval/mtval2 and htinst/mtinst), for the trap.
+    uint64_t faultGpa = 0, faultTinst = 0;
+    bool csrVi = false;  // the last refused CSR access is a virtual-instruction fault, not an illegal one
+    bool hlv = false;   // an HLV, HLVX or HSV is accessing memory
+    bool hlvx = false;  // ... an HLVX: execute permission instead of read
+    // Is paging on (Sv32 on RV32; Sv39, Sv48 or Sv57 on RV64; in V=1 either stage)?
+    bool paging() const {
+        if (virt) return (vsatp >> 60) != 0 || (hgatp >> 60) != 0;
+        return rv64 ? (satp >> 60) != 0 : (satp >> 31) != 0;
+    }
+    // Floating-point and vector state: on (FS or VS not Off; in V=1 in
+    // vsstatus too), and marked dirty (in both).
+    bool fsOn() const { return (mstatus & MSTATUS_FS) && (!virt || (vsstatus & MSTATUS_FS)); }
+    bool vsOn() const { return (mstatus & MSTATUS_VS) && (!virt || (vsstatus & MSTATUS_VS)); }
+    void dirtyFs() { mstatus |= MSTATUS_FS; if (virt) vsstatus |= MSTATUS_FS; }
+    void dirtyVs() { mstatus |= MSTATUS_VS; if (virt) vsstatus |= MSTATUS_VS; }
     // Values as the hart's XLEN sees them: sign-extended from bit 31 on RV32.
     uint64_t sx(uint64_t v) const { return rv64 ? v : (uint64_t)(int64_t)(int32_t)v; }
     // Addresses and the pc: zero-extended from bit 31 on RV32.

@@ -185,7 +185,7 @@ int vcrypto(Hart& h, uint32_t insn) {
     const uint64_t g0 = h.vstart / egs, gn = vl / egs;
     const unsigned gB = egs * sew / 8;                                  // bytes per element group
     auto grp = [&](unsigned r, uint64_t g) { return h.vr + (size_t)r * (h.vlen / 8) + g * gB; };
-    auto done = [&] { h.vstart = 0; h.mstatus |= MSTATUS_VS; return VOK; };
+    auto done = [&] { h.vstart = 0; h.dirtyVs(); return VOK; };
 
     // AES rounds: .vv takes each group's round key, .vs group 0 of vs2.
     if ((f6 == 0x28 || f6 == 0x29) && (rs1 <= 3 || rs1 == 7)) {
