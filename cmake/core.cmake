@@ -115,6 +115,8 @@ endif()
 # directory, and "parallel.hpp", which resolves through the package's include
 # directory above.
 set(MINISIM_CORE_VP_HEADERS
+    a32sys.inc
+    a32timing.hpp
     a64.hpp
     a64dec.inc
     a64fp.hpp

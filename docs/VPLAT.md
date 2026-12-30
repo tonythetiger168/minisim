@@ -394,7 +394,7 @@ them out.
 hand from the table (dual issue, forwarding, load use, MUL, FADD, L2 and
 memory latency).
 
-## Arm core models: a53, a35
+## Arm core models: a53, a35, a7
 
 For AArch64 platforms mvplat has two levels of model for in-order Armv8.0-A
 cores of the a53 and a35 class: an instruction-level model (`-cpu a53`,
@@ -477,13 +477,82 @@ evtstrm crc32`. Ubuntu's armhf BusyBox runs under the Ubuntu arm64 kernel
 (signals included), and `tests/vplat/a32/difftest32.sh` checks random A32
 and T32 blocks (integer, VFP, Advanced SIMD, loads and stores) register by
 register against qemu-arm, run as a separate program. With `-cpumodel`,
-32-bit code is timed as plain single-cycle instructions for now (its own
-front end comes with the a7 model). The default processor (no `-cpu`) stays
+32-bit code is timed by the AArch32 front end described under the a7. The default processor (no `-cpu`) stays
 AArch64-only at EL0. Big-endian data (SETEND) is UNDEFINED, as
 SCTLR_EL1.SED makes it.
 
-Not yet: the a7 (an Armv7-A core: AArch32 at EL1 too, its MMU and
-exceptions), EL2 and EL3, the PMU (PMCCNTR), and the optional Cryptographic
+**The a7 (`-cpu a7`, `-cpumodel a7`).** A model of in-order Armv7-A cores
+of the a7 class (the class of the BMC SoCs' application cores): AArch32
+only, at PL0 and PL1, with the Multiprocessing, Large Physical Address,
+Virtualization (its divide; no Hyp mode) and Generic Timer extensions,
+VFPv4-D32 and Advanced SIMD v2. The board is the same built-in arm board
+(GICv3, PL011, virtio, PSCI); a 32-bit Arm ELF (machine 40) or a Linux ARM
+zImage chooses the a7 by itself (or `"arch": "arm"` in a platform file).
+A zImage is loaded at the RAM's base + 0x8000 and entered in Supervisor
+mode with r0 0, r1 0xffffffff and r2 the device tree (`arm,armv7`,
+`arm,armv7-timer`, PSCI over HVC); the device tree and initrd go in the
+first 256 MiB. MIDR is `0x000fa070` (implementer 0, as for the others).
+
+`src/vp/a32sys.inc` adds the privileged state: the seven modes with their
+banked R8-R14 and SPSRs, exception entry (to VBAR or the high vectors, with
+SCTLR.TE choosing T32) and return (SUBS PC, LR, MOVS PC, LR, LDM with ^ and
+the PC, RFE, ERET), CPS, SRS, MRS / MSR of CPSR and SPSR, STM / LDM of the
+User registers; CP15 at PL1 (ID, SCTLR, ACTLR, CPACR, TTBR0/1 32 and 64
+bit, TTBCR, DACR, DFSR / IFSR / DFAR / IFAR, PAR and ATS1C*, the cache and
+branch predictor maintenance as no-ops, TLB maintenance by all, MVA, ASID,
+local or Inner Shareable, PRRR / NMRR (MAIR0/1), VBAR, CONTEXTIDR, the
+thread ID registers, the generic timer, the GICv3 CPU interface by CP15);
+CP14 debug registers read as zero (DBGDIDR 0: no debug architecture);
+FPEXC.EN and CPACR gate VFP and Advanced SIMD (UNDEFINED while off, so a
+kernel's lazy VFP switching works); FPSID, MVFR0/1. Translation is VMSAv7:
+the short-descriptor format (sections, supersections, large and small
+pages, the 16 domains with client / manager / no access, AP[2:0] and the
+SCTLR.AFE access flag model, XN, PXN, WXN / UWXN, nG with the CONTEXTIDR
+ASID) and the long-descriptor format (TTBCR.EAE: T0SZ / T1SZ, 1 GiB and
+2 MiB blocks and 4 KiB pages, 40-bit output addresses), with the fault
+status in each format (DFSR.LPAE, the domain, WnR). The instructions Armv8
+added to AArch32 are UNDEFINED on the a7: CRC32, LDA / STL and their
+exclusive forms, VSEL, VMAXNM / VMINNM, VRINT, VCVTA/N/P/M, f16 <-> f64
+conversions.
+
+Ubuntu 24.04's armhf generic kernel (6.8, LPAE) boots to a BusyBox shell on
+2 processors in about 23 s, and on 4 with `-mt`; the kernel reports
+`ARMv7 Processor [000fa070]`, hwcaps `half thumb fastmult vfp edsp neon
+vfpv3 tls vfpv4 idiva idivt vfpd32 lpae evtstrm` (no Armv8 ones) and
+`CPU part: 0xa07`. `tests/vplat/a32/a7sys.S` checks the modes, the
+exceptions from User mode, both translation formats with their fault codes,
+ATS1CPR and FPEXC on the bare board; `difftest32.sh ... a7` runs random
+Armv7-A blocks under the 32-bit kernel against `qemu-arm -cpu cortex-a7`.
+
+**Cycle level for AArch32 (`-cpumodel a7`, and 32-bit code on a53 /
+a35).** `src/vp/a32timing.hpp` is the A32 and T32 front end of the same
+engine: the kind of each instruction, its registers (R0-R14, the D
+registers, the flags), its data address (every addressing form, LDM / STM /
+PUSH / POP by their first address), what its control transfer is (B / BL
+and their conditional forms, BX LR, POP or LDM with the PC from the stack
+as returns, BLX as calls, LDR PC and data processing to the PC as
+indirect), exception returns and CP15 writes that change the translation
+regime as serialising. An instruction that fails its condition (or its IT
+condition) takes an ALU slot and reads only the flags. The a7's settings:
+
+| | a7 |
+| --- | --- |
+| Issue | 2 a cycle (partial dual issue), one load/store pipe, not past a taken branch |
+| Results | ALU 1, load to use 3, MUL 3 (long 4), SDIV/UDIV 12, VFP 4, VMLA/VFMA 8, VFP moves 2, VDIV S 18 / D 32, VSQRT S 17 / D 32; Q-form Advanced SIMD a cycle more (64-bit datapath) |
+| Branches | gshare 512, BTB 64, return stack 8; a misprediction 8 cycles |
+| TLBs | micro ITLB and DTLB 10, main TLB 256 2-way |
+| L1 / L2 | I 32 KiB 2-way, D 32 KiB 4-way; L2 512 KiB 8-way, 15 cycles; memory 150 |
+
+The sizes are the TRM's; the TRM gives no instruction timings, so the
+latencies are estimates of the a35's class, to be calibrated to a given SoC
+with the same keys. `tests/vplat/a32/a7t.S` (on `tests/vplat/a32/timed7.json`)
+checks each to the hundredth of a cycle. CoreMark (clang -O2
+-mcpu=cortex-a7, 400 iterations) gives about 2.97 CoreMark/MHz in A32 and
+2.71 in T32 under the model.
+
+Not yet: EL2 / Hyp mode and EL3 / Monitor mode (HVC and SMC go to the
+built-in firmware), the PMU (PMCCNTR), big-endian data, the AArch32 EL1 of
+the a53 / a35 (their EL1 stays AArch64), and the optional Cryptographic
 Extension.
 
 ## Booting an operating system
@@ -1375,7 +1444,7 @@ checkpoints.
   answers ARP and ping only; there is no NAT to the host or a TAP back end.
 - No hardware triggers, no Smepmp (`mseccfg`).
 - One instruction per cycle unless `-cpumodel xj-e2` (the Xianji-E2 cores,
-  RISC-V) or `-cpumodel a53` / `a35` (AArch64); no timing model of other
+  RISC-V) or `-cpumodel a53` / `a35` / `a7` (Arm); no timing model of other
   cores. `-cpumodel` does not go with `-mt`.
 - No Spike or QEMU back end yet (Spike is BSD-licensed and could be linked;
   QEMU is GPL and could only run as a separate program).

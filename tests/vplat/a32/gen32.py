@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""gen32.py SEED BLOCKS INSNS MODE > p.S - random AArch32 instruction blocks
-(A32 when MODE is arm, T32 when thumb) for differential testing of mvplat's
-AArch32 state against an external reference (QEMU's user-mode emulator).
+"""gen32.py SEED BLOCKS INSNS MODE [v7] > p.S - random AArch32 instruction
+blocks (A32 when MODE is arm, T32 when thumb) for differential testing of
+mvplat's AArch32 state against an external reference (QEMU's user-mode
+emulator). With v7: only Armv7-A instructions (with the virtualization
+extensions' divide and VFPv4/NEONv2), for the a7.
 
 Each block is a function taking a pointer to a state (r0-r12, APSR, FPSCR,
 d0-d31): it loads the state, runs the random instructions and stores the
@@ -12,6 +14,10 @@ import random, sys
 seed, nblocks, ninsn, mode = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 R = random.Random(seed * 7 + (1 if mode == 'thumb' else 0))
 T = mode == 'thumb'
+V7 = len(sys.argv) > 5 and sys.argv[5] == 'v7'
+import re
+# the instructions Armv8 added to AArch32 (left out with v7)
+V8 = re.compile(r'^(crc32|lda|stl|vsel|vmaxnm|vminnm|vrint|vcvt[anpm]\.|sevl)|vcvt[bt]\w*\.f16\.f64|vcvt[bt]\w*\.f64\.f16')
 WR = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]          # writable
 def r(): return 'r%d' % R.choice(WR)
 def rs(): return 'r%d' % R.choice(WR + [11])        # readable
@@ -343,6 +349,9 @@ for b in range(nblocks):
     for j in range(ninsn):
         x = R.random()
         ins = integer() if x < .45 else vfp() if x < .7 else neon()
+        while V7 and any(V8.search(l.strip()) for l in ins.split('\n')):
+            x = R.random()
+            ins = integer() if x < .45 else vfp() if x < .7 else neon()
         body.append(ins)
         out.append('    ' + ins)
     out.append('    push {r0-r12}\n    ldr r0, [sp, #52]')
