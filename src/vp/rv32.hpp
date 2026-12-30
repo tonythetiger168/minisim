@@ -190,16 +190,16 @@ struct Hart {
     bool hlv = false;   // an HLV, HLVX or HSV is accessing memory
     bool hlvx = false;  // ... an HLVX: execute permission instead of read
     // Is paging on (Sv32 on RV32; Sv39, Sv48 or Sv57 on RV64; in V=1 either stage)?
-    bool paging() const {
-        if (virt) return (vsatp >> 60) != 0 || (hgatp >> 60) != 0;
+    __attribute__((always_inline)) bool paging() const {
+        if (__builtin_expect(virt, 0)) return (vsatp >> 60) != 0 || (hgatp >> 60) != 0;
         return rv64 ? (satp >> 60) != 0 : (satp >> 31) != 0;
     }
     // Floating-point and vector state: on (FS or VS not Off; in V=1 in
     // vsstatus too), and marked dirty (in both).
-    bool fsOn() const { return (mstatus & MSTATUS_FS) && (!virt || (vsstatus & MSTATUS_FS)); }
-    bool vsOn() const { return (mstatus & MSTATUS_VS) && (!virt || (vsstatus & MSTATUS_VS)); }
-    void dirtyFs() { mstatus |= MSTATUS_FS; if (virt) vsstatus |= MSTATUS_FS; }
-    void dirtyVs() { mstatus |= MSTATUS_VS; if (virt) vsstatus |= MSTATUS_VS; }
+    __attribute__((always_inline)) bool fsOn() const { return (mstatus & MSTATUS_FS) && (!virt || (vsstatus & MSTATUS_FS)); }
+    __attribute__((always_inline)) bool vsOn() const { return (mstatus & MSTATUS_VS) && (!virt || (vsstatus & MSTATUS_VS)); }
+    __attribute__((always_inline)) void dirtyFs() { mstatus |= MSTATUS_FS; if (virt) vsstatus |= MSTATUS_FS; }
+    __attribute__((always_inline)) void dirtyVs() { mstatus |= MSTATUS_VS; if (virt) vsstatus |= MSTATUS_VS; }
     // Values as the hart's XLEN sees them: sign-extended from bit 31 on RV32.
     uint64_t sx(uint64_t v) const { return rv64 ? v : (uint64_t)(int64_t)(int32_t)v; }
     // Addresses and the pc: zero-extended from bit 31 on RV32.

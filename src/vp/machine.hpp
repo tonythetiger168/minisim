@@ -555,6 +555,11 @@ public:
         return h.virt || h.hlv ||
                (h.priv == 3 && (h.mstatus & MSTATUS_MPRV) && (h.mstatus & MSTATUS_MPV) && ((h.mstatus >> 11) & 3) != 3);
     }
+    // May loads and stores use the data page cache: it holds translations
+    // of the current mode only, so not for an HLV/HSV or M with MPRV and MPV.
+    static bool plainDataMode(const Hart& h) {
+        return h.virt || (!h.hlv && (h.mstatus & (MSTATUS_MPRV | MSTATUS_MPV)) != (MSTATUS_MPRV | MSTATUS_MPV));
+    }
     // Is C on? Off only when software cleared it (Hart::misaWritable).
     static bool cOn(const Hart& h) { return !h.misa || (h.misa & 4); }
     // xepc as software sees it: bit 1 reads zero while C is off.
@@ -1002,7 +1007,7 @@ public:
         }
     }
     // Is an access of `n` bytes at `a` with permission `perm` allowed?
-    static bool pmpAllows(const Hart& h, uint64_t a, unsigned n, uint8_t perm, unsigned priv) {
+    __attribute__((always_inline)) static bool pmpAllows(const Hart& h, uint64_t a, unsigned n, uint8_t perm, unsigned priv) {
         uint64_t lo = a, hi = (uint64_t)a + n;
         for (unsigned i = 0; i < h.pmpN; i++) {
             const Hart::PmpRegion& r = h.pmpR[i];
@@ -1018,7 +1023,7 @@ public:
         if (h.hlv) return (h.hstatus & HSTATUS_SPVP) ? 1 : 0;
         return (h.mstatus & MSTATUS_MPRV) ? (h.mstatus >> 11) & 3 : h.priv;
     }
-    static bool pmpData(const Hart& h, uint64_t a, unsigned n, uint8_t perm) {
+    __attribute__((always_inline)) static bool pmpData(const Hart& h, uint64_t a, unsigned n, uint8_t perm) {
         unsigned p = dataPriv(h);
         if (p == 3 && !h.pmpLock) return true;
         return pmpAllows(h, a, n, perm, p);
@@ -1149,7 +1154,9 @@ public:
         return ramRead(h, pa, n, v);
     }
     Acc translate(Hart& h, uint64_t va, int kind, unsigned priv, uint64_t& pa) {
-        if (priv != 3 && (kind == 2 ? h.virt : dataVirt(h))) return translateV(h, va, kind, priv, pa);
+        if (__builtin_expect(h.virt | h.hlv | ((h.mstatus & MSTATUS_MPV) != 0), 0) && priv != 3 &&
+            (kind == 2 ? h.virt : dataVirt(h)))
+            return translateV(h, va, kind, priv, pa);
         if (priv == 3 || !h.paging()) { pa = va; return Acc::Ok; }
         // Sv32 has 2 levels of 10-bit indices and 4-byte entries with a 22-bit
         // PPN; Sv39, Sv48 and Sv57 (satp.MODE 8, 9, 10) have 3, 4 and 5
@@ -1316,7 +1323,12 @@ public:
         if (!ok || !(pte & 0x40) || (kind == 1 && !(pte & 0x80))) return Acc::PageFault;
         return gstage(h, (ppn << 12) | (va & 0xfff), kind, false, pa);
     }
-    bool dataXlat(const Hart& h) const {
+    __attribute__((always_inline)) bool dataXlat(const Hart& h) const {
+        if (__builtin_expect(!(h.virt | h.hlv) && !(h.mstatus & MSTATUS_MPRV), 1))
+            return h.priv != 3 && (h.rv64 ? (h.satp >> 60) != 0 : (h.satp >> 31) != 0);
+        return dataXlatH(h);
+    }
+    __attribute__((noinline)) bool dataXlatH(const Hart& h) const {
         if (dataPriv(h) == 3) return false;
         if (dataVirt(h)) return (h.vsatp >> 60) != 0 || (h.hgatp >> 60) != 0;
         return h.rv64 ? (h.satp >> 60) != 0 : (h.satp >> 31) != 0;
@@ -1484,6 +1496,9 @@ public:
     // The key a data page was checked under: privilege, SUM, MXR, and the
     // page caches' epoch.
     static uint32_t dataCtx(const Hart& h) {
+        if (__builtin_expect(!(h.virt | h.hlv), 1))
+            return ((h.mstatus & MSTATUS_MPRV) ? (h.mstatus >> 11) & 3 : h.priv) | (h.mstatus & MSTATUS_SUM ? 4 : 0) |
+                   (h.mstatus & MSTATUS_MXR ? 8 : 0) | h.dpEpoch << 4;
         const uint64_t st = h.virt ? h.vsstatus : h.mstatus;
         const bool mxr = (h.mstatus & MSTATUS_MXR) || (h.virt && (h.vsstatus & MSTATUS_MXR));
         return dataPriv(h) | (st & MSTATUS_SUM ? 4 : 0) | (mxr ? 8 : 0) | h.dpEpoch << 4;
@@ -1512,7 +1527,7 @@ public:
     }
     __attribute__((noinline)) Acc loadSlow(Hart& h, uint64_t a, unsigned n, uint64_t& v) {
         if (!watches.empty()) watchCheck(h, a, n, 3);
-        if (watches.empty() && (!h.par || h.ov.empty()) && ((a & 0xfff) + n) <= 4096 && dataXlat(h) && h.virt == dataVirt(h)) {
+        if (watches.empty() && (!h.par || h.ov.empty()) && ((a & 0xfff) + n) <= 4096 && dataXlat(h) && plainDataMode(h)) {
             uint8_t* p;
             Acc r = Acc::Ok;
             if (dataPage(h, a, false, p, r)) {
@@ -1536,7 +1551,7 @@ public:
     }
     __attribute__((noinline)) Acc storeSlow(Hart& h, uint64_t a, unsigned n, uint64_t v) {
         if (!watches.empty()) watchCheck(h, a, n, 2);
-        if (watches.empty() && !h.par && ((a & 0xfff) + n) <= 4096 && dataXlat(h) && h.virt == dataVirt(h)) {
+        if (watches.empty() && !h.par && ((a & 0xfff) + n) <= 4096 && dataXlat(h) && plainDataMode(h)) {
             uint8_t* p;
             Acc r = Acc::Ok;
             if (dataPage(h, a, true, p, r)) {
@@ -1556,7 +1571,7 @@ public:
         if (a >= h.cBase && a + n <= h.cEnd) return ramRead(h, a, n, v);
         return devRead(h, a, n, v);
     }
-    Acc physStore(Hart& h, uint64_t a, unsigned n, uint64_t v) {
+    __attribute__((always_inline)) Acc physStore(Hart& h, uint64_t a, unsigned n, uint64_t v) {
         if ((h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) && !pmpData(h, a, n, PMP_W)) return Acc::Fault;
         if (a >= h.cBase && a + n <= h.cEnd && h.cRw) return ramWrite(h, a, n, v);
         return devWrite(h, a, n, v);
@@ -2824,7 +2839,6 @@ private:
     // translated and allowed), each translated from the physical address
     // the pc has now; loads and stores go through the data page caches.
     void jitRunPg(Hart& h, uint64_t* r, uint64_t& pc, uint64_t& left) {
-        if (h.virt) return;  // its block cache holds HS/U translations only
         Jit* vp_ = jitFor(h);
         Jit* jp = vp_ ? jitForPg(h) : nullptr;
         if (!jp) { jit = false; return; }
