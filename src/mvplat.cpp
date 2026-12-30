@@ -856,13 +856,13 @@ int main(int argc, char** argv) {
                 dir = fs::absolute(o.platform).parent_path();
                 try {
                     json::Value pl = json::parse(text);
-                    a64 = pl.get("arch") && pl.get("arch")->str() == "aarch64";
+                    a64 = pl.get("arch") && (pl.get("arch")->str() == "aarch64" || pl.get("arch")->str() == "arm");
                     x86 = pl.get("arch") && pl.get("arch")->str() == "x86_64";
                 } catch (...) {}
             }
         } else {
             const std::string prog = !o.elf.empty() ? o.elf : o.kernel;
-            a64 = !prog.empty() && a64File(prog);
+            a64 = !prog.empty() && (a64File(prog) || arm32File(prog));
             x86 = !prog.empty() && !a64 && x86File(prog);
             if (!o.bios.empty() && x86Firmware(o.bios)) { x86 = true; a64 = false; }
             text = x86 ? kBuiltinX86 : kBuiltinA64;

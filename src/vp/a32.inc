@@ -27,10 +27,26 @@
 namespace vp {
 namespace a64 {
 
+// The AArch32 processor modes (CPSR.M) and their register banks (a32sys.inc)
+namespace a32m {
+enum : uint8_t { USR = 0x10, FIQ = 0x11, IRQ = 0x12, SVC = 0x13, ABT = 0x17, UND = 0x1b, SYS = 0x1f };
+inline int bank(unsigned m) {
+    switch (m) {
+        case USR: case SYS: return 0;
+        case FIQ: return 1;
+        case IRQ: return 2;
+        case SVC: return 3;
+        case ABT: return 4;
+        case UND: return 5;
+        default: return -1;
+    }
+}
+}  // namespace a32m
+
 // ------------------------------------------------------------------ state
 inline uint32_t Machine::cpsr32(const Cpu& c) {
     return (c.nzcv & 0xf0000000u) | (c.qflag ? 1u << 27 : 0) | (uint32_t)(c.itState & 3) << 25 | (uint32_t)c.ge << 16 |
-           (uint32_t)(c.itState >> 2) << 10 | (c.daif & 0x1c0) | (c.thumb ? 1u << 5 : 0) | 0x10;
+           (uint32_t)(c.itState >> 2) << 10 | (c.daif & 0x1c0) | (c.thumb ? 1u << 5 : 0) | c.mode32;
 }
 inline uint32_t Machine::r32(const Cpu& c, unsigned n) {
     return n == 15 ? (uint32_t)c.curPc + (c.thumb ? 4 : 8) : (uint32_t)c.x[n];
@@ -240,12 +256,13 @@ inline void Machine::execA32(Cpu& c, uint32_t i, uint32_t pc) {
                 a32Misc(c, i, pc);
                 return;
             }
-            if (imm && (op & 0x1b) == 0x10) {  // MOVW, MOVT; MSR (immediate), hints
+            if (imm && (op & 0x19) == 0x10) {  // MOVW, MOVT; MSR (immediate), hints
                 if (op == 0x10) { if (rd == 15) { undef32(c, pc); return; } c.x[rd] = (i >> 4 & 0xf000) | (i & 0xfff); return; }
                 if (op == 0x14) { if (rd == 15) { undef32(c, pc); return; } c.x[rd] = (uint32_t)(c.x[rd] & 0xffff) | ((i >> 4 & 0xf000) | (i & 0xfff)) << 16; return; }
                 if ((op & 0x1b) == 0x12) {
+                    if (((i >> 16) & 15) == 0 && !(op & 4)) { a32Hint(c, i & 0xff, pc); return; }
+                    if (c.aa32el1) { bool co2; msr32(c, op & 4, (i >> 16) & 15, a32::armExpandImm(i & 0xfff, false, co2), pc); return; }
                     if (op & 4) { undef32(c, pc); return; }  // MSR SPSR: EL1
-                    if (((i >> 16) & 15) == 0) { a32Hint(c, i & 0xff, pc); return; }
                     bool co;
                     a32MsrApsr(c, (i >> 18) & 3, a32::armExpandImm(i & 0xfff, false, co));
                     return;
@@ -326,7 +343,11 @@ inline void Machine::dataProc32(Cpu& c, unsigned op, bool s, unsigned rd, uint32
         c.nzcv = (c.nzcv & ~0x20000000u) | (co ? 0x20000000u : 0);
     }
     if (!write) return;
-    if (rd == 15 && s) { undef32(c, pc); return; }  // SUBS PC, LR is an EL1 form
+    if (rd == 15 && s) {  // SUBS PC, LR and the like: an exception return (PL1)
+        if (c.aa32el1 && c.el == 1 && a32m::bank(c.mode32) > 0) { excReturn32(c, r); return; }
+        undef32(c, pc);
+        return;
+    }
     setR(c, rd, r);
 }
 
@@ -353,7 +374,11 @@ inline void Machine::ldst32(Cpu& c, bool load, unsigned n, bool sgn, unsigned rn
 // LDM / STM (A32 encoding)
 inline void Machine::a32Ldm(Cpu& c, uint32_t i, uint32_t pc) {
     const unsigned rn = (i >> 16) & 15;
-    if ((i >> 22) & 1) { undef32(c, pc); return; }  // the user-registers and exception-return forms: EL1 only
+    if ((i >> 22) & 1) {  // the user-registers and exception-return forms: EL1 only
+        if (c.aa32el1) { ldmUser32(c, i >> 20 & 1, rn, i & 0xffff, i >> 24 & 1, i >> 23 & 1, i >> 21 & 1, pc); return; }
+        undef32(c, pc);
+        return;
+    }
     ldm32(c, i >> 20 & 1, rn, i & 0xffff, i >> 24 & 1, i >> 23 & 1, i >> 21 & 1, pc);
 }
 inline void Machine::ldm32(Cpu& c, bool load, unsigned rn, uint32_t list, bool before, bool up, bool wb, uint32_t pc) {
@@ -424,7 +449,7 @@ inline void Machine::a32Exclusive(Cpu& c, uint32_t i, uint32_t pc) {
     const bool l = i >> 20 & 1;
     const unsigned n = sz == 0 ? 4 : sz == 1 ? 8 : sz == 2 ? 1 : 2;
     const bool excl = (i >> 9) & 1;     // bit 9: exclusive; bit 8 clear: acquire / release (LDA, STL, LDAEX ...)
-    if (((i >> 10) & 3) != 3 || (!excl && n == 8)) { undef32(c, pc); return; }
+    if (((i >> 10) & 3) != 3 || (!excl && n == 8) || (v7only() && ((i >> 8) & 3) != 3)) { undef32(c, pc); return; }
     if (l) excl32Load(c, (uint32_t)c.x[rn], n, l ? rd : rt, rd + 1, excl, pc);
     else excl32Store(c, (uint32_t)c.x[rn], n, rd, rt, rt + 1, excl, pc);
 }
@@ -525,6 +550,11 @@ inline void Machine::a32Misc(Cpu& c, uint32_t i, uint32_t pc) {
     switch (op2) {
         case 0:
             if (i >> 9 & 1) { undef32(c, pc); return; }                    // banked-register forms
+            if (c.aa32el1 && c.el == 1) {                                   // MRS, MSR at PL1
+                if (op == 0 || op == 2) { c.x[rd] = mrs32(c, op == 2); return; }
+                msr32(c, op == 3, rn, (uint32_t)c.x[rm], pc);
+                return;
+            }
             if (op == 0 || op == 2) {                                       // MRS
                 if (op == 2) { undef32(c, pc); return; }                    // SPSR: EL1
                 c.x[rd] = cpsr32(c) & 0xf80f0000u;
@@ -544,6 +574,7 @@ inline void Machine::a32Misc(Cpu& c, uint32_t i, uint32_t pc) {
         case 2: if (op == 1) { bxTo(c, (uint32_t)c.x[rm]); return; } break;  // BXJ: as BX (no Jazelle)
         case 3: if (op == 1) { const uint32_t t = (uint32_t)c.x[rm]; c.x[14] = pc + 4; bxTo(c, t); return; } break;  // BLX
         case 4: {                                                           // CRC32, CRC32C
+            if (v7only()) break;
             const unsigned sz = op;
             const bool cc = i >> 9 & 1;
             c.x[rd] = crc32Step((uint32_t)c.x[rn], (uint32_t)c.x[rm], 1u << sz, cc);
@@ -560,6 +591,7 @@ inline void Machine::a32Misc(Cpu& c, uint32_t i, uint32_t pc) {
             return;
         }
         case 7:
+            if ((op == 2 || op == 3) && c.aa32el1 && c.el == 1) { fwCall32(c); return; }  // HVC, SMC: the firmware
             if (op == 1) {                                                  // BKPT
                 c.esrIl16 = false;
                 exception(c, EC_BKPT32, (i >> 4 & 0xfff0) | (i & 15), pc);
@@ -604,7 +636,21 @@ inline void Machine::a32Uncond(Cpu& c, uint32_t i, uint32_t pc) {
         c.pc = t;
         return;
     }
-    if ((i & 0xff000e10) == 0xfe000a00) { vfp32(c, i, pc); return; }       // VSEL, VMAXNM, VRINT{A,N,P,M}, VCVT{A,N,P,M}
+    if ((i & 0xff000e10) == 0xfe000a00 && !v7only()) { vfp32(c, i, pc); return; }  // VSEL, VMAXNM, VRINT{A,N,P,M}, VCVT{A,N,P,M}
+    if (c.aa32el1) {
+        if ((i & 0xfff1fe20) == 0xf1000000) {                                 // CPS
+            cps32(c, (i >> 18) & 3, i >> 17 & 1, (i >> 6) & 7, i & 31);
+            return;
+        }
+        if ((i & 0xfe5fffe0) == 0xf84d0500) {                                 // SRS
+            srs32(c, i & 31, i >> 24 & 1, i >> 23 & 1, i >> 21 & 1, pc);
+            return;
+        }
+        if ((i & 0xfe50ffff) == 0xf8100a00) {                                 // RFE
+            rfe32(c, (i >> 16) & 15, i >> 24 & 1, i >> 23 & 1, i >> 21 & 1, pc);
+            return;
+        }
+    }
     if ((i & 0xfe000000) == 0xfc000000 || (i & 0xff000000) == 0xfe000000) { a32Coproc(c, i, pc, true); return; }  // MCR2 ...
     undef32(c, pc);
 }
@@ -834,16 +880,35 @@ inline void Machine::mulMedia32(Cpu& c, unsigned op1, unsigned op2, unsigned rd,
 inline void Machine::a32Coproc(Cpu& c, uint32_t i, uint32_t pc, bool uncond) {
     const unsigned cp = (i >> 8) & 15;
     if (!uncond && (cp == 10 || cp == 11)) { vfp32(c, i, pc); return; }
+    if (!uncond && cp == 14 && c.aa32el1 && c.el == 1 && (i & 0x0f000010) == 0x0e000010 && ((i >> 21) & 7) == 0) {
+        // CP14 debug registers at PL1: none implemented (DBGDIDR 0: no debug
+        // architecture), read as zero, writes ignored
+        const unsigned rt = (i >> 12) & 15;
+        if (i >> 20 & 1) { if (rt == 15) c.nzcv = 0; else c.x[rt] = 0; }
+        return;
+    }
     if (uncond || cp != 15) { undef32(c, pc); return; }
     if ((i & 0x0f000010) == 0x0e000010) {  // MCR / MRC
         const bool l = i >> 20 & 1;
         const unsigned opc1 = (i >> 21) & 7, crn = (i >> 16) & 15, rt = (i >> 12) & 15, crm = i & 15, opc2 = (i >> 5) & 7;
+        if (c.aa32el1 && c.el == 1) {
+            uint32_t v = rt == 15 ? 0 : (uint32_t)c.x[rt];
+            if (!cp15pl1(c, l, opc1, crn, crm, opc2, v)) { undef32(c, pc); return; }
+            if (l) { if (rt == 15) c.nzcv = v & 0xf0000000u; else c.x[rt] = v; }
+            return;
+        }
         cp15(c, l, opc1, crn, crm, opc2, rt, pc);
         return;
     }
     if ((i & 0x0fe00000) == 0x0c400000) {  // MCRR / MRRC
         const bool l = i >> 20 & 1;
         const unsigned rt2 = (i >> 16) & 15, rt = (i >> 12) & 15, opc1 = (i >> 4) & 15, crm = i & 15;
+        if (c.aa32el1 && c.el == 1) {
+            uint64_t v = (uint32_t)c.x[rt] | (uint64_t)(uint32_t)c.x[rt2] << 32;
+            if (!cp15dpl1(c, l, opc1, crm, v)) { undef32(c, pc); return; }
+            if (l) { c.x[rt] = (uint32_t)v; c.x[rt2] = (uint32_t)(v >> 32); }
+            return;
+        }
         cp15d(c, l, opc1, crm, rt, rt2, pc);
         return;
     }
@@ -1034,7 +1099,11 @@ inline void Machine::execT16(Cpu& c, uint32_t i, uint32_t pc, bool inIt) {
             ldm32(c, true, 13, list, false, true, true, pc);
             return;
         }
-        if ((i & 0xffe8) == 0xb660) { undef32(c, pc); return; }               // CPS: EL1
+        if ((i & 0xffe8) == 0xb660) {                                         // CPS
+            if (c.aa32el1) { cps32(c, i >> 4 & 1 ? 3 : 2, false, i & 7, 0); return; }
+            undef32(c, pc);
+            return;
+        }
         if ((i & 0xfff7) == 0xb650) { undef32(c, pc); return; }               // SETEND
         if ((i & 0xff00) == 0xba00) {                                         // REV, REV16, REVSH (HLT is 0xba80)
             const uint32_t v = (uint32_t)c.x[rn];
@@ -1089,7 +1158,12 @@ inline void Machine::execT32(Cpu& c, uint32_t i, uint32_t pc, bool inIt) {
             const unsigned op = (op2 >> 3) & 3;
             const bool l = op2 & 1, w = op2 >> 1 & 1;
             if (op == 1 || op == 2) { ldm32(c, l, rn, i & 0xffff, op == 2, op == 1, w, pc); return; }  // IA, DB
-            undef32(c, pc);  // SRS, RFE: EL1
+            if (c.aa32el1 && (op == 0 || op == 3)) {                        // SRS, RFE (DB, IA)
+                if (l) rfe32(c, rn, op == 0, op == 3, w, pc);
+                else srs32(c, i & 31, op == 0, op == 3, w, pc);
+                return;
+            }
+            undef32(c, pc);
             return;
         }
         if ((op2 & 0x64) == 0x04) { t32DualExcl(c, i, pc); return; }       // load/store dual, exclusive, TBB/TBH
@@ -1206,13 +1280,19 @@ inline void Machine::t32BranchMisc(Cpu& c, uint32_t i, uint32_t pc) {
         }
         if ((op & 0x7e) == 0x38) {                                          // MSR (register)
             if (i >> 5 & 1) { undef32(c, pc); return; }
+            if (c.aa32el1) { msr32(c, op & 1, (i >> 8) & 15, (uint32_t)c.x[(i >> 16) & 15], pc); return; }
             if (op & 1) { undef32(c, pc); return; }                         // SPSR
             a32MsrApsr(c, (i >> 10) & 3, (uint32_t)c.x[(i >> 16) & 15]);
             return;
         }
         if (op == 0x3a) {                                                   // hints, CPS
             if ((i & 0x700) == 0) { a32Hint(c, i & 0xff, pc); return; }
+            if (c.aa32el1) { cps32(c, (i >> 9) & 3, i >> 8 & 1, (i >> 5) & 7, i & 31); return; }  // CPS
             undef32(c, pc);
+            return;
+        }
+        if (op == 0x3d && c.aa32el1 && c.el == 1 && a32m::bank(c.mode32) > 0) {  // SUBS PC, LR, #imm8 (ERET)
+            excReturn32(c, (uint32_t)c.x[14] - (i & 0xff));
             return;
         }
         if (op == 0x3b) {                                                   // CLREX, DSB, DMB, ISB, SB
@@ -1220,7 +1300,9 @@ inline void Machine::t32BranchMisc(Cpu& c, uint32_t i, uint32_t pc) {
             return;
         }
         if ((op & 0x7e) == 0x3e) {                                          // MRS
-            if (i >> 5 & 1 || op & 1) { undef32(c, pc); return; }
+            if (i >> 5 & 1) { undef32(c, pc); return; }
+            if (c.aa32el1 && c.el == 1) { c.x[(i >> 8) & 15] = mrs32(c, op & 1); return; }
+            if (op & 1) { undef32(c, pc); return; }
             c.x[(i >> 8) & 15] = cpsr32(c) & 0xf80f0000u;
             return;
         }
@@ -1262,7 +1344,7 @@ inline void Machine::t32DualExcl(Cpu& c, uint32_t i, uint32_t pc) {
         const bool excl = (op3 & 4) != 0;  // 0100.. exclusive; 1000.. acquire/release; 1100.. both
         const unsigned szc = op3 & 3;      // 0 byte, 1 halfword, 2 word, 3 doubleword
         const unsigned n = szc == 0 ? 1 : szc == 1 ? 2 : szc == 2 ? 4 : 8;
-        if (!(op3 & 0xc)) { undef32(c, pc); return; }
+        if (!(op3 & 0xc) || (v7only() && (op3 & 0xc) != 4)) { undef32(c, pc); return; }
         if (l) excl32Load(c, (uint32_t)c.x[rn], n, rt, rt2, excl, pc);
         else excl32Store(c, (uint32_t)c.x[rn], n, rd, rt, rt2, excl, pc);
         return;
@@ -1362,7 +1444,7 @@ inline void Machine::t32DataReg(Cpu& c, uint32_t i, uint32_t pc) {
         if (q) c.qflag = true;
         return;
     }
-    if ((op1 & 0xc) == 0xc && (op2 & 0xc) == 8) {                           // CRC32, CRC32C
+    if ((op1 & 0xc) == 0xc && (op2 & 0xc) == 8 && !v7only()) {             // CRC32, CRC32C
         c.x[rd] = crc32Step((uint32_t)c.x[rn], (uint32_t)c.x[rm], 1u << (op2 & 3), op1 & 1);
         return;
     }
@@ -1446,7 +1528,7 @@ inline void Machine::t32Coproc(Cpu& c, uint32_t i, uint32_t pc) {
     // the rest have the A32 layout with cond 1110 (or 1111 for the "2" forms)
     const uint32_t a = (i & 0x0fffffff) | ((i >> 28) & 1 ? 0xf0000000u : 0xe0000000u);
     if ((a >> 28) == 0xf) {
-        if ((a & 0xff000e10) == 0xfe000a00) { vfp32(c, a, pc); return; }  // VSEL, VMAXNM, VRINT{A,N,P,M}, VCVT{A,N,P,M}
+        if ((a & 0xff000e10) == 0xfe000a00 && !v7only()) { vfp32(c, a, pc); return; }  // VSEL, VMAXNM, VRINT{A,N,P,M}, VCVT{A,N,P,M}
         undef32(c, pc);
         return;
     }

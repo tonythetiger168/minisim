@@ -375,6 +375,16 @@ inline bool Machine::firmware(Cpu& c) {
             for (auto& o : cpus) {
                 if ((o->mpidr & 0xff00ffffffull) != target) continue;
                 if (!o->off) { r = ALREADY_ON; break; }
+                if (o->aa32el1) {  // the a7: Supervisor mode, r0 the context
+                    o->off = false;
+                    o->wfi = false;
+                    reset32(*o, (uint32_t)entry);
+                    o->x[0] = (uint32_t)ctx;
+                    o->nzcv = 0;
+                    o->cycle = std::max(o->cycle, c.cycle);
+                    r = SUCCESS;
+                    break;
+                }
                 o->off = false;
                 o->wfi = false;
                 o->el = 1;

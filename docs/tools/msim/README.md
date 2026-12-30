@@ -49,6 +49,7 @@ msim rtl.sv tb.sv -top tb -cov cov.json               # coverage database for mc
 | `-keyfile <priv.pem>` | Decrypt IEEE 1735 / clause 34 protected IP |
 | `-profile [<file>]` | Time and activations per process, instance and file |
 | `-restore <checkpoint>` | Continue from a `$save` checkpoint |
+| `-fork-runs <file>` | Run the shared start once, then fork one run per test at the first `$save` |
 | `-i`, `-do <file>` | Interactive Tcl shell / command script (breakpoints, `run`, `force`, values) |
 | `-result <file>` | Write the run verdict as JSON |
 
