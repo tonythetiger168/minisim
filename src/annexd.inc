@@ -17,7 +17,11 @@
 // of $key / $nokey is never written.
 
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <filesystem>
+#include <map>
+#include <sstream>
 #include <cerrno>
 #include <cstring>
 
@@ -109,6 +113,156 @@ inline void unmute() {
 }
 
 inline std::string str(const Val& v) { Val t = v; t.str = true; return v_str(t); }
+
+// ---- Snapshots in memory: fork() instead of a replay ----
+// A forked process is a copy of the whole simulation at that moment, so a
+// child goes on from there at no cost. msim forks only on the scheduler
+// thread between parallel batches (a system task runs there), so the copy
+// is consistent; the child starts its own worker threads.
+//
+// msim -fork-runs FILE: the run goes as usual to its first $save or
+// $incsave (the end of the reset or boot every test shares). There it
+// forks one child per line of FILE, "DIR [-seed N] [+plusarg ...]", at
+// most -fork-jobs at a time. Each child works in DIR (made if missing):
+// its output goes to DIR/msim.log, files it opens with a relative name
+// (the waveform, -result, the coverage database) are made there, its
+// plusargs come before the shared ones, and -seed N gives every process
+// and object a new generator. The parent waits, prints one line per run
+// and exits with the worst status.
+inline std::string forkRunsFile;
+inline int forkJobs = 0;
+inline bool forkChild = false;   // this process is a child of -fork-runs
+
+// Everything buffered goes out before a fork, or both copies write it.
+inline void flushAll() {
+    std::cout.flush();
+    std::cerr.flush();
+    fflush(nullptr);
+    if (tee().on) tee().log.flush();
+    S.flushVcd();
+    if (S.vcd.is_open()) S.vcd.flush();
+#ifdef MINISIM_FST
+    if (S.fst) fstWriterFlushContext((fstWriterContext*)S.fst);
+#endif
+}
+
+inline uint64_t mix64(uint64_t x) {   // splitmix64's finaliser
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+// -seed N in a child: the $urandom stream as msim -seed N sets it (18.13),
+// and every live process and object generator (18.14) mixed with N, so
+// each run of the same seed draws the same values.
+inline void reseed(uint64_t seed) {
+    uint64_t st = (seed + 1) * 0x9E3779B97F4A7C15ull;
+    globalRandomState() = st ? st : 1;
+    const uint64_t k = mix64(seed);
+    std::function<void(ProcCtl&)> walk = [&](ProcCtl& c) {
+        c.rng = seedState(mix64(c.rng ^ k));
+        if (c.rngp && c.rngp != &c.rng) *c.rngp = seedState(mix64(*c.rngp ^ k));
+        for (auto& kid : c.kids) if (kid) walk(*kid);
+    };
+    for (auto& w : topProcs())
+        if (auto c = w.lock()) walk(*c);
+    for (auto& [obj, g] : objRng()) g = seedState(mix64(g ^ k ^ (uint64_t)obj));
+}
+
+// A child's own waveform: the same file name in its directory, with every
+// value at the fork time, then its changes.
+inline void rewave() {
+    if (!S.waving()) return;
+    if (S.vcd.is_open()) S.vcd.close();   // flushed before the fork: nothing more is written
+    S.fst = nullptr;                      // the parent's writer (its thread is not here) stays the parent's
+    S.header();
+    if (!S.waving()) return;
+    if (!S.fst) { S.lastDump = S.now - 1; S.stamp(); }
+    S.dumpvars();
+}
+
+struct ForkRun { std::string dir; std::vector<std::string> plus; bool seeded = false; uint64_t seed = 0; int line = 0; };
+
+inline std::vector<ForkRun> readForkRuns(const std::string& f) {
+    std::ifstream in(f);
+    if (!in) { std::cerr << "msim: -fork-runs: cannot read " << f << "\n"; std::exit(2); }
+    std::vector<ForkRun> v;
+    int n = 0;
+    for (std::string ln; std::getline(in, ln);) {
+        n++;
+        if (size_t h = ln.find('#'); h != std::string::npos) ln.erase(h);
+        std::istringstream ss(ln);
+        ForkRun r;
+        r.line = n;
+        if (!(ss >> r.dir)) continue;
+        for (std::string w; ss >> w;) {
+            if (w == "-seed") {
+                std::string s;
+                char* e = nullptr;
+                if (!(ss >> s) || (r.seed = strtoull(s.c_str(), &e, 10), !e || *e)) {
+                    std::cerr << f << ":" << n << ": -seed needs a number\n";
+                    std::exit(2);
+                }
+                r.seeded = true;
+            } else if (w.size() > 1 && w[0] == '+') r.plus.push_back(w.substr(1));
+            else { std::cerr << f << ":" << n << ": expected -seed N or +plusarg, not " << w << "\n"; std::exit(2); }
+        }
+        v.push_back(std::move(r));
+    }
+    if (v.empty()) { std::cerr << "msim: -fork-runs: " << f << " names no runs\n"; std::exit(2); }
+    return v;
+}
+
+// In a child: become run r. Returns; the simulation goes on.
+inline void becomeRun(const ForkRun& r) {
+    forkChild = true;
+    snap::becomeChild();
+    std::error_code ec;
+    std::filesystem::create_directories(r.dir, ec);
+    if (chdir(r.dir.c_str()) != 0) { std::cerr << "msim: -fork-runs: cannot go to " << r.dir << ": " << strerror(errno) << "\n"; _exit(2); }
+    int fd = open("msim.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+    auto& pa = plusArgs();
+    pa.insert(pa.begin(), r.plus.begin(), r.plus.end());   // found first by $test$plusargs / $value$plusargs
+    if (r.seeded) reseed(r.seed);
+    rewave();
+    std::cerr << "msim: run " << r.dir << " forked at time " << S.now << "\n";
+}
+
+// In the parent: fork the runs, wait for them, report, exit. In a child: return.
+inline void forkRuns() {
+    std::vector<ForkRun> runs = readForkRuns(forkRunsFile);
+    int jobs = forkJobs > 0 ? forkJobs : std::max(1, cpuTopo().fastCores());
+    flushAll();
+    std::map<pid_t, size_t> live;
+    std::vector<int> status(runs.size(), -1);
+    auto reap = [&]() {
+        int st = 0;
+        pid_t p = waitpid(-1, &st, 0);
+        if (p <= 0) return;
+        auto it = live.find(p);
+        if (it == live.end()) return;
+        status[it->second] = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+        live.erase(it);
+    };
+    for (size_t i = 0; i < runs.size(); i++) {
+        while ((int)live.size() >= jobs) reap();
+        pid_t p = fork();
+        if (p == 0) { becomeRun(runs[i]); return; }
+        if (p < 0) { std::cerr << "msim: -fork-runs: cannot fork for " << runs[i].dir << ": " << strerror(errno) << "\n"; status[i] = 2; continue; }
+        live[p] = i;
+    }
+    while (!live.empty()) reap();
+    int worst = 0;
+    for (size_t i = 0; i < runs.size(); i++) {
+        std::cout << "msim: run " << runs[i].dir << ": " << (status[i] == 0 ? "passed" : "failed") << " (exit status " << status[i] << ")\n";
+        worst = std::max(worst, status[i]);
+    }
+    std::cout << "msim: " << runs.size() << " runs forked at time " << S.now << "\n";
+    std::cout.flush();
+    fflush(nullptr);
+    _exit(worst);
+}
 
 inline Val countDrivers(int s, int bit) {
     const Sig& g = S.sigs[(size_t)s];
@@ -208,6 +362,7 @@ inline Val hook(int op, const std::vector<Val>& a) {
             for (auto& x : argv0()) o << "arg " << x << "\n";
             o.close();
             feature(EndOfSave);
+            if (!forkRunsFile.empty() && !forkChild) forkRuns();   // returns in each child
             return i32(0);
         }
         case AD_RESTART: {
@@ -289,6 +444,11 @@ inline void annexStartup(int argc, char** argv) {
         if (nul >= 0) { dup2(nul, 1); dup2(nul, 2); close(nul); }
         std::atexit(annexEnd);
     }
+}
+// At the end of a -fork-runs run that never reached a $save.
+inline void forkRunsEnd() {
+    if (!annexd::forkRunsFile.empty() && !annexd::forkChild)
+        std::cerr << "msim: -fork-runs: the run ended without reaching a $save or $incsave; no runs were forked\n";
 }
 // At the end of the run: a checkpoint never reached.
 inline void annexEnd() {

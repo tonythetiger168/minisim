@@ -11,6 +11,7 @@ measurement, so a run can be scored without reading what the model wrote.
     magent lintfix  rtl/*.sv -top core [-only LAT001,W001] [-regress tests.list] [-apply]
     magent covclose rtl/*.sv -top core -tb tb/tb.sv [-goal line=95,branch=90] [-rounds 5]
     magent fix rtl/*.sv -top core -regress tests.list [-cov-goal line=95] [-apply]   # the closed loop
+    magent improve [-agent fix,lintfix] [-bench tasks.json] [-rounds 3] [-apply]      # self-improvement
 
 Models. -model picks one: claude-opus-5-5 (the default; Anthropic SDK,
 ANTHROPIC_API_KEY or `ant auth login`), or any OpenAI-compatible endpoint
@@ -33,6 +34,16 @@ ask / chat have every mmcp tool plus find_files, search_docs (the manuals)
 and run_agent (the three agents above as sub-jobs); they are read-only
 unless -write, and report every change as a patch.
 
+Self-improvement (RSI). Every agent reads its playbook, lessons learned on
+earlier runs, from the playbook directory (-playbooks, $MAGENT_PLAYBOOKS,
+default ~/.minisim/magent/playbooks/<agent>.md) and appends a line for each
+run to history.jsonl there. `magent improve` runs a set of benchmark tasks
+per agent, has the model rewrite that agent's playbook from what went wrong,
+runs the tasks again, and keeps the new playbook only when the score goes up
+on the tasks it learned from and not down on the held-out ones. The
+improver has its own playbook (improve.md), rewritten the same way from
+which of its proposals were kept.
+
 Files are only read and written under the root. lintfix edits a copy and
 writes a patch; -apply copies accepted files back. covclose writes new tests
 to -o.
@@ -49,6 +60,7 @@ import shutil
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -181,6 +193,9 @@ class Session:
         self.tool_calls = 0
 
     def run(self, system, text):
+        pb = getattr(self.backend, "playbook", "")      # the agent's lessons (magent improve), set by main
+        if pb:
+            system = system + PLAYBOOK_HEAD + pb
         self.backend.start(system, text, self.tools)
         return self._loop()
 
@@ -638,7 +653,7 @@ WRITE_OFF = ("You are read-only in this session: write_file and edit_file are no
              "needed, show it as a unified diff in your answer and say that magent -write would apply it.")
 
 DOC_DIRS = ("docs", os.path.join("share", "minisim", "manuals"))
-SKIP_DIRS = {".git", ".mmcp", "build", "node_modules", "__pycache__"}
+SKIP_DIRS = {".git", ".mmcp", ".magent", "build", "node_modules", "__pycache__"}
 
 
 def _load_sibling(name):
@@ -807,7 +822,10 @@ class Assistant:
             for f in sa.files:                     # lintfix -apply writes these
                 full = self.srv.path(f)
                 self._remember(self.srv.rel(full), full)
-        r = AGENTS[kind](self.srv, self.make_backend(), sa, self.log)
+        sub = self.make_backend()
+        if not getattr(self.a, "no_playbook", False):
+            sub.playbook = read_playbook(os.path.join(playbook_dir(self.a), kind + ".md"))
+        r = AGENTS[kind](self.srv, sub, sa, self.log)
         self.jobs.append({"kind": kind, "args": x.get("args"), "metrics": r.get("metrics")})
         return r
 
@@ -1439,6 +1457,492 @@ def _first_changed(gates, before, after):
 # Named models: -model NAME needs no -api / -base-url. HeliosLM is served by an
 # OpenAI-compatible server (llama-server --jinja, vLLM ...), by default on this
 # machine; $HELIOSLM_URL and $HELIOSLM_MODEL point elsewhere.
+# -- self-improvement (RSI) -----------------------------------------------------
+PLAYBOOK_HEAD = """
+
+## Your playbook
+Lessons from your earlier runs on this kind of task. Follow them unless the task
+in front of you shows they do not apply; the engines still judge every result.
+
+"""
+AGENT_NAMES = ("ask", "triage", "lintfix", "covclose", "fix", "support")
+
+
+def playbook_dir(a):
+    return os.path.abspath(os.path.expanduser(getattr(a, "playbooks", None) or os.environ.get("MAGENT_PLAYBOOKS")
+                                              or os.path.join("~", ".minisim", "magent", "playbooks")))
+
+
+def read_playbook(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def record_history(pdir, agent, r):
+    """One line per run: what the agent was scored on, so magent improve (and a
+    person) can see how each agent does over time."""
+    try:
+        os.makedirs(pdir, exist_ok=True)
+        rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "agent": agent, "model": r.get("model"),
+               "score": task_score(agent, r, {}), "metrics": r.get("metrics"),
+               "playbook": _sha(read_playbook(os.path.join(pdir, agent + ".md")))}
+        with open(os.path.join(pdir, "history.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, default=str) + "\n")
+    except OSError:
+        pass
+
+
+def _sha(text):
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()[:12] if text else None
+
+
+def task_score(agent, r, task):
+    """0..1 for one run, from the engines' measurements in its report (and the
+    task's expectations), never from what the model says about itself."""
+    m = r.get("metrics") or {}
+    if r.get("error"):
+        return 0.0
+    if agent == "fix":
+        if r.get("closed"):
+            return 1.0
+        g = m.get("gates") or 1
+        return round(0.5 * (m.get("passing_after") or 0) / g, 4)
+    if agent == "lintfix":
+        before = m.get("findings_before") or 0
+        if m.get("added"):
+            return 0.0
+        return 1.0 if before == 0 else round((m.get("removed") or 0) / before, 4)
+    if agent == "covclose":
+        if m.get("goal_met"):
+            return 1.0
+        goal, after = m.get("goal") or {}, m.get("after") or {}
+        parts = [min(1.0, (after.get(k) or 0) / v) for k, v in goal.items() if v]
+        return round(0.9 * sum(parts) / len(parts), 4) if parts else 0.0
+    if agent == "triage":
+        if m.get("labelled"):
+            return round(((m.get("category_correct") or 0) + (m.get("location_correct") or 0)) / (2 * m["labelled"]), 4)
+        n = m.get("groups") or 0
+        return round((m.get("diagnosed") or 0) / n, 4) if n else 0.0
+    if agent in ("ask", "support"):
+        text = r.get("answer") or ""
+        exp = task.get("expect") or []
+        bad = task.get("reject") or []
+        ok = all(re.search(x, text, re.I | re.S) for x in exp) and not any(re.search(x, text, re.I | re.S) for x in bad)
+        for f in task.get("expect_files") or []:
+            ok = ok and f in (r.get("changed") or [])
+        return 1.0 if ok else 0.0
+    return 0.0
+
+
+def bench_dirs():
+    out = [os.path.join(HERE, "..", "share", "minisim", "agent", "bench"), os.path.join(HERE, "..", "tests", "agent_bench")]
+    return [os.path.realpath(d) for d in out if os.path.isdir(d)]
+
+
+def load_tasks(paths, modules=()):
+    """Tasks: {"id", "agent", "dir" (a tree copied for every run), "args" (the
+    agent's arguments), optional "expect"/"reject" regexes for ask and support,
+    "product" and "question" for support}. Plug-ins add theirs with magent_bench()."""
+    files = []
+    for p in paths or bench_dirs():
+        if os.path.isdir(p):
+            files += sorted(os.path.join(p, f) for f in os.listdir(p) if f.endswith(".json"))
+        else:
+            files.append(p)
+    tasks = []
+    for f in files:
+        with open(f, encoding="utf-8") as fh:
+            data = json.load(fh)
+        for t in data if isinstance(data, list) else [data]:
+            t = dict(t)
+            if t.get("dir") and not os.path.isabs(t["dir"]):
+                t["dir"] = os.path.normpath(os.path.join(os.path.dirname(f), t["dir"]))
+            t.setdefault("id", f"{os.path.basename(f)}:{len(tasks)}")
+            tasks.append(t)
+    for m in modules:
+        if hasattr(m, "magent_bench"):
+            tasks += list(m.magent_bench())
+    return tasks
+
+
+def split_tasks(tasks, holdout):
+    """Learn on most tasks, hold some out (by a stable hash of the id) to catch a
+    playbook that only fits the tasks it learned from."""
+    import hashlib
+    ranked = sorted(tasks, key=lambda t: hashlib.sha256(t["id"].encode()).hexdigest())
+    k = max(1, int(round(len(ranked) * holdout))) if len(ranked) >= 2 and holdout > 0 else 0
+    return ranked[k:], ranked[:k]
+
+
+IMPROVE_SYSTEM = """You improve another agent by rewriting its playbook: the lessons appended to its
+instructions on every run. You get the agent's current playbook and, for each benchmark task, its score
+(0 to 1, measured by the engines), its metrics and the end of its log. Find what made the failures fail
+and the costly runs costly, and write general lessons that would have helped: which tool to use first,
+what to read before editing, what to check, which mistakes to avoid. Do not name a task, a file or an
+answer from the tasks: the new playbook is kept only if it does better on these tasks and is no worse on
+tasks you do not see. Keep what still helps, drop what did not. Call propose_playbook once with the whole
+new playbook (markdown, short bullet points) and the reason."""
+
+
+def _brief(task, r, score, log_lines):
+    m = r.get("metrics") or {}
+    rec = {"task": task["id"], "score": score, "metrics": m}
+    if r.get("error"):
+        rec["error"] = str(r["error"])[:500]
+    if task.get("agent") == "fix":
+        rec["gates"] = [{"gate": g["gate"], "after": g["after"].get("status")} for g in r.get("gates") or []]
+        rec["rejected"] = [x.get("why") or x.get("reason") for x in (r.get("rejected") or [])][:6]
+    rec["log"] = log_lines[-12:]
+    return rec
+
+
+def improve_main(srv, a, modules, backend=None, make_backend=None):
+    """RSI over the agents: measure, propose, measure again, adopt only what is
+    better everywhere and was checked on tasks it did not learn from.
+
+    make_backend(purpose, task) gives a fresh model per run (purpose 'run',
+    'improve' or 'support'); without it every run uses backend_from(a).
+    Shadow by default: nothing is written without -apply."""
+    import concurrent.futures
+    import contextlib
+    import io
+    import threading
+    pdir = playbook_dir(a)
+    tasks = load_tasks(a.bench, modules)
+    want = set(a.agent.split(",")) if a.agent else None
+    if want:
+        tasks = [t for t in tasks if t.get("agent") in want]
+    if a.task_rx:
+        tasks = [t for t in tasks if re.search(a.task_rx, t["id"])]
+    if a.list_tasks:
+        for t in tasks:
+            print(f"{t['agent']:9} {t['id']}")
+        return 0
+    if not tasks:
+        raise SystemExit("magent improve: no tasks (give -bench, or check -agent)")
+    mk = make_backend or (lambda purpose, task: backend or backend_from(a))
+    t0 = time.time()
+    report = {"agent": "improve", "mode": "apply" if a.apply else "shadow", "playbooks": pdir, "agents": {},
+              "tasks": {t["id"]: task_fingerprint(t) for t in tasks}, "metrics": {}}
+
+    class Budget:
+        """One hard limit on model calls and seconds for the whole run, every task,
+        repeat and proposal together. Once it is spent nothing more is adopted."""
+        def __init__(self):
+            self.calls, self.lock = 0, threading.Lock()
+
+        def spend(self, n):
+            with self.lock:
+                self.calls += n
+
+        def out(self):
+            return ((a.max_model_calls and self.calls >= a.max_model_calls) or
+                    (a.max_seconds and time.time() - t0 >= a.max_seconds))
+    budget = Budget()
+    coach = read_playbook(os.path.join(pdir, "improve.md"))
+    coach_candidate = read_playbook(os.path.join(pdir, "improve.candidate.md"))
+    coach_log = []
+
+    def run_task(task, playbook):
+        """One task with one playbook, in a fresh copy of its tree; returns (score, report, log)."""
+        agent = task["agent"]
+        lines = []
+        if agent == "support":
+            res = run_support(task, playbook, mk)
+            budget.spend(1)
+            return res
+        with tempfile.TemporaryDirectory(prefix="magent-bench-") as tmp:
+            root = os.path.join(tmp, "t")
+            if task.get("dir"):
+                shutil.copytree(task["dir"], root)
+            else:
+                os.makedirs(root)
+            pb = os.path.join(tmp, "playbook.md")
+            with open(pb, "w", encoding="utf-8") as f:
+                f.write(playbook)
+            out, logf = os.path.join(tmp, "report.json"), os.path.join(tmp, "log.jsonl")
+            argv = [agent] + [x.replace("{root}", root) for x in task.get("args") or []] + [
+                "-root", root, "-playbook", pb, "-no-history", "-o", out, "-log", logf,
+                "-model", a.model, "-api", a.api, "-effort", a.effort, "-timeout", str(a.timeout)]
+            if a.base_url:
+                argv += ["-base-url", a.base_url]
+            for b in a.bin:
+                argv += ["-bin", b]
+            for p in a.plugin + list(task.get("plugins") or []):
+                argv += ["-plugin", p]
+            be = mk("run", task)
+            be.calls = 0
+            sink = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(sink):
+                    main(argv, backend=be)
+                with open(out, encoding="utf-8") as f:
+                    r = json.load(f)
+            except (SystemExit, OSError, ValueError, RuntimeError, urllib.error.URLError) as e:
+                r = {"error": f"{type(e).__name__}: {e}"}
+            try:
+                with open(logf, encoding="utf-8") as f:
+                    lines = [l.strip()[:400] for l in f if l.strip()]
+            except OSError:
+                pass
+        r.setdefault("metrics", {})
+        r["metrics"].setdefault("model_calls", getattr(be, "calls", 0))
+        budget.spend(r["metrics"].get("model_calls") or 0)
+        return task_score(agent, r, task), r, lines
+
+    def measure(ts, playbook):
+        """Every task, -repeats times (a model is not deterministic): a task's score is
+        its worst repeat, and each fix gate's status its worst too."""
+        jobs = [(t, k) for t in ts for k in range(max(1, a.repeats))]
+        if a.jobs > 1 and len(jobs) > 1:
+            with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+                res = list(ex.map(lambda j: run_task(j[0], playbook), jobs))
+        else:
+            res = [run_task(t, playbook) for t, _ in jobs]
+        per, runs = {}, {}
+        for (t, _), (s, r, lines) in zip(jobs, res):
+            p = per.setdefault(t["id"], {"score": 1.0, "gates": {}, "calls": 0})
+            p["score"] = min(p["score"], s)
+            p["calls"] += (r.get("metrics") or {}).get("model_calls") or 0
+            for g in r.get("gates") or []:
+                st = g["after"].get("status")
+                if p["gates"].get(g["gate"]) != "fail":
+                    p["gates"][g["gate"]] = "pass" if st == "pass" and p["gates"].get(g["gate"], "pass") == "pass" else (st or "fail")
+            runs.setdefault(t["id"], (s, r, lines))
+        scores = [p["score"] for p in per.values()]
+        return {"score": round(sum(scores) / len(scores), 4) if scores else None,
+                "solved": sum(1 for x in scores if x >= 1), "model_calls": sum(p["calls"] for p in per.values()),
+                "per_task": per, "runs": [runs[t["id"]] for t in ts]}
+
+    def regressions(new, old):
+        """Every task and every gate that did worse: no task's score may drop and no
+        gate that passed may stop passing, whatever the others gain."""
+        out = []
+        for tid, o in old["per_task"].items():
+            n = new["per_task"].get(tid)
+            if n is None:
+                out.append(f"{tid}: not run")
+                continue
+            if n["score"] < o["score"]:
+                out.append(f"{tid}: score {o['score']} -> {n['score']}")
+            for g, st in o["gates"].items():
+                if st == "pass" and n["gates"].get(g) != "pass":
+                    out.append(f"{tid}: gate {g} {st} -> {n['gates'].get(g)}")
+        return out
+
+    def gain(new, old):
+        """More solved, then a higher mean score, then fewer model calls."""
+        return (new["solved"], new["score"], -new["model_calls"]) > (old["solved"], old["score"], -old["model_calls"])
+
+    def judge(new_l, base_l, new_h, base_h, have_holdout):
+        if budget.out():
+            return False, "the run's budget ran out before the check finished"
+        worse = regressions(new_l, base_l) + (regressions(new_h, base_h) if new_h else [])
+        if worse:
+            return False, "worse on " + "; ".join(worse[:6])
+        if not gain(new_l, base_l):
+            return False, "not better on the learning tasks"
+        if not have_holdout:
+            return False, f"better, but fewer than {a.min_holdout} held-out tasks: a candidate only, not adopted"
+        return True, "better on the learning tasks, no task or gate worse, held-out tasks no worse"
+
+    by_agent = {}
+    for t in tasks:
+        by_agent.setdefault(t["agent"], []).append(t)
+    total_kept = 0
+    coach_ab = None
+    for agent, ts in sorted(by_agent.items()):
+        learn, held = split_tasks(ts, a.holdout)
+        have_holdout = len(held) >= a.min_holdout
+        cur = read_playbook(os.path.join(pdir, agent + ".md"))
+        base_l, base_h = measure(learn, cur), (measure(held, cur) if held else None)
+        row = {"tasks": len(ts), "learn": [t["id"] for t in learn], "held_out": [t["id"] for t in held],
+               "before": {"learn": _summ(base_l), "held_out": _summ(base_h)}, "proposals": [], "candidate": None}
+        for rnd in range(a.rounds):
+            if budget.out():
+                row["stopped"] = "budget spent"
+                break
+            if base_l["solved"] == len(learn) and base_l["model_calls"] <= len(learn) * max(1, a.repeats):
+                row["stopped"] = "every task solved at the least cost"
+                break
+            briefs = [_brief(t, r, s, lines) for t, (s, r, lines) in zip(learn, base_l["runs"])]
+            coaches = [("current", coach)]
+            if coach_candidate and coach_ab is None:
+                coaches.append(("candidate", coach_candidate))         # the coach is A/B tested like the agents
+            results = []
+            for name, pb in coaches:
+                prop = propose_playbook(srv, mk("improve", {"agent": agent}), agent, cur, briefs, pb, coach_log,
+                                        a.max_playbook)
+                budget.spend(1)
+                if not prop:
+                    results.append((name, None, None, None, False, "no proposal"))
+                    continue
+                new_l = measure(learn, prop["playbook"])
+                new_h = measure(held, prop["playbook"]) if held else None
+                kept, why = judge(new_l, base_l, new_h, base_h, have_holdout)
+                results.append((name, prop, new_l, new_h, kept, why))
+            if len(results) == 2:
+                (_, _, la, ha, ka, _), (_, _, lb, hb, kb, _) = results
+                coach_ab = bool(lb and (kb and not ka or (kb and ka and gain(lb, la) and not regressions(lb, la))))
+            for name, prop, new_l, new_h, kept, why in results:
+                rec = {"round": rnd + 1, "coach": name, "kept": kept, "why": why}
+                if prop:
+                    rec.update(reason=prop["reason"][:500], learn=_summ(new_l), held_out=_summ(new_h),
+                               chars=len(prop["playbook"]), playbook_sha=_sha(prop["playbook"]))
+                row["proposals"].append(rec)
+                coach_log.append({"agent": agent, "coach": name, "kept": kept, "why": why,
+                                  "reason": (prop or {}).get("reason", "")[:300]})
+            best = [x for x in results if x[4]]
+            if best:
+                _, prop, new_l, new_h, _, _ = max(best, key=lambda x: (x[2]["solved"], x[2]["score"], -x[2]["model_calls"]))
+                cur, base_l, base_h = prop["playbook"], new_l, new_h
+                total_kept += 1
+            else:
+                cand = [x for x in results if x[1] and "candidate only" in x[5]]
+                if cand:
+                    row["candidate"] = cand[0][1]["playbook"]
+        row["after"] = {"learn": _summ(base_l), "held_out": _summ(base_h)}
+        row["playbook"] = cur
+        row["changed"] = cur != read_playbook(os.path.join(pdir, agent + ".md"))
+        if a.apply and row["changed"]:
+            os.makedirs(pdir, exist_ok=True)
+            with open(os.path.join(pdir, agent + ".md"), "w", encoding="utf-8") as f:
+                f.write(cur + "\n")
+        if a.apply and row["candidate"]:
+            os.makedirs(pdir, exist_ok=True)
+            with open(os.path.join(pdir, agent + ".candidate.md"), "w", encoding="utf-8") as f:
+                f.write(row["candidate"] + "\n")
+        report["agents"][agent] = row
+    # The coach: an A/B-tested candidate is adopted; a new candidate is written
+    # from this run's record and tested on the next run, never adopted untested.
+    coach_row = {"ab_tested": coach_ab is not None, "candidate_adopted": bool(coach_ab)}
+    if a.apply and coach_ab is not None:
+        if coach_ab:
+            with open(os.path.join(pdir, "improve.md"), "w", encoding="utf-8") as f:
+                f.write(coach_candidate + "\n")
+            coach = coach_candidate
+        os.remove(os.path.join(pdir, "improve.candidate.md"))
+    if coach_log and not budget.out():
+        new_coach = improve_improver(srv, mk("improve", {"agent": "improve"}), coach, coach_log, a.max_playbook)
+        budget.spend(1)
+        coach_row["new_candidate"] = bool(new_coach)
+        if new_coach and a.apply:
+            os.makedirs(pdir, exist_ok=True)
+            with open(os.path.join(pdir, "improve.candidate.md"), "w", encoding="utf-8") as f:
+                f.write(new_coach + "\n")
+    report["coach"] = coach_row
+    if a.apply and coach_log:
+        os.makedirs(pdir, exist_ok=True)
+        with open(os.path.join(pdir, "history.jsonl"), "a", encoding="utf-8") as f:
+            for rec in coach_log:
+                f.write(json.dumps(dict(rec, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                        agent_improved=rec["agent"], agent="improve")) + "\n")
+    report["metrics"] = {"agents": len(report["agents"]), "proposals": len(coach_log), "kept": total_kept,
+                         "model_calls": budget.calls, "budget_spent": bool(budget.out()),
+                         "seconds": round(time.time() - t0, 1), "mode": report["mode"]}
+    text = json.dumps(report, indent=1, default=str)
+    if a.report:
+        with open(a.report, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+        print(json.dumps(report["metrics"]))
+    else:
+        print(text)
+    return 0
+
+
+def task_fingerprint(t):
+    """What a task was: its definition, and a hash of every file of its tree, so a
+    report says exactly what the scores were measured on."""
+    import hashlib
+    h = hashlib.sha256()
+    if t.get("dir") and os.path.isdir(t["dir"]):
+        for dp, dn, fn in os.walk(t["dir"]):
+            dn.sort()
+            for f in sorted(fn):
+                full = os.path.join(dp, f)
+                h.update(os.path.relpath(full, t["dir"]).encode() + b"\0")
+                with open(full, "rb") as fh:
+                    h.update(hashlib.sha256(fh.read()).digest())
+    cfg = json.dumps({k: v for k, v in t.items() if k != "dir"}, sort_keys=True, default=str)
+    return {"config": hashlib.sha256(cfg.encode()).hexdigest()[:12], "tree": h.hexdigest()[:12] if t.get("dir") else None}
+
+
+def _summ(m):
+    return None if m is None else {k: m[k] for k in ("score", "solved", "model_calls")}
+
+
+def propose_playbook(srv, backend, agent, current, briefs, improver_pb, improver_log, limit):
+    got = {}
+
+    def take(x):
+        text = (x.get("playbook") or "").strip()
+        if not text:
+            raise ValueError("empty playbook")
+        if len(text) > limit:
+            raise ValueError(f"playbook is {len(text)} characters; the limit is {limit}")
+        got.update(playbook=text, reason=x.get("reason") or "")
+        return {"ok": True}
+    local = {"propose_playbook": ("Give the whole new playbook for the agent, and why.",
+                                  obj({"playbook": S, "reason": S}, ["playbook", "reason"]), take)}
+    sess = Session(srv, backend, [], local, 4)
+    system = IMPROVE_SYSTEM + ((PLAYBOOK_HEAD + improver_pb) if improver_pb else "")
+    intro = {"agent": agent, "current_playbook": current or "(empty)", "runs": briefs,
+             "earlier_proposals": improver_log[-10:]}
+    backend.playbook = ""
+    try:
+        sess.run(system, json.dumps(intro, indent=1, default=str))
+    except (OSError, RuntimeError, urllib.error.URLError):
+        return None
+    return got or None
+
+
+IMPROVER_SYSTEM = """You keep the playbook of an agent that improves other agents' playbooks. You get its
+current playbook and every proposal it made in this run: which agent, the reason it gave, whether the
+proposal was kept (it did better on benchmark tasks) and why not. Write lessons on how to propose
+changes that get kept: what kinds of change helped, what kinds did not. Call propose_playbook once with
+the whole new playbook (short bullet points) and the reason; call nothing if there is nothing to learn."""
+
+
+def improve_improver(srv, backend, current, log, limit):
+    got = {}
+
+    def take(x):
+        text = (x.get("playbook") or "").strip()
+        if not text or len(text) > limit:
+            raise ValueError(f"the playbook must be 1 to {limit} characters")
+        got["playbook"] = text
+        return {"ok": True}
+    local = {"propose_playbook": ("Give the improver's whole new playbook, and why.",
+                                  obj({"playbook": S, "reason": S}, ["playbook", "reason"]), take)}
+    sess = Session(srv, backend, [], local, 3)
+    backend.playbook = ""
+    try:
+        sess.run(IMPROVER_SYSTEM, json.dumps({"current_playbook": current or "(empty)", "proposals": log}, indent=1))
+    except (OSError, RuntimeError, urllib.error.URLError):
+        return None
+    return got.get("playbook")
+
+
+def run_support(task, playbook, mk):
+    """A support desk (msupport) answering one question with a playbook."""
+    ms = _load_sibling("msupport")
+    if ms is None:
+        return 0.0, {"error": "msupport is not installed"}, []
+    try:
+        products = ms.load_products(task.get("products"))
+        desk = ms.Desk(products[task["product"]], allow_run=False, playbook=playbook,
+                       client=getattr(mk("support", task), "client", None))
+        text, usage = desk.answer([], task["question"])
+    except (KeyError, OSError, RuntimeError, ValueError, ImportError, SystemExit) as e:
+        return 0.0, {"error": f"{type(e).__name__}: {e}"}, []
+    r = {"answer": text, "metrics": {"model_calls": 1, **{k: v for k, v in (usage or {}).items() if k != "model"}}}
+    return task_score("support", r, task), r, []
+
+
 def builtin_models():
     return {"helioslm": {"api": "openai", "base_url": os.environ.get("HELIOSLM_URL", "http://127.0.0.1:8080/v1"),
                          "model": os.environ.get("HELIOSLM_MODEL", "helioslm"), "key_env": "HELIOSLM_API_KEY"}}
@@ -1494,6 +1998,10 @@ def build_parser(modules=()):
     common.add_argument("-out", help="work directory under the root")
     common.add_argument("-log", help="append each model turn as a JSON line")
     common.add_argument("-show", action="store_true", help="print each tool call on stderr as it happens")
+    common.add_argument("-playbooks", help="playbook directory (default $MAGENT_PLAYBOOKS or ~/.minisim/magent/playbooks)")
+    common.add_argument("-playbook", help="this run's playbook file (default <playbooks>/<agent>.md)")
+    common.add_argument("-no-playbook", dest="no_playbook", action="store_true", help="run without the playbook")
+    common.add_argument("-no-history", dest="no_history", action="store_true", help="do not record this run in history.jsonl")
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("triage", parents=[common], help="explain each failure group of a regression")
     t.add_argument("-results", required=True, help="mregress output directory")
@@ -1531,6 +2039,24 @@ def build_parser(modules=()):
         if hasattr(m, "magent_args"):
             m.magent_args(f)
     f.set_defaults(max_steps=80)
+    i = sub.add_parser("improve", parents=[common], help="improve the agents' playbooks on benchmark tasks (RSI)")
+    i.add_argument("-agent", help="agents to improve, comma separated (default: every agent the tasks cover)")
+    i.add_argument("-bench", action="append", default=[],
+                   help="task file (JSON list) or directory of them; default: the tasks shipped with magent")
+    i.add_argument("-tasks", dest="task_rx", help="only the tasks whose id matches this regex")
+    i.add_argument("-rounds", type=int, default=3, help="proposals per agent")
+    i.add_argument("-holdout", type=float, default=0.34, help="share of each agent's tasks kept out of learning")
+    i.add_argument("-jobs", type=int, default=1, help="tasks run at once")
+    i.add_argument("-repeats", type=int, default=1, help="runs of each task; its score is the worst one")
+    i.add_argument("-min-holdout", dest="min_holdout", type=int, default=1,
+                   help="held-out tasks an agent needs before a proposal can be adopted (else a candidate only)")
+    i.add_argument("-max-model-calls", dest="max_model_calls", type=int, default=500,
+                   help="model calls for the whole run, all tasks and proposals (0: no limit)")
+    i.add_argument("-max-seconds", dest="max_seconds", type=float, default=3600,
+                   help="seconds for the whole run (0: no limit)")
+    i.add_argument("-max-playbook", dest="max_playbook", type=int, default=6000, help="playbook size limit, characters")
+    i.add_argument("-apply", action="store_true", help="write the improved playbooks to the playbook directory")
+    i.add_argument("-list", dest="list_tasks", action="store_true", help="list the tasks and exit")
     for name, hlp in (("ask", "do one request in plain language (any language), with every engine as a tool"),
                       ("chat", "talk to the minisim agent, one request after another")):
         q = sub.add_parser(name, parents=[common], help=hlp)
@@ -1556,7 +2082,11 @@ def main(argv=None, backend=None, make_backend=None):
     srv = mmcp.Server(a.root, a.bin, a.plugin, a.timeout)
     modules = agent_modules(srv)
     use_model_preset(a, srv)
+    if a.cmd == "improve":
+        return improve_main(srv, a, modules, backend, make_backend)
+    pdir = playbook_dir(a)
     backend = backend or backend_from(a)
+    backend.playbook = "" if a.no_playbook else read_playbook(a.playbook or os.path.join(pdir, a.cmd + ".md"))
     logf = open(a.log, "a", encoding="utf-8") if a.log else None
     log = (lambda rec: (logf.write(json.dumps(rec, default=str) + "\n"), logf.flush())) if logf else None
     if a.show:
@@ -1571,7 +2101,12 @@ def main(argv=None, backend=None, make_backend=None):
     except mmcp.ToolError as e:
         print(f"magent: {e}", file=sys.stderr)
         return 2
+    finally:
+        if logf:
+            logf.close()
     r["model"] = getattr(backend, "model", type(backend).__name__)
+    if not a.no_history:
+        record_history(pdir, a.cmd, r)
     text = json.dumps(r, indent=1, default=str)
     if a.cmd in ("ask", "chat"):
         if a.report:

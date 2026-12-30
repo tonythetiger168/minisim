@@ -115,7 +115,7 @@ inline bool Machine::jitTranslate(Cpu& c, CodePage* cp, unsigned k, uint64_t pc,
     unsigned n = 0;
     while (k + n < 1024 && n < JIT_MAX) {
         Op& op = cp->op[k + n];
-        if (op.fn == &dec::first) dec::decode(op.insn, op);
+        if (op.fn == &dec::first) { dec::decode(op.insn, op); if (core_ && v80Undef(op.insn)) op.fn = &dec::exec; }
         n++;
         const ProfClass pc_ = profClass(op.insn);
         if (pc_ == PC_SYSTEM && (op.fn == &dec::nop || op.fn == &dec::pacHint)) continue;  // hints run on
@@ -675,7 +675,7 @@ inline bool Machine::jitRun(Cpu& c, CodePage* cp, unsigned k, uint64_t pc, uint6
         if (!ran) return hop > 0;  // made for another EL or SP
         c.insns += ran;  // (the block counts its cycles itself)
         const uint64_t npc = c.pc;
-        if (((npc ^ pc) >> 12) || (npc & 3) || hop >= 255) return true;
+        if (c.a32 || ((npc ^ pc) >> 12) || (npc & 3) || hop >= 255) return true;
         if (exit_ || c.irqLine || c.wfi || c.off || c.btype || WriteWatch::writes() != c.codeWrites || (mt && c.flushReq))
             return true;
         const Cpu::Fast& f = c.fastX[(npc >> 12) & (Cpu::FAST_N - 1)];

@@ -941,9 +941,13 @@ inline void seedProc(ProcCtl& c) {
     uint64_t a = urandomNext(g), b = urandomNext(g);
     c.rng = seedState(a << 32 | b);
 }
+// Every top-level process, for a fork snapshot that takes a new seed
+// (annexd.inc): their kids are reached through ProcCtl::kids.
+inline vector<weak_ptr<ProcCtl>>& topProcs() { static vector<weak_ptr<ProcCtl>> v; return v; }
 inline Task process(const Prog* p) {
     auto c = make_shared<ProcCtl>();
     seedProc(*c);
+    topProcs().push_back(c);
     return startProc(p, std::move(c), nullptr);
 }
 // A process of a program (24.3): an initial procedure, or a continuous assign.
@@ -951,6 +955,7 @@ inline Task programProc(const Prog* prog, int program, bool initial, const uint6
     auto c = make_shared<ProcCtl>();
     if (rng) c->rng = *rng;   // seeded already, in start order (msim -compile mixed mode)
     else seedProc(*c);
+    topProcs().push_back(c);
     c->program = program;
     c->reactive = true;
     if (initial && program >= 0) {

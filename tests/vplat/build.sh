@@ -13,7 +13,7 @@ for p in hello irq smp bench pmp virtio vnet vcon androiddev pcie gpu; do
 done
 # The same programs as RV64 (the ELF class makes mvplat's harts 64-bit).
 CC64="${CLANG:-clang} --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 -mcmodel=medany -O2 -g0 -nostdlib -ffreestanding -fuse-ld=lld -Wl,-T,link.ld -Wl,--build-id=none -static"
-for p in hello irq smp virtio svpbmt jit smc gpu3d; do
+for p in hello irq smp virtio svpbmt jit smc gpu3d hyp; do
   $CC64 crt0.S $p.c -o "$out/${p}64.elf"
 done
 # Micro-benchmarks for the xj-e2 timing model (mvplat -cpumodel xj-e2): F and D too.
@@ -21,6 +21,10 @@ ${CLANG:-clang} --target=riscv64-unknown-elf -march=rv64imafdc -mabi=lp64 -mcmod
   -fuse-ld=lld -Wl,-T,link.ld -Wl,--build-id=none -static crt0.S xje2.c -o "$out/xje2.elf"
 ${CLANG:-clang} --target=riscv64-unknown-elf -march=rv64imac -mabi=lp64 -mcmodel=medany -O2 -g0 -nostdlib -ffreestanding \
   -fno-builtin -fuse-ld=lld -Wl,-T,link.ld -Wl,--build-id=none -static crt0.S xje2mem.c -o "$out/xje2mem.elf"
+# The DiffTest reference library's check (difftest_check.cpp): without and with F and D.
+$CC64 crt0.S difftest.c -o "$out/difftest64.elf"
+${CLANG:-clang} --target=riscv64-unknown-elf -march=rv64imafdc -mabi=lp64d -mcmodel=medany -O2 -g0 -nostdlib -ffreestanding \
+  -fno-builtin -fuse-ld=lld -Wl,-T,link.ld -Wl,--build-id=none -static crt0.S difftest.c -o "$out/difftest64fd.elf"
 # smp.c for four harts on host threads (mvplat -mt): it waits for all four.
 $CC64 -DNHARTS=4 crt0.S smp.c -o "$out/smpmt64.elf"
 # The V extension: vkern.c's loops scalar and vectorized by clang (vec),

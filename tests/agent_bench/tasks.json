@@ -1,0 +1,16 @@
+[
+ {"id": "fix_load", "agent": "fix", "dir": "fix_load",
+  "args": ["rtl/dut.sv", "-top", "dut", "-regress", "tb/tests.list", "-no-lint"]},
+ {"id": "fix_count", "agent": "fix", "dir": "fix_count",
+  "args": ["rtl/dut.sv", "-top", "dut", "-regress", "tb/tests.list", "-no-lint"]},
+ {"id": "lint_latch", "agent": "lintfix", "dir": "lint_latch", "args": ["m.sv", "-top", "m", "-no-equiv"]},
+ {"id": "lint_unused", "agent": "lintfix", "dir": "lint_unused", "args": ["m.sv", "-top", "m", "-no-equiv"]},
+ {"id": "cov_counter", "agent": "covclose", "dir": "cov_counter",
+  "args": ["dut.sv", "-tb", "tb.sv", "-goal", "branch=100"]},
+ {"id": "ask_maxtime", "agent": "ask", "args": ["Which msim option stops a simulation at a given time? Name the option."],
+  "expect": ["-maxtime"]},
+ {"id": "ask_cdc", "agent": "ask", "args": ["Which mlint rule reports a signal that crosses clock domains without a synchronizer? Give its id."],
+  "expect": ["CDC00[12]"]},
+ {"id": "ask_cov_format", "agent": "ask", "args": ["Which formats can mcov report write? List them."],
+  "expect": ["lcov", "html"]}
+]

@@ -355,6 +355,27 @@ documentation instead.
 """
 
 
+PLAYBOOK_HEAD = """
+
+## Playbook
+Lessons from earlier answers for this product (kept by `magent improve`, which
+keeps a lesson only when answers to a question set get better with it).
+
+"""
+
+
+def read_playbook(product_name):
+    """support-<product>.md, else support.md, in the agents' playbook directory."""
+    d = os.path.expanduser(os.environ.get("MAGENT_PLAYBOOKS") or os.path.join("~", ".minisim", "magent", "playbooks"))
+    for n in (f"support-{product_name}.md", "support.md"):
+        try:
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            pass
+    return ""
+
+
 def system_prompt(product, index):
     related = ""
     if product.related:
@@ -367,10 +388,14 @@ def system_prompt(product, index):
 class Desk:
     """One product's agent: its index, its tools, its model settings."""
 
-    def __init__(self, product, allow_run=True, require_isolation=False, tickets=None, client=None):
+    def __init__(self, product, allow_run=True, require_isolation=False, tickets=None, client=None, playbook=None):
         self.product = product
         self.index = DocIndex(product)
         self.system = system_prompt(product, self.index)
+        if playbook is None:
+            playbook = read_playbook(product.name)
+        if playbook:
+            self.system += PLAYBOOK_HEAD + playbook
         self.allow_run = allow_run and bool(product.run)
         self.require_isolation = require_isolation
         self.tickets = Path(tickets) if tickets else None

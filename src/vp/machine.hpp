@@ -313,7 +313,7 @@ public:
     // only its own bits of mip, atomically: neither undoes the other's
     // (a lost MSIP or SSIP is a lost IPI, and the hart sleeps through it).
     static constexpr uint32_t MIP_EXT = MIP_MSIP | MIP_MTIP | MIP_MEIP | MIP_SEIP;
-    static constexpr uint32_t MIP_SW = MIP_SSIP | MIP_STIP | MIP_SEIP;
+    static constexpr uint32_t MIP_SW = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_VS;  // with hvip's
     void updateIrqs() {
         irqDirty_ = false;
         for (auto& hp : harts) {
@@ -530,6 +530,92 @@ public:
     static constexpr uint64_t MISA_EXT =
         (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 12) | (1u << 18) | (1u << 20) |
         (1u << 21);
+    // FS and VS stay Off when misa has no F and D, or no V (Hart::misa).
+    static uint64_t statusWarl(const Hart& h, uint64_t s) {
+        if (!h.misa) return s;
+        if (!(h.misa & ((1u << 3) | (1u << 5)))) s &= ~(uint64_t)MSTATUS_FS;
+        if (!(h.misa & (1u << 21))) s &= ~(uint64_t)MSTATUS_VS;
+        return s;
+    }
+    // H (RV64): misa.H, on unless the platform's misa leaves it out.
+    static bool hyp(const Hart& h) { return h.rv64 && (h.misa ? (h.misa >> 7) & 1 : true); }
+    // mideleg as the trap logic sees it: with H, the VS-level and guest
+    // external interrupts always go to HS (read-only ones).
+    static uint32_t midelegEff(const Hart& h) { return h.mideleg | (hyp(h) ? MIP_VS | MIP_SGEIP : 0u); }
+    // Change V. The translation caches hold one mode's translations, so
+    // they are emptied (the decoded cache goes by physical address).
+    static void setVirt(Hart& h, bool v) {
+        if (h.virt == v) return;
+        h.virt = v;
+        h.flushTlb();
+    }
+    // Do loads and stores go through two-stage translation: in V=1, by
+    // M-mode with MPRV and MPV, or for an HLV, HLVX or HSV?
+    static bool dataVirt(const Hart& h) {
+        return h.virt || h.hlv ||
+               (h.priv == 3 && (h.mstatus & MSTATUS_MPRV) && (h.mstatus & MSTATUS_MPV) && ((h.mstatus >> 11) & 3) != 3);
+    }
+    // May loads and stores use the data page cache: it holds translations
+    // of the current mode only, so not for an HLV/HSV or M with MPRV and MPV.
+    static bool plainDataMode(const Hart& h) {
+        return h.virt || (!h.hlv && (h.mstatus & (MSTATUS_MPRV | MSTATUS_MPV)) != (MSTATUS_MPRV | MSTATUS_MPV));
+    }
+    // Is C on? Off only when software cleared it (Hart::misaWritable).
+    static bool cOn(const Hart& h) { return !h.misa || (h.misa & 4); }
+    // xepc as software sees it: bit 1 reads zero while C is off.
+    static uint64_t epcRead(const Hart& h, uint64_t v) { return cOn(h) ? v : v & ~3ull; }
+    // An instruction a cleared misa bit makes illegal (Hart::misaWritable).
+    static bool misaIllegal(const Hart& h, uint32_t insn, unsigned len) {
+        const uint64_t m = h.misa;
+        if (len == 2) return !(m & 4);
+        const uint32_t op = insn & 0x7f, f3 = (insn >> 12) & 7, f7 = insn >> 25;
+        if ((op == 0x33 || op == 0x3b) && f7 == 1) return !(m & (1u << 12));  // M
+        if (op == 0x2f) return !(m & 1);                                     // A
+        const bool fp = op == 0x07 || op == 0x27 || (op >= 0x43 && op <= 0x4f && (op & 3) == 3) || op == 0x53;
+        if (!fp) return false;
+        if (op == 0x07 || op == 0x27) {
+            if (f3 != 2 && f3 != 3) return false;  // vector loads and stores
+        }
+        if (!(m & (1u << 5))) return true;  // F
+        bool d;
+        if (op == 0x07 || op == 0x27) d = f3 == 3;
+        else if (op == 0x53 && f7 == 0x20 && ((insn >> 20) & 31) == 1) d = true;  // fcvt.s.d
+        else d = (f7 & 3) == 1;
+        return d && !(m & (1u << 3));  // D
+    }
+    // Sdtrig. A trigger fires on an access of kind (4 execute, 2 store, 1
+    // load; 3 for an AMO) at address a in the current mode.
+    static bool trigHit(const Hart& h, uint64_t a, unsigned kind) {
+        for (unsigned i = 0; i < h.triggers; i++) {
+            const uint64_t t = h.tdata1[i];
+            const unsigned ty = (unsigned)(t >> 60);
+            if ((ty != 2 && ty != 6) || !(t & kind)) continue;
+            if (h.priv == 3 ? !(t & (1u << 6)) || !(h.tcontrol & 8) : h.priv == 1 ? !(t & (1u << 4)) : !(t & (1u << 3)))
+                continue;
+            const uint64_t d = h.tdata2[i];
+            const unsigned match = (unsigned)(t >> 7) & 15;
+            if (match == 0 ? a == d : match == 2 ? a >= d : a < d) return true;
+        }
+        return false;
+    }
+    // tdata1 as written: type 2 or 6 with the fields mvplat implements
+    // (match equal, >= or <; m, s, u; execute, store, load); any other type
+    // leaves the trigger disabled (type 15).
+    static uint64_t tdata1Warl(uint64_t v) {
+        const unsigned ty = (unsigned)(v >> 60);
+        if (ty != 2 && ty != 6) return 15ull << 60;
+        unsigned match = (unsigned)(v >> 7) & 15;
+        if (match != 0 && match != 2 && match != 3) match = 0;
+        return (uint64_t)ty << 60 | (uint64_t)match << 7 | (v & ((1u << 6) | (1u << 4) | (1u << 3) | 7u));
+    }
+    static void trigRearm(Hart& h) {
+        h.trigArmed = false;
+        for (unsigned i = 0; i < h.triggers; i++) {
+            const uint64_t t = h.tdata1[i];
+            const unsigned ty = (unsigned)(t >> 60);
+            if ((ty == 2 || ty == 6) && (t & 7) && (t & ((1u << 6) | (1u << 4) | (1u << 3)))) h.trigArmed = true;
+        }
+    }
     // mstatus.SD: set when the FP or vector state is dirty (FS or VS = 3); bit XLEN-1.
     static uint64_t sd(const Hart& h) {
         return ((h.mstatus & MSTATUS_FS) == MSTATUS_FS || (h.mstatus & MSTATUS_VS) == MSTATUS_VS)
@@ -537,10 +623,60 @@ public:
     }
     // UXL and SXL in mstatus (sstatus has UXL): XLEN 64, fixed.
     static constexpr uint64_t MSTATUS_XL64 = (2ull << 32) | (2ull << 34);
+    // H: CSR access as V=1 sees it. In VS the supervisor CSRs are the VS
+    // ones (vsstatus for sstatus, ...); M-level CSRs are illegal; H-level
+    // and VS CSRs, and S-level ones from VU, are virtual-instruction faults
+    // (Hart::csrVi) where they exist. Then csrReadHs / csrWriteHs as HS.
+    static unsigned vsAlias(unsigned csr) {
+        switch (csr) {
+            case 0x100: case 0x104: case 0x105: case 0x140: case 0x141: case 0x142: case 0x143: case 0x144: case 0x180:
+                return csr + 0x100;
+        }
+        return csr;
+    }
+    bool csrVirtCheck(Hart& h, unsigned& csr) {
+        const unsigned lvl = (csr >> 8) & 3;
+        if (lvl == 3) return false;
+        if (lvl == 2 || (lvl == 1 && h.priv == 0)) {
+            // a virtual-instruction fault only for a CSR that HS could reach
+            uint64_t t;
+            const unsigned p = h.priv;
+            h.virt = false; h.priv = 1;
+            const bool exists = csrReadHs(h, csr, t);
+            h.virt = true; h.priv = p;
+            h.csrVi = exists;
+            return false;
+        }
+        csr = vsAlias(csr);
+        return true;
+    }
     bool csrRead(Hart& h, unsigned csr, uint64_t& v) {
-        if (((csr >> 8) & 3) > h.priv) return false;
+        h.csrVi = false;
+        if (h.virt && !csrVirtCheck(h, csr)) return false;
+        return csrReadHs(h, csr, v);
+    }
+    bool csrWrite(Hart& h, unsigned csr, uint64_t v) {
+        h.csrVi = false;
+        if (h.virt && !csrVirtCheck(h, csr)) return false;
+        return csrWriteHs(h, csr, v);
+    }
+    // Is the CSR's level reachable: VS CSRs (0x2xx) from VS, the rest by priv.
+    static bool csrLevelOk(const Hart& h, unsigned csr) {
+        const unsigned lvl = (csr >> 8) & 3;
+        if (lvl == 2) return hyp(h) && (h.priv == 3 || (h.priv == 1 && (h.virt ? (csr & 0xf00) == 0x200 : true)));
+        return lvl <= h.priv;
+    }
+    static uint64_t vsSd(const Hart& h) {
+        return ((h.vsstatus & MSTATUS_FS) == MSTATUS_FS || (h.vsstatus & MSTATUS_VS) == MSTATUS_VS) ? 1ull << 63 : 0;
+    }
+    bool csrReadHs(Hart& h, unsigned csr, uint64_t& v) {
+        if (!csrLevelOk(h, csr)) return false;
         auto counter = [&](unsigned bit) {
-            return h.priv == 3 || (((h.mcounteren >> bit) & 1) && (h.priv == 1 || ((h.scounteren >> bit) & 1)));
+            if (h.priv == 3) return true;
+            if (!((h.mcounteren >> bit) & 1)) return false;
+            if (h.virt && !((h.hcounteren >> bit) & 1)) { h.csrVi = true; return false; }
+            if (h.priv == 0 && !((h.scounteren >> bit) & 1)) { h.csrVi = h.virt; return false; }
+            return true;
         };
         const uint64_t cyc = h.cycle + h.cycleAdj, ins = h.instret + h.instretAdj;
         // The upper halves of 64-bit CSRs exist on RV32 only.
@@ -549,30 +685,30 @@ public:
             return false;
         switch (csr) {
             case 0x300: v = h.mstatus | (h.rv64 ? MSTATUS_XL64 : 0) | sd(h); return true;
-            case 0x001: if (!(h.mstatus & MSTATUS_FS)) return false; v = h.fcsr & 0x1f; return true;
-            case 0x002: if (!(h.mstatus & MSTATUS_FS)) return false; v = (h.fcsr >> 5) & 7; return true;
-            case 0x003: if (!(h.mstatus & MSTATUS_FS)) return false; v = h.fcsr & 0xff; return true;
+            case 0x001: if (!h.fsOn()) return false; v = h.fcsr & 0x1f; return true;
+            case 0x002: if (!h.fsOn()) return false; v = (h.fcsr >> 5) & 7; return true;
+            case 0x003: if (!h.fsOn()) return false; v = h.fcsr & 0xff; return true;
             // V: vstart, vxsat, vxrm, vcsr, vl, vtype, vlenb.
-            case 0x008: if (!(h.mstatus & MSTATUS_VS)) return false; v = h.vstart; return true;
-            case 0x009: if (!(h.mstatus & MSTATUS_VS)) return false; v = h.vxsat; return true;
-            case 0x00a: if (!(h.mstatus & MSTATUS_VS)) return false; v = h.vxrm; return true;
-            case 0x00f: if (!(h.mstatus & MSTATUS_VS)) return false; v = (uint64_t)h.vxrm << 1 | h.vxsat; return true;
-            case 0xc20: if (!(h.mstatus & MSTATUS_VS)) return false; v = h.vl; return true;
+            case 0x008: if (!h.vsOn()) return false; v = h.vstart; return true;
+            case 0x009: if (!h.vsOn()) return false; v = h.vxsat; return true;
+            case 0x00a: if (!h.vsOn()) return false; v = h.vxrm; return true;
+            case 0x00f: if (!h.vsOn()) return false; v = (uint64_t)h.vxrm << 1 | h.vxsat; return true;
+            case 0xc20: if (!h.vsOn()) return false; v = h.vl; return true;
             case 0xc21:
-                if (!(h.mstatus & MSTATUS_VS)) return false;
+                if (!h.vsOn()) return false;
                 v = h.vill ? (h.rv64 ? 1ull << 63 : 1ull << 31) : h.vtypeRaw;
                 return true;
-            case 0xc22: if (!(h.mstatus & MSTATUS_VS)) return false; v = h.vlen / 8; return true;
-            case 0x301: v = (h.rv64 ? 2ull << 62 : 1ull << 30) | MISA_EXT; return true;
+            case 0xc22: if (!h.vsOn()) return false; v = h.vlen / 8; return true;
+            case 0x301: v = (h.rv64 ? 2ull << 62 : 1ull << 30) | (h.misa ? h.misa : MISA_EXT | (h.rv64 ? 1u << 7 : 0u)); return true;
             case 0x302: v = h.medeleg; return true;
-            case 0x303: v = h.mideleg; return true;
+            case 0x303: v = midelegEff(h); return true;
             case 0x100: v = (h.mstatus & SSTATUS_MASK) | (h.rv64 ? 2ull << 32 : 0) | sd(h); return true;
             case 0x104: v = h.mie & h.mideleg; return true;
             case 0x105: v = h.stvec; return true;
             case 0x106: v = h.scounteren; return true;
             case 0x10a: v = 0x80; return true;  // senvcfg: CBZE
             case 0x140: v = h.sscratch; return true;
-            case 0x141: v = h.sepc; return true;
+            case 0x141: v = epcRead(h, h.sepc); return true;
             case 0x142: v = h.scause; return true;
             case 0x143: v = h.stval; return true;
             case 0x144: v = h.mip & h.mideleg; return true;
@@ -583,18 +719,60 @@ public:
             case 0x310: v = 0; return true;  // mstatush
             case 0x320: v = h.mcountinhibit; return true;
             case 0x340: v = h.mscratch; return true;
-            case 0x341: v = h.mepc; return true;
+            case 0x341: v = epcRead(h, h.mepc); return true;
             case 0x342: v = h.mcause; return true;
             case 0x343: v = h.mtval; return true;
             case 0x344: v = h.mip; return true;
             case 0x30a: v = 0x80 | (h.pbmte ? 1ull << 62 : 0); return true;  // menvcfg: CBZE (CBO.ZERO below M), PBMTE
             case 0x31a: v = 0; return true;  // menvcfgh
             case 0x747: case 0x757: v = 0; return true;  // mseccfg
-            // Sdtrig with no triggers: tselect is hard-wired to 0 and tdata1 says
-            // "no trigger" (type 0), which is how software finds there are none.
-            case 0x7a0: case 0x7a1: case 0x7a2: case 0x7a3: case 0x7a5: v = 0; return true;
-            case 0x7a4: v = 1; return true;  // tinfo: type 0 only
-            case 0xf11: case 0xf12: case 0xf13: case 0xf15: v = 0; return true;
+            // Sdtrig. With no triggers its CSRs are illegal, as on the DiffTest
+            // references (Hart::triggers).
+            case 0x7a0: if (!h.triggers) return false; v = h.tsel; return true;
+            case 0x7a1: {
+                if (!h.triggers) return false;
+                const uint64_t t = h.tdata1[h.tsel];
+                v = h.rv64 ? t : (uint32_t)((t >> 60) << 28 | (t & 0x0fffffffu));
+                return true;
+            }
+            case 0x7a2: if (!h.triggers) return false; v = h.tdata2[h.tsel]; return true;
+            case 0x7a3: if (!h.triggers) return false; v = 0; return true;
+            // tinfo: version 1, types 2, 6 and 15
+            case 0x7a4: if (!h.triggers) return false; v = (1u << 24) | (1u << 15) | (1u << 6) | (1u << 2); return true;
+            case 0x7a5: if (!h.triggers) return false; v = h.tcontrol; return true;
+            // H
+            case 0x34a: if (!hyp(h)) return false; v = h.mtinst; return true;
+            case 0x34b: if (!hyp(h)) return false; v = h.mtval2; return true;
+            case 0x600: v = h.hstatus; return true;
+            case 0x602: v = h.hedeleg; return true;
+            case 0x603: v = h.hideleg; return true;
+            case 0x604: v = h.mie & (MIP_VS | MIP_SGEIP); return true;
+            case 0x605: v = h.htimedelta; return true;
+            case 0x606: v = h.hcounteren; return true;
+            case 0x607: v = 0; return true;  // hgeie: GEILEN 0
+            case 0x60a: v = 0x80 | (h.hpbmte ? 1ull << 62 : 0); return true;  // henvcfg
+            case 0x643: v = h.htval; return true;
+            case 0x644: v = h.mip & (MIP_VS | MIP_SGEIP); return true;
+            case 0x645: v = h.mip & MIP_VS; return true;  // hvip
+            case 0x64a: v = h.htinst; return true;
+            case 0x680: if (h.priv == 1 && (h.mstatus & MSTATUS_TVM)) return false; v = h.hgatp; return true;
+            case 0xe12: v = 0; return true;  // hgeip
+            case 0x200: v = (h.vsstatus & SSTATUS_MASK) | 2ull << 32 | vsSd(h); return true;
+            case 0x204: v = (h.mie & h.hideleg & MIP_VS) >> 1; return true;
+            case 0x205: v = h.vstvec; return true;
+            case 0x240: v = h.vsscratch; return true;
+            case 0x241: v = epcRead(h, h.vsepc); return true;
+            case 0x242: v = h.vscause; return true;
+            case 0x243: v = h.vstval; return true;
+            case 0x244: v = (h.mip & h.hideleg & MIP_VS) >> 1; return true;
+            case 0x280:
+                if (h.virt && (h.hstatus & HSTATUS_VTVM)) { h.csrVi = true; return false; }
+                v = h.vsatp;
+                return true;
+            case 0xf11: v = h.vendorId; return true;
+            case 0xf12: v = h.archId; return true;
+            case 0xf13: v = h.implId; return true;
+            case 0xf15: v = 0; return true;
             case 0xf14: v = h.id; return true;
             case 0xb00: v = cyc; return true;
             case 0xb80: v = cyc >> 32; return true;
@@ -602,11 +780,12 @@ public:
             case 0xb82: v = ins >> 32; return true;
             case 0xc00: if (!counter(0)) return false; v = cyc; return true;
             case 0xc80: if (!counter(0)) return false; v = cyc >> 32; return true;
-            case 0xc01: if (!counter(1)) return false; v = mtime(h); return true;
+            case 0xc01: if (!counter(1)) return false; v = mtime(h) + (h.virt ? h.htimedelta : 0); return true;
             case 0xc81: if (!counter(1)) return false; v = mtime(h) >> 32; return true;
             case 0xc02: if (!counter(2)) return false; v = ins; return true;
             case 0xc82: if (!counter(2)) return false; v = ins >> 32; return true;
         }
+        if (csr >= 0x3a0 && csr <= 0x3bf && !h.pmpEntries) return false;
         if (csr >= 0x3a0 && csr <= 0x3a3) {
             // pmpcfg0..3 on RV32 (4 entries each); pmpcfg0 and 2 on RV64 (8 each).
             if (h.rv64 && (csr & 1)) return false;
@@ -625,8 +804,8 @@ public:
         return false;
     }
     // `v` is as wide as the hart's XLEN (zero above bit 31 on RV32).
-    bool csrWrite(Hart& h, unsigned csr, uint64_t v) {
-        if (((csr >> 8) & 3) > h.priv || (csr >> 10) == 3) return false;
+    bool csrWriteHs(Hart& h, unsigned csr, uint64_t v) {
+        if (!csrLevelOk(h, csr) || (csr >> 10) == 3) return false;
         if (h.rv64 && (csr == 0x310 || csr == 0x31a || csr == 0x757 || (csr >= 0xb80 && csr <= 0xb9f))) return false;
         switch (csr) {
             case 0x300: {
@@ -634,25 +813,35 @@ public:
                 if (mpp == 2) mpp = h.mstatus >> 11 & 3;  // WARL: M, S or U
                 h.mstatus = (v & (MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPRV | MSTATUS_TW | MSTATUS_SIE | MSTATUS_SPIE |
                                   MSTATUS_SPP | MSTATUS_SUM | MSTATUS_MXR | MSTATUS_TVM | MSTATUS_TSR | MSTATUS_FS |
-                                  MSTATUS_VS)) |
+                                  MSTATUS_VS | (hyp(h) ? MSTATUS_MPV | MSTATUS_GVA : 0))) |
                             mpp << 11;
+                h.mstatus = statusWarl(h, h.mstatus);
                 return true;
             }
-            case 0x001: if (!(h.mstatus & MSTATUS_FS)) return false; h.fcsr = (h.fcsr & ~0x1fu) | (v & 0x1f); h.mstatus |= MSTATUS_FS; return true;
-            case 0x002: if (!(h.mstatus & MSTATUS_FS)) return false; h.fcsr = (h.fcsr & 0x1f) | (v & 7) << 5; h.mstatus |= MSTATUS_FS; return true;
-            case 0x003: if (!(h.mstatus & MSTATUS_FS)) return false; h.fcsr = v & 0xff; h.mstatus |= MSTATUS_FS; return true;
-            case 0x008: if (!(h.mstatus & MSTATUS_VS)) return false; h.vstart = v & (h.vlen - 1); h.mstatus |= MSTATUS_VS; return true;
-            case 0x009: if (!(h.mstatus & MSTATUS_VS)) return false; h.vxsat = v & 1; h.mstatus |= MSTATUS_VS; return true;
-            case 0x00a: if (!(h.mstatus & MSTATUS_VS)) return false; h.vxrm = v & 3; h.mstatus |= MSTATUS_VS; return true;
+            case 0x001: if (!h.fsOn()) return false; h.fcsr = (h.fcsr & ~0x1fu) | (v & 0x1f); h.dirtyFs(); return true;
+            case 0x002: if (!h.fsOn()) return false; h.fcsr = (h.fcsr & 0x1f) | (v & 7) << 5; h.dirtyFs(); return true;
+            case 0x003: if (!h.fsOn()) return false; h.fcsr = v & 0xff; h.dirtyFs(); return true;
+            case 0x008: if (!h.vsOn()) return false; h.vstart = v & (h.vlen - 1); h.dirtyVs(); return true;
+            case 0x009: if (!h.vsOn()) return false; h.vxsat = v & 1; h.dirtyVs(); return true;
+            case 0x00a: if (!h.vsOn()) return false; h.vxrm = v & 3; h.dirtyVs(); return true;
             case 0x00f:
-                if (!(h.mstatus & MSTATUS_VS)) return false;
-                h.vxsat = v & 1; h.vxrm = (v >> 1) & 3; h.mstatus |= MSTATUS_VS;
+                if (!h.vsOn()) return false;
+                h.vxsat = v & 1; h.vxrm = (v >> 1) & 3; h.dirtyVs();
                 return true;
-            case 0x301: return true;  // misa: fixed
-            case 0x304: h.mie = (uint32_t)v & (MIP_MSIP | MIP_MTIP | MIP_MEIP | MIP_SSIP | MIP_STIP | MIP_SEIP); if (h.wfi && (h.mip & h.mie)) h.wfi = false; return true;
-            case 0x302: h.medeleg = (uint32_t)v & 0xb3ffu; return true;  // not ecall from M
+            case 0x301: {  // misa: fixed, or the bits Hart::misaWritable lets go
+                if (!h.misaWritable) return true;
+                const uint64_t cur = h.misa ? h.misa : MISA_EXT;
+                // clearing C is ignored when the next instruction is not 4-byte aligned
+                if ((cur & 4) && !(v & 4) && (h.pc & 2)) return true;
+                uint64_t nv = (cur & ~h.misaWritable) | (v & h.misaWritable);
+                if (!(nv & (1u << 5))) nv &= ~(1ull << 3);  // D needs F
+                if (nv != cur) { h.misa = nv; h.flushDecoded(); }
+                return true;
+            }
+            case 0x304: h.mie = (uint32_t)v & (MIP_MSIP | MIP_MTIP | MIP_MEIP | MIP_SSIP | MIP_STIP | MIP_SEIP | (hyp(h) ? MIP_VS : 0u)); if (h.wfi && (h.mip & h.mie)) h.wfi = false; return true;
+            case 0x302: h.medeleg = (uint32_t)v & (h.medelegMask | (cOn(h) ? 0u : 1u) | (hyp(h) ? 0xf00400u : 0u)); return true;  // not ecall from M
             case 0x303: h.mideleg = (uint32_t)v & (MIP_SSIP | MIP_STIP | MIP_SEIP); return true;
-            case 0x100: h.mstatus = (h.mstatus & ~(uint64_t)SSTATUS_MASK) | (v & SSTATUS_MASK); return true;
+            case 0x100: h.mstatus = statusWarl(h, (h.mstatus & ~(uint64_t)SSTATUS_MASK) | (v & SSTATUS_MASK)); return true;
             case 0x104: h.mie = (h.mie & ~h.mideleg) | ((uint32_t)v & h.mideleg); if (h.wfi && (h.mip & h.mie)) h.wfi = false; return true;
             case 0x105: h.stvec = v & ~2ull; return true;
             case 0x106: h.scounteren = (uint32_t)v & 7; return true;
@@ -673,6 +862,55 @@ public:
                 }
                 h.flushTlb();  // the decoded cache and blocks go by physical address
                 return true;
+            // H
+            case 0x34a: if (!hyp(h)) return false; h.mtinst = v; return true;
+            case 0x34b: if (!hyp(h)) return false; h.mtval2 = v; return true;
+            case 0x600:
+                h.hstatus = HSTATUS_VSXL64 | (v & (HSTATUS_GVA | HSTATUS_SPV | HSTATUS_SPVP | HSTATUS_HU | HSTATUS_VTVM |
+                                                   HSTATUS_VTW | HSTATUS_VTSR));
+                return true;
+            case 0x602: h.hedeleg = v & 0xb1ff; return true;  // not ecalls from HS/VS/M, not guest faults
+            case 0x603: h.hideleg = (uint32_t)v & MIP_VS; return true;
+            case 0x604: h.mie = (h.mie & ~MIP_VS) | ((uint32_t)v & MIP_VS); if (h.wfi && (h.mip & h.mie)) h.wfi = false; return true;
+            case 0x605: h.htimedelta = v; return true;
+            case 0x606: h.hcounteren = (uint32_t)v & 7; return true;
+            case 0x607: return true;
+            case 0x60a:
+                if (h.hpbmte != ((v >> 62) & 1)) { h.hpbmte = (v >> 62) & 1; h.flushTlb(); }
+                return true;
+            case 0x643: h.htval = v; return true;
+            case 0x644: setMipSw(h, (h.mipSw & ~MIP_VSSIP) | ((uint32_t)v & MIP_VSSIP)); return true;
+            case 0x645: setMipSw(h, (h.mipSw & ~MIP_VS) | ((uint32_t)v & MIP_VS)); return true;
+            case 0x64a: h.htinst = v; return true;
+            case 0x680: {
+                if (h.priv == 1 && (h.mstatus & MSTATUS_TVM)) return false;
+                const uint64_t mode = v >> 60;
+                if (mode != 0 && (mode < 8 || mode > 10)) return true;  // not Bare, Sv39x4, Sv48x4 or Sv57x4
+                h.hgatp = mode << 60 | (v & (((1ull << 44) - 1) & ~3ull));  // no VMIDs
+                h.flushTlb();
+                return true;
+            }
+            case 0x200: {
+                const uint64_t m = SSTATUS_MASK;
+                h.vsstatus = statusWarl(h, (h.vsstatus & ~m) | (v & m));
+                h.flushTlb();  // SUM and MXR change what the cached translations allow
+                return true;
+            }
+            case 0x204: h.mie = (h.mie & ~(h.hideleg & MIP_VS)) | (((uint32_t)v << 1) & h.hideleg & MIP_VS); if (h.wfi && (h.mip & h.mie)) h.wfi = false; return true;
+            case 0x205: h.vstvec = v & ~2ull; return true;
+            case 0x240: h.vsscratch = v; return true;
+            case 0x241: h.vsepc = v & ~1ull; return true;
+            case 0x242: h.vscause = v; return true;
+            case 0x243: h.vstval = v; return true;
+            case 0x244: setMipSw(h, (h.mipSw & ~(h.hideleg & MIP_VSSIP)) | (((uint32_t)v << 1) & h.hideleg & MIP_VSSIP)); return true;
+            case 0x280: {
+                if (h.virt && (h.hstatus & HSTATUS_VTVM)) { h.csrVi = true; return false; }
+                const uint64_t mode = v >> 60;
+                if (mode != 0 && (mode < 8 || mode > 10)) return true;
+                h.vsatp = mode << 60 | (v & ((1ull << 44) - 1));
+                h.flushTlb();
+                return true;
+            }
             case 0x305: h.mtvec = v & ~2ull; return true;
             case 0x306: h.mcounteren = (uint32_t)v & 7; return true;
             case 0x310: return true;
@@ -681,12 +919,23 @@ public:
             case 0x341: h.mepc = v & ~1ull; return true;
             case 0x342: h.mcause = v; return true;
             case 0x343: h.mtval = v; return true;
-            case 0x344: setMipSw(h, (uint32_t)v & (MIP_SSIP | MIP_STIP | MIP_SEIP)); return true;  // the M bits are read-only
+            case 0x344: setMipSw(h, ((uint32_t)v & (MIP_SSIP | MIP_STIP | MIP_SEIP | (hyp(h) ? MIP_VSSIP : 0u))) | (h.mipSw & (MIP_VSTIP | MIP_VSEIP))); return true;  // the M bits are read-only
             case 0x30a:
                 if (h.rv64 && h.pbmte != ((v >> 62) & 1)) { h.pbmte = (v >> 62) & 1; h.flushTlb(); }
                 return true;
             case 0x31a: case 0x747: case 0x757: return true;
-            case 0x7a0: case 0x7a1: case 0x7a2: case 0x7a3: case 0x7a5: return true;
+            case 0x7a0: if (!h.triggers) return false; if (v < h.triggers) h.tsel = (unsigned)v; return true;
+            case 0x7a1:
+                if (!h.triggers) return false;
+                {
+                    if (!h.rv64) v = ((v >> 28) & 15) << 60 | (v & 0x0fffffffu);
+                    h.tdata1[h.tsel] = tdata1Warl(v);
+                    trigRearm(h);
+                }
+                return true;
+            case 0x7a2: if (!h.triggers) return false; h.tdata2[h.tsel] = h.ax(v); return true;
+            case 0x7a3: return h.triggers != 0;
+            case 0x7a5: if (!h.triggers) return false; h.tcontrol = (uint8_t)(v & 0x88); return true;
             case 0x7a4: return false;
             case 0xb00:
                 if (h.rv64) h.cycleAdj = (int64_t)(v - h.cycle);
@@ -699,6 +948,7 @@ public:
                 return true;
             case 0xb82: h.instretAdj = (int64_t)((((h.instret + h.instretAdj) & 0xffffffffull) | v << 32) - h.instret - 1); return true;
         }
+        if (csr >= 0x3a0 && csr <= 0x3bf && !h.pmpEntries) return false;
         if (csr >= 0x3a0 && csr <= 0x3a3) {
             if (h.rv64 && (csr & 1)) return false;
             unsigned n = h.rv64 ? 8 : 4, first = (csr - 0x3a0) * 4;
@@ -757,7 +1007,7 @@ public:
         }
     }
     // Is an access of `n` bytes at `a` with permission `perm` allowed?
-    static bool pmpAllows(const Hart& h, uint64_t a, unsigned n, uint8_t perm, unsigned priv) {
+    __attribute__((always_inline)) static bool pmpAllows(const Hart& h, uint64_t a, unsigned n, uint8_t perm, unsigned priv) {
         uint64_t lo = a, hi = (uint64_t)a + n;
         for (unsigned i = 0; i < h.pmpN; i++) {
             const Hart::PmpRegion& r = h.pmpR[i];
@@ -766,13 +1016,14 @@ public:
             if (priv == 3 && !(r.cfg & PMP_L)) return true;
             return (r.cfg & perm) != 0;
         }
-        return priv == 3;
+        return priv == 3 || !h.pmpEntries;
     }
     // Privilege that loads and stores are checked at.
     static unsigned dataPriv(const Hart& h) {
+        if (h.hlv) return (h.hstatus & HSTATUS_SPVP) ? 1 : 0;
         return (h.mstatus & MSTATUS_MPRV) ? (h.mstatus >> 11) & 3 : h.priv;
     }
-    static bool pmpData(const Hart& h, uint64_t a, unsigned n, uint8_t perm) {
+    __attribute__((always_inline)) static bool pmpData(const Hart& h, uint64_t a, unsigned n, uint8_t perm) {
         unsigned p = dataPriv(h);
         if (p == 3 && !h.pmpLock) return true;
         return pmpAllows(h, a, n, perm, p);
@@ -788,13 +1039,38 @@ public:
         } while (!__atomic_compare_exchange_n(&h.mip, &old, nv, true, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
         if (h.wfi && (nv & h.mie)) h.wfi = false;
     }
+    // Does a trap with this cause write a (guest) virtual address to tval?
+    static bool tvalIsVa(uint32_t cause) {
+        return cause <= 7 ? cause != 2 : cause == 12 || cause == 13 || cause == 15 || cause == 20 || cause == 21 || cause == 23;
+    }
     void trap(Hart& h, uint32_t cause, uint64_t tval, bool intr) {
         h.splitFault = false;
-        bool toS = h.priv <= 1 && (((intr ? h.mideleg : h.medeleg) >> cause) & 1);
+        const bool hy = hyp(h);
+        const bool virtAcc = dataVirt(h);  // V=1, an HLV/HSV, or M with MPRV and MPV
+        h.hlv = h.hlvx = false;
+        const bool toS = h.priv <= 1 && (((intr ? midelegEff(h) : h.medeleg) >> cause) & 1);
+        const bool toVS = toS && h.virt && (((intr ? h.hideleg : (uint32_t)h.hedeleg) >> cause) & 1);
+        const bool wasV = h.virt;
+        const bool gva = !intr && virtAcc && tvalIsVa(cause);
+        const bool gpf = !intr && (cause == 20 || cause == 21 || cause == 23);
+        const uint64_t gpa2 = gpf ? h.faultGpa >> 2 : 0, tinst = gpf ? h.faultTinst : 0;
         const uint64_t ibit = intr ? (h.rv64 ? 1ull << 63 : 1ull << 31) : 0;
         tval = h.ax(tval);
         uint64_t s = h.mstatus;
-        if (toS) {
+        if (toVS) {
+            // VS-level interrupts are reported to the guest as supervisor ones
+            const uint32_t vc = intr && (cause == 2 || cause == 6 || cause == 10) ? cause - 1 : cause;
+            uint64_t vs = h.vsstatus;
+            h.vsepc = h.pc;
+            h.vscause = vc | ibit;
+            h.vstval = tval;
+            vs = (vs & ~(uint64_t)MSTATUS_SPIE) | ((vs & MSTATUS_SIE) ? (uint64_t)MSTATUS_SPIE : 0);
+            vs &= ~(uint64_t)MSTATUS_SIE;
+            vs = (vs & ~(uint64_t)MSTATUS_SPP) | (h.priv ? (uint64_t)MSTATUS_SPP : 0);
+            h.vsstatus = vs;
+            h.priv = 1;
+            h.pc = h.ax((h.vstvec & ~3ull) + ((h.vstvec & 1) && intr ? 4 * vc : 0));
+        } else if (toS) {
             h.sepc = h.pc;
             h.scause = cause | ibit;
             h.stval = tval;
@@ -802,17 +1078,35 @@ public:
             s &= ~(uint64_t)MSTATUS_SIE;
             s = (s & ~(uint64_t)MSTATUS_SPP) | (h.priv ? (uint64_t)MSTATUS_SPP : 0);
             h.mstatus = s;
+            if (hy) {
+                uint64_t hs = h.hstatus & ~(uint64_t)(HSTATUS_SPV | HSTATUS_GVA);
+                if (wasV) hs = (hs & ~(uint64_t)HSTATUS_SPVP) | HSTATUS_SPV | (h.priv ? (uint64_t)HSTATUS_SPVP : 0);
+                if (gva) hs |= HSTATUS_GVA;
+                h.hstatus = hs;
+                h.htval = gpa2;
+                h.htinst = tinst;
+            }
             h.priv = 1;
+            setVirt(h, false);
             h.pc = h.ax((h.stvec & ~3ull) + ((h.stvec & 1) && intr ? 4 * cause : 0));
         } else {
             h.mepc = h.pc;
             h.mcause = cause | ibit;
+            h.tcontrol = (uint8_t)((h.tcontrol & 8) << 4);  // mpte <- mte, mte <- 0
             h.mtval = tval;
             s = (s & ~(uint64_t)MSTATUS_MPIE) | ((s & MSTATUS_MIE) ? (uint64_t)MSTATUS_MPIE : 0);
             s &= ~(uint64_t)MSTATUS_MIE;
             s = (s & ~(uint64_t)MSTATUS_MPP) | (uint64_t)h.priv << 11;
+            if (hy) {
+                s &= ~(MSTATUS_MPV | MSTATUS_GVA);
+                if (wasV) s |= MSTATUS_MPV;
+                if (gva) s |= MSTATUS_GVA;
+                h.mtval2 = gpa2;
+                h.mtinst = tinst;
+            }
             h.mstatus = s;
             h.priv = 3;
+            setVirt(h, false);
             h.pc = h.ax((h.mtvec & ~3ull) + ((h.mtvec & 1) && intr ? 4 * cause : 0));
         }
         h.resv = false;
@@ -820,7 +1114,7 @@ public:
             char b[128];
             int w = h.rv64 ? 16 : 8;
             snprintf(b, sizeof b, "core %3u: exception %s%u, epc 0x%0*llx, tval 0x%0*llx\n", h.id,
-                     intr ? "interrupt " : "", cause, w, (unsigned long long)(toS ? h.sepc : h.mepc), w,
+                     intr ? "interrupt " : "", cause, w, (unsigned long long)(toVS ? h.vsepc : toS ? h.sepc : h.mepc), w,
                      (unsigned long long)tval);
             h.traceBuf += b;
         }
@@ -829,13 +1123,18 @@ public:
     bool interrupt(Hart& h) {
         uint32_t pend = h.mip & h.mie;
         if (!pend) return false;
-        // Taken in M unless delegated; in S only from S with SIE, or from U.
-        bool mOn = h.priv < 3 || (h.mstatus & MSTATUS_MIE);
-        bool sOn = h.priv < 1 || (h.priv == 1 && (h.mstatus & MSTATUS_SIE));
-        uint32_t m = mOn ? pend & ~h.mideleg : 0, sv = sOn ? pend & h.mideleg : 0;
-        uint32_t take = m ? m : sv;
+        // Taken in M unless delegated; in HS from V=1 always, from HS with
+        // SIE, or from U; in VS (hideleg) only in V=1, from VS with
+        // vsstatus.SIE or from VU.
+        const uint32_t del = midelegEff(h);
+        const bool mOn = h.priv < 3 || (h.mstatus & MSTATUS_MIE);
+        const bool sOn = h.priv < 1 || h.virt || (h.priv == 1 && (h.mstatus & MSTATUS_SIE));
+        const bool vsOn = h.virt && (h.priv < 1 || (h.vsstatus & MSTATUS_SIE));
+        const uint32_t m = mOn ? pend & ~del : 0, sv = sOn ? pend & del & ~h.hideleg : 0,
+                       vs = vsOn ? pend & del & h.hideleg : 0;
+        const uint32_t take = m ? m : sv ? sv : vs;
         if (!take) return false;
-        static const uint32_t order[] = {11, 3, 7, 9, 1, 5};  // MEI MSI MTI SEI SSI STI
+        static const uint32_t order[] = {11, 3, 7, 9, 1, 5, 12, 10, 2, 6};  // MEI MSI MTI SEI SSI STI SGEI VSEI VSSI VSTI
         for (uint32_t c : order)
             if ((take >> c) & 1) { trap(h, c, 0, true); return true; }
         return false;
@@ -855,6 +1154,9 @@ public:
         return ramRead(h, pa, n, v);
     }
     Acc translate(Hart& h, uint64_t va, int kind, unsigned priv, uint64_t& pa) {
+        if (__builtin_expect(h.virt | h.hlv | ((h.mstatus & MSTATUS_MPV) != 0), 0) && priv != 3 &&
+            (kind == 2 ? h.virt : dataVirt(h)))
+            return translateV(h, va, kind, priv, pa);
         if (priv == 3 || !h.paging()) { pa = va; return Acc::Ok; }
         // Sv32 has 2 levels of 10-bit indices and 4-byte entries with a 22-bit
         // PPN; Sv39, Sv48 and Sv57 (satp.MODE 8, 9, 10) have 3, 4 and 5
@@ -919,7 +1221,118 @@ public:
         }
         return Acc::PageFault;
     }
-    bool dataXlat(const Hart& h) const { return h.paging() && dataPriv(h) != 3; }
+    // H: two-stage translation (VS stage with vsatp, G stage with hgatp:
+    // Sv39x4, Sv48x4, Sv57x4). Every VS-stage page-table read is itself a
+    // guest physical address the G stage translates. Svade on both stages.
+    // A G-stage refusal is a guest-page fault: faultGpa and faultTinst say
+    // what for the trap (htval / mtval2, htinst / mtinst). Not cached in the
+    // TLB; the data and fetch page caches keep the result in V=1.
+    Acc gstage(Hart& h, uint64_t gpa, int kind, bool implicit, uint64_t& pa) {
+        const unsigned mode = (unsigned)(h.hgatp >> 60);
+        if (!mode) { pa = gpa; return Acc::Ok; }
+        const unsigned levels = mode - 5, vab = 12 + 9 * levels + 2;  // 41, 50, 59
+        auto gpf = [&] {
+            h.faultGpa = gpa;
+            h.faultTinst = implicit ? 0x3000 : 0;  // the pseudoinstruction of an implicit 64-bit read
+            return Acc::GuestPageFault;
+        };
+        if (gpa >> vab) return gpf();
+        const uint64_t ppnMask = (1ull << 44) - 1;
+        uint64_t a = (h.hgatp & ppnMask & ~3ull) << 12, pte = 0;
+        int i = (int)levels - 1;
+        for (;; i--) {
+            const uint64_t idx = (gpa >> (12 + 9 * i)) & (i == (int)levels - 1 ? 0x7ff : 0x1ff);
+            const uint64_t pteA = a + idx * 8;
+            if (!pmpAllows(h, pteA, 8, PMP_R, 1)) return Acc::Fault;
+            if (physReadPte(h, pteA, 8, pte) != Acc::Ok) return Acc::Fault;
+            if (!(pte & 1) || ((pte & 6) == 4) || ((pte >> 54) & 0x7f)) return gpf();
+            if (pte & 0xa) {
+                const unsigned pbmt = (unsigned)(pte >> 61) & 3;
+                if (pbmt == 3 || (pbmt && !h.pbmte)) return gpf();
+                break;
+            }
+            if (((pte >> 61) & 3) || (pte & 0xd0) || (pte >> 63) || i == 0) return gpf();
+            a = ((pte >> 10) & ppnMask) << 12;
+        }
+        uint64_t ppn = (pte >> 10) & ppnMask;
+        const uint64_t gvpn = gpa >> 12;
+        if (pte >> 63) {
+            if (i != 0 || (ppn & 0xf) != 8) return gpf();
+            ppn = (ppn & ~0xfull) | (gvpn & 0xf);
+        }
+        if (i > 0) {
+            const uint64_t low = (1ull << (9 * i)) - 1;
+            if (ppn & low) return gpf();
+            ppn |= gvpn & low;
+        }
+        // every G-stage access is a user-mode one
+        if (!(pte & 0x10)) return gpf();
+        bool ok;
+        if (h.hlvx && !implicit) ok = pte & 8;
+        else if (kind == 0) ok = (pte & 2) || ((h.mstatus & MSTATUS_MXR) && (pte & 8));
+        else if (kind == 1) ok = pte & 4;
+        else ok = pte & 8;
+        if (!ok || !(pte & 0x40) || (kind == 1 && !(pte & 0x80))) return gpf();
+        pa = (ppn << 12) | (gpa & 0xfff);
+        return Acc::Ok;
+    }
+    Acc translateV(Hart& h, uint64_t va, int kind, unsigned priv, uint64_t& pa) {
+        const unsigned mode = (unsigned)(h.vsatp >> 60);
+        if (!mode) return gstage(h, va, kind, false, pa);
+        const unsigned levels = mode - 5, vab = 12 + 9 * levels;
+        if ((uint64_t)((int64_t)(va << (64 - vab)) >> (64 - vab)) != va) return Acc::PageFault;
+        const uint64_t ppnMask = (1ull << 44) - 1;
+        const uint64_t vpn = (va >> 12) & ((1ull << (9 * levels)) - 1);
+        uint64_t a = (h.vsatp & ppnMask) << 12, pte = 0;
+        int i = (int)levels - 1;
+        for (;; i--) {
+            const uint64_t pteG = a + ((vpn >> (9 * i)) & 0x1ff) * 8;
+            uint64_t pteA;
+            Acc r = gstage(h, pteG, 0, true, pteA);
+            if (r != Acc::Ok) return r;
+            if (!pmpAllows(h, pteA, 8, PMP_R, 1)) return Acc::Fault;
+            if (physReadPte(h, pteA, 8, pte) != Acc::Ok) return Acc::Fault;
+            if (!(pte & 1) || ((pte & 6) == 4) || ((pte >> 54) & 0x7f)) return Acc::PageFault;
+            if (pte & 0xa) {
+                const unsigned pbmt = (unsigned)(pte >> 61) & 3;
+                if (pbmt == 3 || (pbmt && !h.hpbmte)) return Acc::PageFault;
+                break;
+            }
+            if (((pte >> 61) & 3) || (pte & 0xd0) || (pte >> 63) || i == 0) return Acc::PageFault;
+            a = ((pte >> 10) & ppnMask) << 12;
+        }
+        uint64_t ppn = (pte >> 10) & ppnMask;
+        if (pte >> 63) {
+            if (i != 0 || (ppn & 0xf) != 8) return Acc::PageFault;
+            ppn = (ppn & ~0xfull) | (vpn & 0xf);
+        }
+        if (i > 0) {
+            const uint64_t low = (1ull << (9 * i)) - 1;
+            if (ppn & low) return Acc::PageFault;
+            ppn |= vpn & low;
+        }
+        bool ok = true;
+        if (pte & 0x10) {
+            if (priv == 1 && (kind == 2 || !(h.vsstatus & MSTATUS_SUM))) ok = false;
+        } else if (priv == 0) ok = false;
+        const bool mxr = (h.mstatus & MSTATUS_MXR) || (h.vsstatus & MSTATUS_MXR);
+        if (h.hlvx) ok = ok && (pte & 8);
+        else if (kind == 0 && !((pte & 2) || (mxr && (pte & 8)))) ok = false;
+        if (kind == 1 && !(pte & 4)) ok = false;
+        if (kind == 2 && !(pte & 8)) ok = false;
+        if (!ok || !(pte & 0x40) || (kind == 1 && !(pte & 0x80))) return Acc::PageFault;
+        return gstage(h, (ppn << 12) | (va & 0xfff), kind, false, pa);
+    }
+    __attribute__((always_inline)) bool dataXlat(const Hart& h) const {
+        if (__builtin_expect(!(h.virt | h.hlv) && !(h.mstatus & MSTATUS_MPRV), 1))
+            return h.priv != 3 && (h.rv64 ? (h.satp >> 60) != 0 : (h.satp >> 31) != 0);
+        return dataXlatH(h);
+    }
+    __attribute__((noinline)) bool dataXlatH(const Hart& h) const {
+        if (dataPriv(h) == 3) return false;
+        if (dataVirt(h)) return (h.vsatp >> 60) != 0 || (h.hgatp >> 60) != 0;
+        return h.rv64 ? (h.satp >> 60) != 0 : (h.satp >> 31) != 0;
+    }
     // A data access of `n` bytes at virtual `va`, split where it crosses a page.
     template <class F>
     Acc xlatData(Hart& h, uint64_t va, unsigned n, int kind, F&& f) {
@@ -1056,6 +1469,10 @@ public:
     // The hot path of a load or store: plain memory, nothing to check, no
     // write buffer in use. Everything else goes through loadSlow/storeSlow.
     __attribute__((always_inline)) inline Acc load(Hart& h, uint64_t a, unsigned n, uint64_t& v) {
+        if (__builtin_expect(h.alignTrap | h.trigArmed, 0)) {
+            if (h.trigArmed && trigHit(h, a, 1)) return Acc::Breakpoint;
+            if (h.alignTrap && (a & (n - 1))) return Acc::Misaligned;
+        }
         if (__builtin_expect(watches.empty() && !(h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) &&
                              a >= h.cBase && a + n <= h.cEnd && (!h.par || h.ov.empty()), 1)) {
             v = ramLoad(h.cPtr + (a - h.cBase), n);
@@ -1064,6 +1481,10 @@ public:
         return loadSlow(h, a, n, v);
     }
     __attribute__((always_inline)) inline Acc store(Hart& h, uint64_t a, unsigned n, uint64_t v) {
+        if (__builtin_expect(h.alignTrap | h.trigArmed, 0)) {
+            if (h.trigArmed && trigHit(h, a, 2)) return Acc::Breakpoint;
+            if (h.alignTrap && (a & (n - 1))) return Acc::Misaligned;
+        }
         if (__builtin_expect(watches.empty() && !(h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) &&
                              a >= h.cBase && a + n <= h.cEnd && h.cRw && !h.par &&
                              !(tohost && a + n > tohost && a < tohost + 8), 1)) {
@@ -1075,7 +1496,12 @@ public:
     // The key a data page was checked under: privilege, SUM, MXR, and the
     // page caches' epoch.
     static uint32_t dataCtx(const Hart& h) {
-        return dataPriv(h) | (h.mstatus & MSTATUS_SUM ? 4 : 0) | (h.mstatus & MSTATUS_MXR ? 8 : 0) | h.dpEpoch << 4;
+        if (__builtin_expect(!(h.virt | h.hlv), 1))
+            return ((h.mstatus & MSTATUS_MPRV) ? (h.mstatus >> 11) & 3 : h.priv) | (h.mstatus & MSTATUS_SUM ? 4 : 0) |
+                   (h.mstatus & MSTATUS_MXR ? 8 : 0) | h.dpEpoch << 4;
+        const uint64_t st = h.virt ? h.vsstatus : h.mstatus;
+        const bool mxr = (h.mstatus & MSTATUS_MXR) || (h.virt && (h.vsstatus & MSTATUS_MXR));
+        return dataPriv(h) | (st & MSTATUS_SUM ? 4 : 0) | (mxr ? 8 : 0) | h.dpEpoch << 4;
     }
     // With paging on: an access within one page through the data page cache,
     // or a translation that fills it when the page is plain memory that PMP
@@ -1101,7 +1527,7 @@ public:
     }
     __attribute__((noinline)) Acc loadSlow(Hart& h, uint64_t a, unsigned n, uint64_t& v) {
         if (!watches.empty()) watchCheck(h, a, n, 3);
-        if (watches.empty() && (!h.par || h.ov.empty()) && ((a & 0xfff) + n) <= 4096 && dataXlat(h)) {
+        if (watches.empty() && (!h.par || h.ov.empty()) && ((a & 0xfff) + n) <= 4096 && dataXlat(h) && plainDataMode(h)) {
             uint8_t* p;
             Acc r = Acc::Ok;
             if (dataPage(h, a, false, p, r)) {
@@ -1125,7 +1551,7 @@ public:
     }
     __attribute__((noinline)) Acc storeSlow(Hart& h, uint64_t a, unsigned n, uint64_t v) {
         if (!watches.empty()) watchCheck(h, a, n, 2);
-        if (watches.empty() && !h.par && ((a & 0xfff) + n) <= 4096 && dataXlat(h)) {
+        if (watches.empty() && !h.par && ((a & 0xfff) + n) <= 4096 && dataXlat(h) && plainDataMode(h)) {
             uint8_t* p;
             Acc r = Acc::Ok;
             if (dataPage(h, a, true, p, r)) {
@@ -1145,7 +1571,7 @@ public:
         if (a >= h.cBase && a + n <= h.cEnd) return ramRead(h, a, n, v);
         return devRead(h, a, n, v);
     }
-    Acc physStore(Hart& h, uint64_t a, unsigned n, uint64_t v) {
+    __attribute__((always_inline)) Acc physStore(Hart& h, uint64_t a, unsigned n, uint64_t v) {
         if ((h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) && !pmpData(h, a, n, PMP_W)) return Acc::Fault;
         if (a >= h.cBase && a + n <= h.cEnd && h.cRw) return ramWrite(h, a, n, v);
         return devWrite(h, a, n, v);
@@ -1225,6 +1651,7 @@ public:
         } else {
             Acc r = translate(h, pc, 2, h.priv, pa);
             if (r == Acc::PageFault) return 12;
+            if (r == Acc::GuestPageFault) return 20;
             if (r != Acc::Ok || !pmpAllows(h, pa, 2, PMP_X, h.priv)) return 1;
             if (pmpAllows(h, pa & ~0xfffull, 4096, PMP_X, h.priv)) {
                 h.fpVpn = pc >> 12;
@@ -1251,6 +1678,7 @@ public:
             r = translate(h, pc2, 2, h.priv, pa2);
             tval = pc2;
             if (r == Acc::PageFault) return 12;
+            if (r == Acc::GuestPageFault) return 20;
             if (r != Acc::Ok) return 1;
         }
         if (!pmpAllows(h, pa2, 2, PMP_X, h.priv)) { tval = pc2; return 1; }
@@ -2250,6 +2678,7 @@ private:
     // Does the decoded cache hold the instruction at pc for the fast loop?
     // (Else it would leave at once: the general path decodes it first.)
     bool turboReady(const Hart& h) const {
+        if (h.virt) return false;  // V=1 runs in the interpreter (two-stage translation)
         uint64_t pc = h.pc, fx = 0;
         if (h.priv != 3 && h.paging()) {
             const Hart::FetchPage& e = h.fp[(pc >> 12) & (Hart::FP_SIZE - 1)];
@@ -3243,15 +3672,18 @@ private:
 };
 
 // ------------------------------------------------------------------ exec
+// A fetch or decode trap ends a single step too (the debugger's, and the
+// DiffTest reference's one instruction).
+#define TRAPPED_FETCH if (h.stepping) { h.stepping = false; h.stopSig = 5; return Stop::Break; } else continue
 inline Stop Machine::exec(Hart& h, uint64_t endq) {
-    const bool slow = trace || profile || !breakpoints.empty() || h.stepping || !watches.empty() || tmOn_;
+    const bool slow = trace || profile || !breakpoints.empty() || h.stepping || !watches.empty() || tmOn_ || h.alignTrap || h.misaWritable || h.trigArmed || h.virt;
     uint64_t* x = h.x;
     const bool rv64 = h.rv64;
     for (;;) {
         const uint64_t end = endq < cut_ ? endq : cut_;
         if (h.cycle >= end) break;
         if (exit_) return Stop::Exit;
-        if (h.mip & h.mie) {
+        if ((h.mip & h.mie) && !h.refMode) {
             if (interrupt(h) && tmOn_) trapTick(h);
         }
         if (h.wfi) { h.cycle = end; return Stop::Budget; }
@@ -3267,6 +3699,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
         uint64_t pc = h.pc;
         if (slow && !breakpoints.empty() && !h.skipBp && breakpoints.count(pc)) return Stop::Break;
         h.skipBp = false;
+        if (h.trigArmed && trigHit(h, pc, 4)) { trap(h, 3, pc, false); trapTick(h); TRAPPED_FETCH; }
 
         // Fetch, from the decoded-instruction cache when it holds pc.
         uint32_t insn, raw;
@@ -3286,7 +3719,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             } else {
                 uint64_t tv;
                 uint32_t dummy = 0;
-                if (uint32_t c = fetchXlat(h, pc, dummy, tv, false, 2, &fa)) { trap(h, c, tv, false); trapTick(h); continue; }
+                if (uint32_t c = fetchXlat(h, pc, dummy, tv, false, 2, &fa)) { trap(h, c, tv, false); trapTick(h); TRAPPED_FETCH; }
             }
         }
         const bool edge = fx && (pc & 0xfff) == 0xffe;
@@ -3297,16 +3730,16 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             if (fx) {
                 // a page only partly executable: the second halfword too
                 if (!recorded && len == 4 && !pmpAllows(h, fa + 2, 2, PMP_X, h.priv)) {
-                    trap(h, 1, h.ax(pc + 2), false); trapTick(h); continue;
+                    trap(h, 1, h.ax(pc + 2), false); trapTick(h); TRAPPED_FETCH;
                 }
             } else if ((h.priv != 3 || h.pmpLock) && !bareExecOk(h, pc, len)) {
-                trap(h, 1, pc, false); trapTick(h); continue;
+                trap(h, 1, pc, false); trapTick(h); TRAPPED_FETCH;
             }
         } else {
             if (fx) {
                 uint64_t tv;
                 raw = 0;
-                if (uint32_t c = fetchXlat(h, pc, raw, tv, true, 0)) { trap(h, c, tv, false); trapTick(h); continue; }
+                if (uint32_t c = fetchXlat(h, pc, raw, tv, true, 0)) { trap(h, c, tv, false); trapTick(h); TRAPPED_FETCH; }
             } else {
                 uint64_t lo;
                 Acc r;
@@ -3333,15 +3766,15 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                 if (r == Acc::Ok && (h.priv != 3 || h.pmpLock) &&
                     !pmpAllows(h, pc, (raw & 3) == 3 ? 4 : 2, PMP_X, h.priv))
                     r = Acc::Fault;
-                if (r != Acc::Ok) { trap(h, 1, pc, false); trapTick(h); continue; }
-                if ((pc & 1)) { trap(h, 0, pc, false); trapTick(h); continue; }
+                if (r != Acc::Ok) { trap(h, 1, pc, false); trapTick(h); TRAPPED_FETCH; }
+                if ((pc & 1)) { trap(h, 0, pc, false); trapTick(h); TRAPPED_FETCH; }
             }
             if ((raw & 3) == 3) { insn = raw; len = 4; }
             else {
                 raw &= 0xffff;
                 len = 2;
                 insn = rvc::expand(raw, rv64);
-                if (!insn) { trap(h, 2, raw, false); trapTick(h); continue; }
+                if (!insn) { trap(h, 2, raw, false); trapTick(h); TRAPPED_FETCH; }
             }
             dce.pc = edge ? ~0ull : tag; dce.insn = insn; dce.raw = raw; dce.len = (uint8_t)len; dce.xlat = fx;
             dce.op = insn & 0x7f; dce.rd = (insn >> 7) & 31; dce.f3 = (insn >> 12) & 7;
@@ -3382,17 +3815,20 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
 #define RD(v) do { uint64_t _v = h.sx(v); if (rd) { x[rd] = _v; wrd = (int)rd; wval = _v; } } while (0)
 #define W(v) ((uint64_t)(int64_t)(int32_t)(uint32_t)(v))
 // FD: write the floating-point register rd, and mark the FP state dirty.
-#define FD(v) do { uint64_t _v = (v); h.f[rd] = _v; h.mstatus |= MSTATUS_FS; wrd = 32 + (int)rd; wval = _v; } while (0)
+#define FD(v) do { uint64_t _v = (v); h.f[rd] = _v; h.dirtyFs(); wrd = 32 + (int)rd; wval = _v; } while (0)
 #define TRAP(c, t) do { trap(h, (c), (t), false); trapTick(h); goto next_insn; } while (0)
 #define ILLEGAL() TRAP(2, len == 4 ? insn : raw)
-#define MEMFAIL(r, cause, a) do { if ((r) == Acc::Pending) return Stop::Pending; TRAP((r) == Acc::PageFault ? (cause) + 8 : (cause), faultVa(h, a)); } while (0)
+#define VIRTUAL() TRAP(22, len == 4 ? insn : raw)  // H: virtual-instruction fault
+#define MEMFAIL(r, cause, a) do { if ((r) == Acc::Pending) return Stop::Pending; TRAP((r) == Acc::Breakpoint ? 3u : (r) == Acc::PageFault ? (cause) + 8 : (r) == Acc::GuestPageFault ? (cause) + 16 : (r) == Acc::Misaligned ? (cause) - 1 : (cause), (r) == Acc::Breakpoint ? (a) : faultVa(h, a)); } while (0)
 
+        if (__builtin_expect(h.misaWritable != 0, 0) && misaIllegal(h, insn, len)) ILLEGAL();
         switch (op) {
             case 0x37: RD(W(insn & 0xfffff000u)); break;               // LUI
             case 0x17: RD(pc + W(insn & 0xfffff000u)); break;          // AUIPC
             case 0x6f: {                                               // JAL
                 int64_t imm = (int32_t)(((insn >> 31) << 20) | (((insn >> 12) & 0xff) << 12) |
                                         (((insn >> 20) & 1) << 11) | (((insn >> 21) & 0x3ff) << 1)) << 11 >> 11;
+                if (!cOn(h) && ((pc + imm) & 2)) TRAP(0, !h.misalignFetchTval ? 0 : h.ax(pc + imm));
                 RD(npc);
                 npc = h.ax(pc + imm);
                 cls = C_JUMP;
@@ -3401,6 +3837,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             case 0x67: {                                               // JALR
                 if (f3) ILLEGAL();
                 uint64_t t = h.ax((x[rs1] + immI) & ~1ull);
+                if (!cOn(h) && (t & 2)) TRAP(0, !h.misalignFetchTval ? 0 : t);
                 RD(npc);
                 npc = t;
                 cls = C_JUMP;
@@ -3420,7 +3857,10 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                     case 7: take = a >= b; break;
                     default: ILLEGAL();
                 }
-                if (take) npc = h.ax(pc + imm);
+                if (take) {
+                    if (!cOn(h) && ((pc + imm) & 2)) TRAP(0, !h.misalignFetchTval ? 0 : h.ax(pc + imm));
+                    npc = h.ax(pc + imm);
+                }
                 cls = C_BRANCH;
                 break;
             }
@@ -3624,6 +4064,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                     const uint64_t a = h.ax(x[rs1]);
                     cls = ld ? C_LOAD : C_STORE;
                     if (h.par) return Stop::Pending;
+                    if (h.trigArmed && trigHit(h, a, ld ? 1 : 2)) TRAP(3, a);
                     if (a & (n - 1)) TRAP(ld ? 4 : 6, a);
                     Acc r;
                     if (ld) {
@@ -3650,6 +4091,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                 uint64_t a = h.ax(x[rs1]), v;
                 cls = C_AMO;
                 if (h.par) return Stop::Pending;
+                if (h.trigArmed && trigHit(h, a, f5 == 2 ? 1 : f5 == 3 ? 2 : 3)) TRAP(3, a);
                 if (a & (n - 1)) TRAP(f5 == 2 ? 4 : 6, a);  // atomics must be aligned
                 auto ext = [&](uint64_t t) {
                     return n == 1 ? (uint64_t)(int64_t)(int8_t)t : n == 2 ? (uint64_t)(int64_t)(int16_t)t : n == 4 ? W(t) : t;
@@ -3779,7 +4221,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             case 0x07:                                                 // FLW, FLD
             case 0x27: {                                               // FSW, FSD
                 if (f3 == 0 || f3 >= 5) goto vector;                   // vector loads and stores
-                if (!(h.mstatus & MSTATUS_FS) || f3 < 1 || f3 > 3) ILLEGAL();  // FLH, FSH (Zfh) too
+                if (!h.fsOn() || f3 < 1 || f3 > 3) ILLEGAL();  // FLH, FSH (Zfh) too
                 unsigned n = 1u << f3;
                 if (op == 0x07) {
                     uint64_t a = h.ax(x[rs1] + immI), v;
@@ -3800,7 +4242,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             }
             case 0x43: case 0x47: case 0x4b: case 0x4f:                // FMADD, FMSUB, FNMSUB, FNMADD
             case 0x53: {                                               // OP-FP
-                if (!(h.mstatus & MSTATUS_FS)) ILLEGAL();
+                if (!h.fsOn()) ILLEGAL();
                 const unsigned fmt = (insn >> 25) & 3;
                 if (fmt == 3) ILLEGAL();                               // Q: not here
                 if (fmt == 2) {                                        // Zfh
@@ -3868,7 +4310,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                             default: ILLEGAL();
                         }
                     }
-                    if (hfl) { h.fcsr |= hfl; h.mstatus |= MSTATUS_FS; }
+                    if (hfl) { h.fcsr |= hfl; h.dirtyFs(); }
                     break;
                 }
                 const bool dbl = fmt == 1;
@@ -3877,8 +4319,8 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                 const uint64_t ra = h.f[rs1], rb = h.f[rs2];
                 auto A = [&](fpu::Op o, uint64_t c) {
                     if (rm > 4) return false;
-                    if (dbl) FD(fpu::arith<double>(o, ra, rb, c, rm, fl));
-                    else FD(fpu::box(fpu::arith<float>(o, fpu::unbox(ra), fpu::unbox(rb), fpu::unbox(c), rm, fl)));
+                    if (dbl) FD(fpu::arith<double>(o, ra, rb, c, rm, fl, h.fcsr));
+                    else FD(fpu::box(fpu::arith<float>(o, fpu::unbox(ra), fpu::unbox(rb), fpu::unbox(c), rm, fl, h.fcsr)));
                     return true;
                 };
                 cls = C_ALU;
@@ -3957,14 +4399,14 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                         default: ILLEGAL();
                     }
                 }
-                if (fl) { h.fcsr |= fl; h.mstatus |= MSTATUS_FS; }
+                if (fl) { h.fcsr |= fl; h.dirtyFs(); }
                 break;
             }
             case 0x73: {                                               // SYSTEM
                 cls = C_SYSTEM;
                 if (f3 == 0) {
                     if (insn == 0x00000073) {                          // ECALL
-                        TRAP(8 + h.priv, 0);
+                        TRAP(h.virt && h.priv == 1 ? 10 : 8 + h.priv, 0);
                     }
                     if (insn == 0x00100073) {                          // EBREAK
                         if (dbg) { h.stopSig = 5; return Stop::Break; }
@@ -3978,13 +4420,31 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                         s |= MSTATUS_MPIE;
                         s &= ~(uint64_t)MSTATUS_MPP;  // MPP <- U
                         if (mpp != 3) s &= ~(uint64_t)MSTATUS_MPRV;
+                        const bool mpv = (s & MSTATUS_MPV) && mpp != 3;
+                        s &= ~MSTATUS_MPV;
                         h.mstatus = s;
                         h.priv = mpp;
-                        npc = h.ax(h.mepc);
+                        setVirt(h, mpv);
+                        h.tcontrol = (uint8_t)((h.tcontrol & 0x80) | ((h.tcontrol >> 4) & 8));  // mte <- mpte
+                        npc = h.ax(epcRead(h, h.mepc));
                         break;
                     }
                     if (insn == 0x10200073) {                          // SRET
+                        if (h.virt) {
+                            if (h.priv == 0 || (h.hstatus & HSTATUS_VTSR)) VIRTUAL();
+                            uint64_t s = h.vsstatus;
+                            uint8_t spp = (s & MSTATUS_SPP) ? 1 : 0;
+                            s = (s & ~(uint64_t)MSTATUS_SIE) | ((s & MSTATUS_SPIE) ? (uint64_t)MSTATUS_SIE : 0);
+                            s |= MSTATUS_SPIE;
+                            s &= ~(uint64_t)MSTATUS_SPP;
+                            h.vsstatus = s;
+                            h.priv = spp;
+                            npc = h.ax(epcRead(h, h.vsepc));
+                            break;
+                        }
                         if (h.priv == 0 || (h.priv == 1 && (h.mstatus & MSTATUS_TSR))) ILLEGAL();
+                        const bool spv = hyp(h) && (h.hstatus & HSTATUS_SPV);
+                        h.hstatus &= ~(uint64_t)HSTATUS_SPV;
                         uint64_t s = h.mstatus;
                         uint8_t spp = (s & MSTATUS_SPP) ? 1 : 0;
                         s = (s & ~(uint64_t)MSTATUS_SIE) | ((s & MSTATUS_SPIE) ? (uint64_t)MSTATUS_SIE : 0);
@@ -3993,45 +4453,89 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                         s &= ~(uint64_t)MSTATUS_MPRV;  // the new mode is below M
                         h.mstatus = s;
                         h.priv = spp;
-                        npc = h.ax(h.sepc);
+                        npc = h.ax(epcRead(h, h.sepc));
+                        setVirt(h, spv);
                         break;
                     }
                     if (insn == 0x10500073) {                          // WFI
-                        if (h.priv == 0 || (h.priv == 1 && (h.mstatus & MSTATUS_TW))) ILLEGAL();
+                        if (h.priv < 3 && (h.mstatus & MSTATUS_TW)) ILLEGAL();
+                        if (h.virt && (h.priv == 0 || (h.hstatus & HSTATUS_VTW))) VIRTUAL();
+                        if (h.priv == 0) ILLEGAL();
                         h.pc = npc;
                         tick(h, tmPre, npc);
                         h.instret++;
                         if (!(h.mip & h.mie)) { h.wfi = true; }
                         if (slow) finishSlow(h, pc, cls, -1, 0, false, 0, 0, false, 0);
                         if (h.wfi) { h.cycle = std::max(h.cycle, end); return Stop::Budget; }
+                        if (h.stepping) { h.stepping = false; h.stopSig = 5; return Stop::Break; }
                         continue;
                     }
                     if ((insn & 0xfe007fff) == 0x12000073) {           // SFENCE.VMA
+                        if (h.virt) {
+                            if (h.priv == 0 || (h.hstatus & HSTATUS_VTVM)) VIRTUAL();
+                            h.flushTlb();  // VS-stage translations are not kept by address
+                            break;
+                        }
                         if (h.priv == 0 || (h.priv == 1 && (h.mstatus & MSTATUS_TVM))) ILLEGAL();
                         if (rs1 && h.rv64 && h.paging()) h.flushTlbAt(x[rs1]);
                         else h.flushTlb();
                         break;
                     }
+                    if (hyp(h) && ((insn & 0xfe007fff) == 0x22000073 || (insn & 0xfe007fff) == 0x62000073)) {  // HFENCE.VVMA, HFENCE.GVMA
+                        if (h.virt) VIRTUAL();
+                        if (h.priv == 0 || (h.priv == 1 && (insn >> 25) == 0x31 && (h.mstatus & MSTATUS_TVM))) ILLEGAL();
+                        h.flushTlb();
+                        break;
+                    }
                     ILLEGAL();
                 }
-                if (f3 == 4) ILLEGAL();
+                if (f3 == 4) {                                         // HLV, HLVX, HSV
+                    const unsigned f7 = insn >> 25;
+                    if (!hyp(h) || f7 < 0x30 || f7 > 0x37) ILLEGAL();
+                    const unsigned n = 1u << ((f7 >> 1) & 3);
+                    const bool st = f7 & 1;
+                    if (st ? rd != 0 : (rs2 != 0 && rs2 != 1 && rs2 != 3)) ILLEGAL();
+                    if (!st && ((rs2 == 3 && n == 1) || (rs2 == 1 && n == 8) || (rs2 == 3 && n == 8))) ILLEGAL();
+                    if (h.virt) VIRTUAL();
+                    if (h.priv == 0 && !(h.hstatus & HSTATUS_HU)) ILLEGAL();
+                    cls = st ? C_STORE : C_LOAD;
+                    const uint64_t a = h.ax(x[rs1]);
+                    h.hlv = true;
+                    h.hlvx = rs2 == 3 && !st;
+                    // a one-off translation each time: not kept in the page caches (dataPage)
+                    if (st) {
+                        Acc r = store(h, a, n, x[rs2]);
+                        if (r != Acc::Ok) MEMFAIL(r, 7, a);
+                        breakReservations(h, a);
+                    } else {
+                        uint64_t v;
+                        Acc r = load(h, a, n, v);
+                        if (r != Acc::Ok) MEMFAIL(r, 5, a);
+                        if (rs2 == 0 && n < 8) v = (uint64_t)((int64_t)(v << (64 - 8 * n)) >> (64 - 8 * n));
+                        h.hlv = h.hlvx = false;
+                        RD(v);
+                    }
+                    h.hlv = h.hlvx = false;
+                    memAcc = true; memA = a; memN = n;
+                    break;
+                }
                 cls = C_CSR;
                 unsigned csr = insn >> 20;
                 uint64_t src = h.ax((f3 & 4) ? rs1 : x[rs1]);
                 bool doWrite = (f3 & 3) == 1 || rs1 != 0;
                 bool doRead = (f3 & 3) != 1 || rd != 0;
                 uint64_t old = 0;
-                if (doRead || (f3 & 3) != 1) {
-                    if (!csrRead(h, csr, old)) ILLEGAL();
-                    old = h.ax(old);
-                } else if (((csr >> 8) & 3) > h.priv) ILLEGAL();
+                // A CSRRW with rd = x0 does not read, but the access is
+                // checked the same way (a CSR read has no side effects).
+                if (!csrRead(h, csr, old)) { if (h.csrVi) VIRTUAL(); ILLEGAL(); }
+                old = h.ax(old);
                 if (doWrite) {
                     // In a CSRRS or CSRRC on mip only the software-writable
                     // SEIP takes part, not the PLIC's line (privileged ISA
                     // 3.1.9): a set or clear of another bit must not latch it.
                     uint64_t base = csr == 0x344 ? (old & ~(uint64_t)MIP_SEIP) | (h.mipSw & MIP_SEIP) : old;
                     uint64_t nv = (f3 & 3) == 1 ? src : (f3 & 3) == 2 ? base | src : base & ~src;
-                    if (!csrWrite(h, csr, nv)) ILLEGAL();
+                    if (!csrWrite(h, csr, nv)) { if (h.csrVi) VIRTUAL(); ILLEGAL(); }
                 }
                 RD(old);
                 break;
@@ -4043,7 +4547,9 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
 #undef FD
 #undef TRAP
 #undef ILLEGAL
+#undef VIRTUAL
 #undef MEMFAIL
+#undef TRAPPED_FETCH
         x[0] = 0;
         h.pc = npc;
         tick(h, tmPre, npc);

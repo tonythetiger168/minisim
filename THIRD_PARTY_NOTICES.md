@@ -8,7 +8,7 @@ the ones CI builds from source are listed at the end.
 
 ## slang and slang-tidy
 
-- Project: https://github.com/MikePopoloski/slang (v12.1)
+- Project: https://github.com/MikePopoloski/slang (v12.3)
 - Used by: the SystemVerilog front end of `msim`, `mlint`, `mdft` and the
   other tools that read RTL; `mlint` also compiles in the checks of
   slang-tidy (`tools/tidy` in the slang tree) as its `TIDY` rules

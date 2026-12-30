@@ -62,6 +62,10 @@
 //   -sv              accepted and ignored (input is always SystemVerilog)
 //   +<plusarg>       any other +arg is a runtime plusarg ($test$plusargs, $value$plusargs)
 //   -seed <n>        seed for $urandom / $urandom_range
+//   -fork-runs <file> at the first $save / $incsave, fork one run per line of
+//                    <file> ("DIR [-seed N] [+plusarg ...]"); each goes on from
+//                    there in DIR. The shared start runs once (docs/CHECKPOINT.md)
+//   -fork-jobs <n>   at most n forked runs at a time (default: the physical cores)
 //   -compile         compiled mode: generate C++ for the design (codegen.hpp),
 //                    build it with a C++ compiler into <dir>/simv, and run it.
 //                    A design codegen cannot translate runs on the interpreter.
@@ -2329,7 +2333,8 @@ static void mergeCombCycles(LowerResult& lowered) {
 // assignment substitution does. Only when a has no other writer and every
 // place that reads it is a process (or a subroutine, a final block) msim
 // can rewrite: designs with clocking blocks, concurrent assertions,
-// covergroups, timing checks, paths or dumps keep their assigns.
+// covergroups, timing checks or paths keep their assigns. With a waveform, a
+// is a mirror of b (Sim::addMirror): written as an alias of b, never twice.
 // a's own value is no longer updated (nothing reads it).
 // MSIM_NOWIRESUB turns it off; MSIM_WHYWIRESUB reports the count.
 static void substituteWires(LowerResult& lowered) {
@@ -3906,6 +3911,55 @@ Val hook(int op, const std::vector<Val>& a) {
 // -cov_metrics / -cov_scope: the code coverage written (src/cov_select.hpp).
 static covsel::Selection g_covSel;
 
+// The counts file beside a coverage database (<db>.cnt), read by mcov:
+//   "MSIMCNT1", then little-endian u64 words: the JSON file's size, an
+//   FNV-1a digest of the layout, the number of count words that end each
+//   part (lines, branches, conditions, instances), the number of
+//   toggle words, the length of the JSON tail; then the count words of the
+//   parts in that order (hits; true and false of a decision; a condition's
+//   vector hits); then the toggle words (rise then fall of each signal, 64
+//   bits a word, low bits first); then the JSON tail {"fsms", "covergroups",
+//   "assertions"}. Runs of one design and selection have the same digest,
+//   and their words line up one to one with the rows of the JSON database.
+struct CovCounts {
+    uint64_t h = 1469598103934665603ull;
+    std::vector<uint64_t> sum, tog, ends;
+    void byte(uint8_t b) { h = (h ^ b) * 1099511628211ull; }
+    void word(uint64_t v) { for (int i = 0; i < 8; i++) byte((uint8_t)(v >> (8 * i))); }
+    void str(const std::string& s) { word(s.size()); for (unsigned char c : s) byte(c); }
+    template <class... T> void key(T... v) { (word((uint64_t)v), ...); }
+    void bits(const std::vector<uint64_t>& m, int w) {
+        size_t n = ((size_t)w + 63) / 64;
+        for (size_t i = 0; i < n; i++) {
+            uint64_t x = i < m.size() ? m[i] : 0;
+            if (i == n - 1 && w % 64) x &= (1ull << (w % 64)) - 1;
+            tog.push_back(x);
+        }
+    }
+    void mark() { ends.push_back(sum.size()); byte(0xff); }
+};
+
+static void writeCovCounts(const std::string& path, const CovCounts& cc, uint64_t jsonSize, const std::string& rest) {
+    std::ofstream o(path, std::ios::binary);
+    if (!o) return;
+    auto put = [&](uint64_t v) {
+        unsigned char b[8];
+        for (int i = 0; i < 8; i++) b[i] = (unsigned char)(v >> (8 * i));
+        o.write((const char*)b, 8);
+    };
+    o.write("MSIMCNT1", 8);
+    put(jsonSize);
+    put(cc.h);
+    for (size_t i = 0; i < 4; i++) put(i < cc.ends.size() ? cc.ends[i] : cc.sum.size());
+    put(cc.tog.size());
+    put(rest.size());
+    for (uint64_t v : cc.sum) put(v);
+    for (uint64_t v : cc.tog) put(v);
+    o << rest;
+    o.close();
+    if (!o) std::filesystem::remove(path);
+}
+
 static bool writeCoverage(const std::string& path, const LowerResult& lw, const std::string& top) {
     covapi::restoreStopped();   // a coverage_control STOP still in force (40.3.2.1)
     std::vector<const Prog*> progs;
@@ -3963,8 +4017,16 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
         }
     }
 
+    // Beside the database, <path>.cnt holds the same counts as binary words
+    // with a digest of the layout (every key: files, lines, decisions,
+    // signals, conditions, instances), so that mcov adds up the runs of one
+    // design without decoding each run's JSON. See writeCovCounts().
+    CovCounts cc;
+    std::filesystem::remove(path + ".cnt");
     std::ofstream f(path);
     if (!f) return false;
+    cc.str(top);
+    for (auto& fl : g_covFiles) cc.str(fl);
     f << "{\n \"format\": \"msim-cov\", \"version\": 1, \"tool\": \"msim " MINISIM_VERSION "\", \"top\": " << jstr(top)
       << ",\n \"files\": [";
     for (size_t k = 0; k < g_covFiles.size(); k++) f << (k ? ", " : "") << jstr(g_covFiles[k]);
@@ -3973,7 +4035,10 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
     for (auto& [k, h] : lines) {
         f << (first ? "\n  " : ",\n  ") << "[" << k.first << ", " << k.second << ", " << h << "]";
         first = false;
+        cc.key(1, k.first, k.second);
+        cc.sum.push_back(h);
     }
+    cc.mark();
     f << "\n ],\n \"branches\": [";
     first = true;
     for (auto& [k, v] : branches)
@@ -3981,7 +4046,11 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
             if (v[n].first == UINT64_MAX) continue;   // not selected
             f << (first ? "\n  " : ",\n  ") << "[" << k.first << ", " << k.second << ", " << n << ", " << v[n].first << ", " << v[n].second << "]";
             first = false;
+            cc.key(2, k.first, k.second, n);
+            cc.sum.push_back(v[n].first);
+            cc.sum.push_back(v[n].second);
         }
+    cc.mark();
     f << "\n ],\n \"toggles\": [";
     first = true;
     auto hex = [](const std::vector<uint64_t>& m, int w) {
@@ -4019,6 +4088,10 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
         const auto& F = sidx < S.togFall.size() ? S.togFall[sidx] : none;
         f << (first ? "\n  " : ",\n  ") << "[" << jstr(top + "." + g.name) << ", " << g.w << ", \"" << hex(R, g.w) << "\", \"" << hex(F, g.w) << "\"]";
         first = false;
+        cc.str(top + "." + g.name);
+        cc.key(3, (uint64_t)g.w);
+        cc.bits(R, g.w);
+        cc.bits(F, g.w);
     }
     // Conditions (a && b, a || b, the condition of ?:): per source position,
     // the hits of each vector, summed over the instances of the module.
@@ -4044,11 +4117,21 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
         for (size_t k = 0; k < c.hits.size(); k++) f << (k ? ", " : "") << c.hits[k];
         f << "]]";
         first = false;
+        cc.key(4, c.d->file, c.d->line, c.d->col, c.hits.size());
+        cc.str(c.d->text);
+        cc.str(c.d->terms.size() == 1 ? "?:" : std::string(c.d->bitwise ? "b" : "l") + (c.d->isOr ? "|" : "&") +
+                                                    (c.d->lazy ? "s" : c.d->full ? "f" : ""));
+        for (auto& t : c.d->terms) cc.str(t);
+        cc.sum.insert(cc.sum.end(), c.hits.begin(), c.hits.end());
     }
+    cc.mark();
     // FSMs: per state register, its states and transitions with their hits;
     // "extra" lists changes seen that the next-state logic does not show.
     S.fsmFinish();
     f << "\n ],\n \"fsms\": [";
+    std::ostringstream fsmOut;
+    {
+    auto& f = fsmOut;
     first = true;
     for (size_t k = 0; k < fsmDefs().size() && k < S.fsmSeen.size(); k++) {
         const FsmDef& d = fsmDefs()[k];
@@ -4079,6 +4162,8 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
         f << "]}";
         first = false;
     }
+    }
+    f << fsmOut.str();
     // Per instance: [path, module, lines [file, line, hits], branches [file,
     // line, n, true, false], conditions [index in "conditions", hits]].
     {
@@ -4099,15 +4184,22 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
         const InstCov& ic = insts[k];
         f << (first ? "\n  " : ",\n  ") << "[" << jstr(g_covInsts[k].path.empty() ? top : top + "." + g_covInsts[k].path) << ", "
           << jstr(g_covInsts[k].module) << ", [";
+        cc.str(g_covInsts[k].path);
+        cc.str(g_covInsts[k].module);
         bool f2 = true;
         for (auto& [key, h] : ic.lines) {
             f << (f2 ? "" : ", ") << "[" << key.first << ", " << key.second << ", " << h << "]";
             f2 = false;
+            cc.key(5, key.first, key.second);
+            cc.sum.push_back(h);
         }
         f << "], [";
         for (size_t j = 0; j < ic.branches.size(); j++) {
             auto& b = ic.branches[j];
             f << (j ? ", " : "") << "[" << b[0] << ", " << b[1] << ", " << b[2] << ", " << b[3] << ", " << b[4] << "]";
+            cc.key(6, b[0], b[1], b[2]);
+            cc.sum.push_back(b[3]);
+            cc.sum.push_back(b[4]);
         }
         f << "], [";
         f2 = true;
@@ -4116,6 +4208,8 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
             for (size_t j = 0; j < h.size(); j++) f << (j ? ", " : "") << h[j];
             f << "]]";
             f2 = false;
+            cc.key(7, ci, h.size());
+            cc.sum.insert(cc.sum.end(), h.begin(), h.end());
         }
         f << "]]";
         first = false;
@@ -4123,13 +4217,23 @@ static bool writeCoverage(const std::string& path, const LowerResult& lw, const 
     f << "\n ],\n";
     // Functional coverage: covergroup bins and assertion statistics. A
     // compiled run's simv wrote them next to its counters.
+    cc.mark();
+    std::ostringstream fcOut;
     std::ifstream fc(path + ".bin.fcov");
-    if (fc) f << fc.rdbuf();
-    else writeFuncCov(f);
+    if (fc) fcOut << fc.rdbuf();
+    else writeFuncCov(fcOut);
     fc.close();
     std::filesystem::remove(path + ".bin.fcov");
-    f << "\n}\n";
-    return (bool)f;
+    f << fcOut.str() << "\n}\n";
+    f.close();
+    if (!f) return false;
+    // The parts that are not plain counts (FSMs, covergroups, assertions) go
+    // into the counts file as JSON; they are small.
+    std::string rest = "{\"fsms\": [" + fsmOut.str() + "\n],\n" + fcOut.str() + "\n}";
+    std::error_code ec;
+    auto jsonSize = std::filesystem::file_size(path, ec);
+    if (!ec) writeCovCounts(path + ".cnt", cc, jsonSize, rest);
+    return true;
 }
 
 // The tops msim picks when -top is not given and slang's own choice does
@@ -4329,6 +4433,8 @@ static void usage() {
                  "  -vcd [<file>]  write a VCD waveform (default dump.vcd); a .fst name writes FST\n"
                  "  -saif [<file>] write switching activity as SAIF (default dump.saif), for mpower\n"
                  "  -restore <file> go back to a $save checkpoint (first option; also -r)\n"
+                 "  -fork-runs <file> run the shared start once, fork one run per line at the first $save\n"
+                 "  -fork-jobs <n>  forked runs at a time (default: the physical cores)\n"
 #if MINISIM_VENDOR_COMPAT
                  "  -xrun ...      the rest is an xrun / irun command line (also when run as xrun or irun)\n"
 #endif
@@ -4790,6 +4896,19 @@ static int msimMain(int argc, char** argv) {
         if (a == "-result") { runres::R().path = next("a file name"); continue; }   // the run's verdict as JSON
         if (a == "-uvm-error-status") { runres::R().uvmStatus = true; continue; }   // exit 3 on UVM_ERROR / UVM_FATAL
         if (a == "-maxtime-status") { runres::R().limitStatus = true; continue; }   // exit 4 when -maxtime ends the run
+        if (a == "-fork-runs") {   // fork one run per line at the first $save (docs/CHECKPOINT.md)
+            annexd::forkRunsFile = next("a file of runs");
+            std::atexit(forkRunsEnd);
+            continue;
+        }
+        if (a == "-fork-jobs") {
+            std::string n = next("a number of runs");
+            char* e = nullptr;
+            long v = strtol(n.c_str(), &e, 10);
+            if (!e || *e || v < 1) { std::cerr << "msim: bad -fork-jobs " << n << "\n"; return 2; }
+            annexd::forkJobs = (int)v;
+            continue;
+        }
         if (a == "-seed") {
             std::string n = next("a seed");
             try { seed = std::stoull(n); }
@@ -5520,7 +5639,7 @@ static int msimMain(int argc, char** argv) {
         netXInit() = std::move(changed);
     }
     netXInit().insert(openZero().begin(), openZero().end());
-    if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !vcdPath && !std::getenv("MSIM_NOWIRESUB"))
+    if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOWIRESUB"))
         substituteWires(lowered);
     if (compiled && staticComb && !vpi::st().active && !g_upf && !g_cov && !Lowerer::xpropMode() && !std::getenv("MSIM_NOCYCMERGE"))
         mergeCombCycles(lowered);
@@ -5668,7 +5787,7 @@ static int msimMain(int argc, char** argv) {
         return prof::P().add(k == kinds.end() ? lp.kind : k->second, lp.scope.empty() ? top : top + "." + lp.scope, loc);
     };
     if (prof::P().on) { S.threads = 1; staticPart = false; prof::P().t0 = std::chrono::steady_clock::now(); }
-    if (interactiveMode) S.threads = 1;   // a stop at a line pauses inside a process: one thread
+    if (interactiveMode) { S.threads = 1; snap::off = true; }   // a stop at a line pauses inside a process: one thread; no failure snapshots
     if (g_mixSetup) {   // msim -compile mixed mode: the library registers every process
         installCovergroupHooks();
         // Each process takes its generator seed in start order (18.14.2), as
@@ -5682,6 +5801,7 @@ static int msimMain(int argc, char** argv) {
             if (lp.program >= 0 || lp.reactive) return programProc(&lp.prog, lp.program, lp.kind == "Initial", &seeds[(size_t)n]);
             auto c = std::make_shared<ProcCtl>();
             c->rng = seeds[(size_t)n];
+            topProcs().push_back(c);
             return startProc(&lp.prog, std::move(c), nullptr);
         };
         if (g_mixSetup() != 0) return 1;
@@ -5852,5 +5972,9 @@ static int msimMain(int argc, char** argv) {
         (void)comp.release();
         S.leakAtExit = true;
     }
+    // A forked msim (a -fork-runs run, a failure replay) ends here without
+    // unwinding: the threads of the parent's slang driver (destroyed on the
+    // way out) are not in this copy.
+    if (snap::forked) std::exit(runres::finish(S.exitCode));
     return S.exitCode;
 }
