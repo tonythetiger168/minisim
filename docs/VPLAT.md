@@ -454,6 +454,15 @@ has the recipe (`tests/vplat/android/run.sh`) and how far it gets.
 register written and the memory touched, in spike's format, so a run can be
 compared line by line with another simulator.
 
+Each RISC-V hart has four Sdtrig triggers for the software on it
+(`tselect`, `tdata1`, `tdata2`, `tinfo`, `tcontrol`): address match
+triggers, mcontrol (type 2) or mcontrol6 (type 6), on an instruction fetch,
+a load, a store or an AMO, equal to, at or above, or below `tdata2`, in M, S
+or U mode; a hit raises a breakpoint exception (cause 3, tval the address).
+In M mode they fire only with `tcontrol.MTE` set, which a trap into M
+clears and `mret` restores. Not implemented: debug mode actions, chaining,
+data value match, count, icount, itrigger and etrigger.
+
 *(extension)* `-gdb PORT` waits for gdb before the first instruction (`-gdb 0` takes any
 free port and `-gdb-portfile FILE` writes it down). gdb sees one thread per
 hart and needs no setup: the server sends the `riscv:rv32` or `riscv:rv64` target
@@ -504,28 +513,21 @@ size, which DiffTest passes to `difftest_init_v2`, picks one of two:
 | Block | Size | Design | misa | Also |
 |---|---|---|---|---|
 | integer registers, CSRs, pc | 408 bytes | NutShell | RV64IMAC, S, U | |
-| the same with f0-f31 and fcsr | 672 bytes | Rocket Chip | RV64IMAFDC, S, U | mstatus.FS reads Dirty whenever it is not Off; marchid 1, mimpid 0x20181004 |
+| the same with f0-f31 and fcsr | 672 bytes | Rocket Chip | RV64IMAFDC, S, U | as Rocket Chip: software can clear and set M, A, F, D and C in misa; access faults cannot be delegated (medeleg bits 1, 5, 7); mtval is 0 for a misaligned jump target; mstatus.FS reads Dirty whenever it is not Off; marchid 1, mimpid 0x20181004 |
 
 In both, as in DiffTest's own NEMU and Spike configurations for them,
-there is no PMP (its CSRs are illegal and user mode reaches all memory) and
-misaligned loads and stores trap.
+there is no PMP and there are no triggers (their CSRs are illegal; user mode
+reaches all memory), and misaligned loads and stores trap.
 
 `tests/mvplat_difftest.sh` drives the library the way DiffTest does
 (`tests/vplat/difftest_check.cpp`) on `tests/vplat/difftest.c`, both block
-layouts. With `MVPLAT_DIFFTEST_OTHER` set to another reference library it
-also runs both in lockstep and compares them after every instruction. Against
-Spike built as DiffTest's reference for Rocket Chip (`make CPU=ROCKET_CHIP`
-in its `difftest` directory), the test program agrees on all of its 20,595
-instructions, and 127 of the 134 RV64 riscv-tests (ui, um, ua, uc, uf, ud,
-mi, si, built for RV64IMAFDC) agree on every instruction. The other seven
-differ where the ISA leaves the choice to the implementation:
-
-- medeleg bit 0 (instruction address misaligned) is writable here; Spike
-  makes it read-only zero when C is present (`si-csr`, `si-ma_fetch`,
-  `si-sbreak`, `si-scall`).
-- misa is read-only here; Spike lets software clear C (`mi-ma_fetch`).
-- Trigger CSRs: Spike's configuration has none (`mi-breakpoint`).
-- `mi-illegal` waits for an interrupt with no design to raise one.
+layouts; where the design would take an interrupt the driver stands in for
+it with `difftest_raise_intr`. With `MVPLAT_DIFFTEST_OTHER` set to another
+reference library it also runs both in lockstep and compares them after
+every instruction. Against Spike built as DiffTest's reference for Rocket
+Chip (`make CPU=ROCKET_CHIP` in its `difftest` directory), the test program
+and all 134 RV64 riscv-tests (ui, um, ua, uc, uf, ud, mi, si, built for
+RV64IMAFDC) agree on every instruction.
 
 Not yet: H, V and the other extensions of XiangShan's block (its own
 layout), store comparison (`difftest_store_commit` returns 0) and more than
