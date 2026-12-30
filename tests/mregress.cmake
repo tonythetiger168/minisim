@@ -117,6 +117,81 @@ if(NOT rc EQUAL 0)
   message(FATAL_ERROR "mregress verdict controls: rc=${rc}\n${out}${err}")
 endif()
 
+# -runs FILE: only the listed runs (a ranked list from mcov rank -o or
+# mplan rank -keep): run paths keep their seed, "NAME SEED" sets one, a bare
+# name gets the usual seeds. It fails closed: a line naming no test, or a
+# file that selects nothing, is a usage error (2) with nothing run.
+file(WRITE ${OUT}/runs.txt "${OUT}/old/runs/unique_case_s5/cov.json\nadder_w8 11\n# a comment\nwrong_expect\n")
+file(WRITE ${OUT}/runs_bad.txt "adder_w8 11\nnosuch\n")
+file(WRITE ${OUT}/runs_empty.txt "# nothing kept\n")
+foreach(f bad empty)
+  execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs_${f} -runs ${OUT}/runs_${f}.txt
+                  RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT rc EQUAL 2 OR EXISTS ${OUT}/runs_${f} OR NOT err MATCHES "name no test in the list: nosuch|selects no run")
+    message(FATAL_ERROR "-runs ${f} selection: rc=${rc}\n${out}${err}")
+  endif()
+endforeach()
+# A full -cov regression, then a selection into the same directory: the full
+# record is kept as results.full.json, results.json records the selection, and
+# cov.json merges only the selected runs, not the run directories left over.
+execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs -cov -seed 3 -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs -cov -runs ${OUT}/runs.txt -seed 3
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ ${OUT}/runs/results.json res)
+file(READ ${OUT}/runs/results.full.json full)
+file(READ ${OUT}/runs/cov.json cov)
+string(JSON nexp GET "${res}" selection expected)
+string(JSON nfull LENGTH "${full}" runs)
+string(JSON ncov LENGTH "${cov}" tests)
+string(JSON nres LENGTH "${res}" runs)
+set(ran "")
+math(EXPR last "${nres} - 1")
+foreach(i RANGE ${last})
+  string(JSON t GET "${res}" runs ${i} test)
+  string(JSON sd GET "${res}" runs ${i} seed)
+  list(APPEND ran "${t}_s${sd}")
+endforeach()
+if(NOT rc EQUAL 1 OR NOT ran STREQUAL "adder_w8_s11;unique_case_s5;wrong_expect_s3" OR NOT nexp EQUAL 3
+   OR NOT nfull EQUAL 7 OR NOT ncov EQUAL 3 OR NOT out MATCHES "2 passed, 1 failed"
+   OR NOT out MATCHES "a selection of 3 run\\(s\\) from [^\n]*, not a full regression")
+  message(FATAL_ERROR "-runs: rc=${rc} ran=${ran} expected=${nexp} full=${nfull} cov=${ncov}\n${out}${err}")
+endif()
+# -cov with runs that write no database: an old merged cov.json in the same
+# directory is removed, results.json says the coverage is incomplete or
+# failed with the runs that wrote none, and the exit status is not 0.
+file(WRITE ${OUT}/nocov.list "%common -sv\ngood: ${SRC}/examples/cli/adder.sv ${SRC}/examples/cli/adder_tb.sv -top adder_tb\nbad: ${SRC}/examples/cli/no_such_file.sv\n")
+foreach(f all part)
+  file(MAKE_DIRECTORY ${OUT}/nocov_${f}/cov_html)
+  file(WRITE ${OUT}/nocov_${f}/cov.json "{\"stale\": true}")
+  file(WRITE ${OUT}/nocov_${f}/cov.json.cnt "stale")
+endforeach()
+execute_process(COMMAND ${MR} ${OUT}/nocov.list -exe ${MSIM} -o ${OUT}/nocov_all -cov -seed 1 -filter bad -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ ${OUT}/nocov_all/results.json res)
+string(JSON st GET "${res}" coverage status)
+if(NOT rc EQUAL 1 OR NOT st STREQUAL "failed" OR EXISTS ${OUT}/nocov_all/cov.json OR EXISTS ${OUT}/nocov_all/cov.json.cnt
+   OR EXISTS ${OUT}/nocov_all/cov_html OR NOT err MATCHES "coverage failed: 0 of 1 run\\(s\\) wrote a database; missing: bad seed 1")
+  message(FATAL_ERROR "-cov, no database: rc=${rc} status=${st}\n${out}${err}")
+endif()
+execute_process(COMMAND ${MR} ${OUT}/nocov.list -exe ${MSIM} -o ${OUT}/nocov_part -cov -seed 1 -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ ${OUT}/nocov_part/results.json res)
+file(READ ${OUT}/nocov_part/cov.json cov)
+string(JSON st GET "${res}" coverage status)
+string(JSON miss GET "${res}" coverage missing 0)
+string(JSON ncov LENGTH "${cov}" tests)
+if(NOT rc EQUAL 1 OR NOT st STREQUAL "incomplete" OR NOT miss STREQUAL "bad seed 1" OR NOT ncov EQUAL 1
+   OR EXISTS ${OUT}/nocov_part/cov.json.cnt OR NOT err MATCHES "coverage incomplete: 1 of 2 run")
+  message(FATAL_ERROR "-cov, one database missing: rc=${rc} status=${st} missing=${miss} merged=${ncov}\n${out}${err}")
+endif()
+# Two tests whose run directories would be one (a/b and a_b) are refused.
+file(WRITE ${OUT}/clash.list "a/b: ${SRC}/examples/cli/init.sv\na_b: ${SRC}/examples/cli/init.sv\n")
+execute_process(COMMAND ${MR} ${OUT}/clash.list -exe ${MSIM} -o ${OUT}/clash
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 2 OR NOT err MATCHES "tests a/b and a_b would share the run directory a_b")
+  message(FATAL_ERROR "run directory clash: rc=${rc}\n${out}${err}")
+endif()
 # -compile builds one simv per design: tests that differ only in run-time
 # plusargs share it (and still see their own plusargs), a define makes its own.
 find_program(CXX_FOR_MSIM NAMES c++ g++ clang++)

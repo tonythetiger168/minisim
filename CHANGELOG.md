@@ -36,6 +36,24 @@ Spec references are IEEE 1800-2023 clauses.
   `rnm_sum`, `rnm_avg`, `rnm_max`, `rnm_min` with a high-impedance value)
   and ideal `rnm_adc` / `rnm_dac` converter models, installed under
   `share/minisim/rnm`; docs/RNM.md, tests/rnm run interpreted and compiled.
+- `mregress -runs FILE`: run only the runs a coverage ranking kept. A line
+  is a test name, `NAME SEED`, or a run path as `mcov rank -o` writes
+  (`regress.d/runs/NAME_sSEED/cov.json`, seed kept); `mplan rank -keep`
+  lists work as they are. It fails closed: a line naming no test, or a file
+  that selects nothing, stops with status 2 before anything runs.
+  results.json records the selection (expected, executed, skipped, every
+  run) as not a full regression, and a full record in the same directory is
+  kept as results.full.json / cov.full.json.
+- `mregress -cov` merges only the runs of this regression into cov.json, and
+  removes a run's old database before it runs, so run directories left by an
+  earlier regression in the same `-o` (another selection, an older design) no
+  longer count. Two tests whose run directories would be one (`a/b` and
+  `a_b`) are refused. The merged cov.json, cov.json.cnt and
+  cov_html from an earlier regression are removed first; results.json gets
+  a `coverage` record (complete, incomplete or failed; runs expected,
+  databases written, the runs that wrote none). Coverage that is not
+  complete makes the exit status 1, and a failed merge or report, or no
+  database at all, leaves no merged coverage behind.
 - `mvplat -cpumodel xj-e2`: a cycle-accurate timing model of the Xianji-E2 cores (6-stage in-order dual issue, gshare/BTB/RAS, ITLB/DTLB, L1 I/D, a shared inclusive L2 with a directory, AXI4 memory) for RISC-V harts. Up to 8 cores run in the order of their cycles, the same every run; `mcycle` and `mtime` follow the model. `-cpumodel-from N` times only after N instructions, `-cpumodel-stats FILE` writes per-core counts. A 4-core Ubuntu kernel boots to `/init` under the model in about 40 s (docs/VPLAT.md).
 - `msim -cov DB` also writes `DB.cnt`, the run's counts as binary words with a digest of the coverage layout. `mcov` decodes the JSON of only the first run of each layout and adds the other runs' counts word by word: merging 400 runs of a 100k-item design went from 29 s to 1.3 s on one core (6.3 s to 0.9 s on four), with the same merged database byte for byte. A counts file older than its database is ignored; JSON stays the database format.
 
