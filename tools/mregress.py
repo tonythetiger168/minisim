@@ -40,6 +40,13 @@ oversubscribe the machine. Runs start longest first, by the times in the
 last results.json. ``-compile`` runs every test with msim -compile in its own
 build directory under <o>/build, so the seeds of a test share one C++ build.
 
+Ranked runs. ``-runs FILE`` runs only the runs in FILE, one a line: a test
+name (its usual seeds), ``NAME SEED``, or a run path such as
+regress.d/runs/NAME_s7/cov.json. ``mcov rank -o keep.txt`` writes the runs
+that add coverage that way and ``mplan rank -keep`` writes test names, so a
+nightly can run everything with -cov and the next regressions only what
+added coverage.
+
 Farm. ``-farm`` sends every run to a compute farm instead of this machine:
 
     -farm lsf                 bsub -K            (IBM Spectrum LSF, OpenLava)
@@ -547,6 +554,48 @@ def run_one(job, sim, exe, outdir, timeout_default, common, cov=False, threads=0
             "cmd": cmd}
 
 
+RUN_DIR_RX = re.compile(r"(?:^|/)runs/([^/]+)_s(\d+)(?:/|$)")
+
+
+def runs_jobs(path, tests, seed=None, seeds=None):
+    """The runs a ranked list asks for. A line is a test name (its usual
+    seeds, as without -runs), "NAME SEED", or a path into a run directory
+    (<o>/runs/NAME_sSEED/...), as mcov rank -o writes; mplan rank -keep
+    writes names. Unknown names are reported and skipped."""
+    byname = {t.name: t for t in tests}
+    bydir = {t.name.replace("/", "_"): t for t in tests}
+    first = seed if seed is not None else random.randrange(1, 2**31)
+    jobs, seen, unknown = [], set(), []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = RUN_DIR_RX.search(line.replace(os.sep, "/"))
+            words = line.split()
+            if m and m.group(1) in bydir:
+                want = [(bydir[m.group(1)], int(m.group(2)))]
+            elif len(words) == 2 and words[0] in byname and words[1].isdigit():
+                want = [(byname[words[0]], int(words[1]))]
+            elif len(words) == 1 and words[0] in byname:
+                t = byname[words[0]]
+                if "seed" in t.opts and seeds is None:
+                    want = [(t, int(t.opts["seed"]))]
+                else:
+                    want = [(t, first + i) for i in range(seeds if seeds is not None else int(t.opts.get("seeds", 1)))]
+            else:
+                unknown.append(line)
+                continue
+            for j in want:
+                if (j[0].name, j[1]) not in seen:
+                    seen.add((j[0].name, j[1]))
+                    jobs.append(j)
+    if unknown:
+        print(f"mregress: -runs {path}: {len(unknown)} line(s) name no test in the list, skipped: "
+              + ", ".join(unknown[:5]) + (" ..." if len(unknown) > 5 else ""), file=sys.stderr)
+    return jobs
+
+
 def write_junit(results, path, sim):
     suite = ET.Element("testsuite", name=f"mregress.{sim}", tests=str(len(results)),
                        failures=str(sum(r["status"] in ("fail", "xpass") for r in results)),
@@ -629,6 +678,9 @@ def main(argv=None):
     ap.add_argument("-timeout", type=float, default=300, help="seconds per run (default 300)")
     ap.add_argument("-filter", help="only tests whose name matches this regex")
     ap.add_argument("-rerun", action="store_true", help="rerun the failures recorded in <o>/results.json")
+    ap.add_argument("-runs", metavar="FILE",
+                    help="run only the tests (and seeds) listed in FILE: 'NAME', 'NAME SEED', or a run "
+                         "path such as regress.d/runs/NAME_sSEED/cov.json (mplan rank -keep, mcov rank -o)")
     ap.add_argument("-q", action="store_true", help="print only the summary")
     ap.add_argument("-chapters", action="store_true",
                     help="print a pass table per chapter (leading number of the test name; on by default with -spec)")
@@ -691,6 +743,8 @@ def main(argv=None):
         failed = {(r["test"], r["seed"]) for r in previous if r["status"] in ("fail", "xpass")}
         byname = {t.name: t for t in tests}
         jobs = [(byname[n], s) for n, s in sorted(failed) if n in byname]
+    elif a.runs:
+        jobs = runs_jobs(a.runs, tests, a.seed, a.seeds)
     else:
         first = a.seed if a.seed is not None else random.randrange(1, 2**31)
         for t in tests:

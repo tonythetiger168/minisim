@@ -116,3 +116,16 @@ execute_process(COMMAND ${PY} ${SRC}/tests/regress/check_verdicts.py
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "mregress verdict controls: rc=${rc}\n${out}${err}")
 endif()
+
+# -runs FILE: only the listed runs (a ranked list from mcov rank -o or
+# mplan rank -keep): run paths keep their seed, "NAME SEED" sets one, a bare
+# name gets the usual seeds, an unknown name is reported and skipped.
+file(WRITE ${OUT}/runs.txt "${OUT}/old/runs/unique_case_s5/cov.json\nadder_w8 11\n# a comment\nwrong_expect\nnosuch\n")
+execute_process(COMMAND ${MR} ${SRC}/tests/regress/smoke.list -exe ${MSIM} -o ${OUT}/runs -runs ${OUT}/runs.txt -seed 3
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(GLOB ran RELATIVE ${OUT}/runs/runs ${OUT}/runs/runs/*)
+list(SORT ran)
+if(NOT rc EQUAL 1 OR NOT ran STREQUAL "adder_w8_s11;unique_case_s5;wrong_expect_s3"
+   OR NOT out MATCHES "2 passed, 1 failed" OR NOT err MATCHES "1 line\\(s\\) name no test in the list, skipped: nosuch")
+  message(FATAL_ERROR "-runs: rc=${rc} ran=${ran}\n${out}${err}")
+endif()
