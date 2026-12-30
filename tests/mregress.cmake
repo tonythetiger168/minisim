@@ -157,6 +157,34 @@ if(NOT rc EQUAL 1 OR NOT ran STREQUAL "adder_w8_s11;unique_case_s5;wrong_expect_
    OR NOT out MATCHES "a selection of 3 run\\(s\\) from [^\n]*, not a full regression")
   message(FATAL_ERROR "-runs: rc=${rc} ran=${ran} expected=${nexp} full=${nfull} cov=${ncov}\n${out}${err}")
 endif()
+# -cov with runs that write no database: an old merged cov.json in the same
+# directory is removed, results.json says the coverage is incomplete or
+# failed with the runs that wrote none, and the exit status is not 0.
+file(WRITE ${OUT}/nocov.list "%common -sv\ngood: ${SRC}/examples/cli/adder.sv ${SRC}/examples/cli/adder_tb.sv -top adder_tb\nbad: ${SRC}/examples/cli/no_such_file.sv\n")
+foreach(f all part)
+  file(MAKE_DIRECTORY ${OUT}/nocov_${f}/cov_html)
+  file(WRITE ${OUT}/nocov_${f}/cov.json "{\"stale\": true}")
+  file(WRITE ${OUT}/nocov_${f}/cov.json.cnt "stale")
+endforeach()
+execute_process(COMMAND ${MR} ${OUT}/nocov.list -exe ${MSIM} -o ${OUT}/nocov_all -cov -seed 1 -filter bad -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ ${OUT}/nocov_all/results.json res)
+string(JSON st GET "${res}" coverage status)
+if(NOT rc EQUAL 1 OR NOT st STREQUAL "failed" OR EXISTS ${OUT}/nocov_all/cov.json OR EXISTS ${OUT}/nocov_all/cov.json.cnt
+   OR EXISTS ${OUT}/nocov_all/cov_html OR NOT err MATCHES "coverage failed: 0 of 1 run\\(s\\) wrote a database; missing: bad seed 1")
+  message(FATAL_ERROR "-cov, no database: rc=${rc} status=${st}\n${out}${err}")
+endif()
+execute_process(COMMAND ${MR} ${OUT}/nocov.list -exe ${MSIM} -o ${OUT}/nocov_part -cov -seed 1 -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ ${OUT}/nocov_part/results.json res)
+file(READ ${OUT}/nocov_part/cov.json cov)
+string(JSON st GET "${res}" coverage status)
+string(JSON miss GET "${res}" coverage missing 0)
+string(JSON ncov LENGTH "${cov}" tests)
+if(NOT rc EQUAL 1 OR NOT st STREQUAL "incomplete" OR NOT miss STREQUAL "bad seed 1" OR NOT ncov EQUAL 1
+   OR EXISTS ${OUT}/nocov_part/cov.json.cnt OR NOT err MATCHES "coverage incomplete: 1 of 2 run")
+  message(FATAL_ERROR "-cov, one database missing: rc=${rc} status=${st} missing=${miss} merged=${ncov}\n${out}${err}")
+endif()
 # Two tests whose run directories would be one (a/b and a_b) are refused.
 file(WRITE ${OUT}/clash.list "a/b: ${SRC}/examples/cli/init.sv\na_b: ${SRC}/examples/cli/init.sv\n")
 execute_process(COMMAND ${MR} ${OUT}/clash.list -exe ${MSIM} -o ${OUT}/clash

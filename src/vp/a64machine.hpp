@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "a64.hpp"
+#include "a64fp.hpp"
 #include "a64gic.hpp"
 #include "a64pac.hpp"
 #include "a64timing.hpp"
@@ -274,6 +275,7 @@ public:
             ran = true;
             if (mt) serviceFlush(c);
             if (c.irqLine && !(c.daif & 0x80)) { exception(c, 0, 0, c.pc, 1); }
+            if (c.a32) { step32(c); c.cycle++; c.insns++; continue; }
             if (c.btype && !btiCheck(c)) { c.cycle++; continue; }
             {  // decoded already
                 if (WriteWatch::writes() != c.codeWrites) codeSync(c);
@@ -324,12 +326,20 @@ public:
         c.excs++;
         if (profile) c.prof->exc[c.el ? 1 : 0][kind ? 64 + kind : (ec & 63)]++;
         if (c.btype == 4) c.btype = guarded(c, c.curPc) ? 3 : 1;
-        c.spsr = c.pstate();
+        c.spsr = c.a32 ? cpsr32(c) : c.pstate();
         c.btype = 0;
         c.tco = mteOn;
-        c.elr = ret;
-        if (kind == 0) c.esr = (uint64_t)ec << 26 | 1u << 25 | (iss & 0x1ffffff);
-        uint64_t off = c.el == 0 ? 0x400 : (c.spsel ? 0x200 : 0x000);
+        c.elr = c.a32 ? (uint32_t)ret : ret;
+        const bool il = !(c.a32 && c.esrIl16);
+        c.esrIl16 = false;
+        if (kind == 0) c.esr = (uint64_t)ec << 26 | (il ? 1u << 25 : 0) | (iss & 0x1ffffff);
+        uint64_t off = c.a32 ? 0x600 : c.el == 0 ? 0x400 : (c.spsel ? 0x200 : 0x000);
+        if (c.a32) {  // to AArch64: the upper halves of the general registers are zero here
+            c.a32 = false;
+            c.thumb = false;
+            c.itState = 0;
+            for (unsigned k = 0; k < 15; k++) c.x[k] = (uint32_t)c.x[k];
+        }
         c.el = 1;
         c.spsel = true;
         c.daif = 0x3c0;
@@ -870,7 +880,16 @@ public:
         XjE2& m = *cpuModel;
         const uint64_t e0 = c.excs;
         if (c.irqLine && !(c.daif & 0x80)) exception(c, 0, 0, c.pc, 1);
-        else if (!(c.btype && !btiCheck(c))) {
+        else if (c.a32) {
+            XjE2::Pre p;
+            p.pc = c.pc;
+            p.now = c.cycle;
+            p.priv = 0;
+            p.insn = 0x13;  // timed as a plain integer instruction for now (no AArch32 classifier yet)
+            step32(c);
+            c.insns++;
+            if (c.excs == e0) { p.insn = 0x13; c.cycle = m.retire(c.id, p, c.pc); return; }
+        } else if (!(c.btype && !btiCheck(c))) {
             uint32_t insn;
             if (fetch(c, insn)) {
                 const uint64_t pc0 = c.pc;
@@ -977,7 +996,78 @@ public:
     }
     // SIMD and floating-point register access
     static uint64_t vlo(const Cpu& c, unsigned r) { return (uint64_t)c.v[r]; }
-    static void setV(Cpu& c, unsigned r, u128 v) { c.v[r] = v; }
+    static void setV(Cpu& c, unsigned r, u128 v) { c.v[r] = v; }    // AArch32 at EL0 (a32.inc, a32simd.inc)
+    uint64_t recpStep32(FpCore& fp, uint64_t a, uint64_t b, bool sqrtStep);
+    void ldst32(Cpu& c, bool load, unsigned n, bool sgn, unsigned rn, unsigned rt, uint32_t off, bool p, bool u, bool wb, uint32_t pc);
+    uint32_t cpsr32(const Cpu& c);
+    uint32_t r32(const Cpu& c, unsigned n);
+    bool cond32(const Cpu& c, unsigned cd);
+    void branchTo(Cpu& c, uint32_t a);
+    void bxTo(Cpu& c, uint32_t a);
+    void setR(Cpu& c, unsigned n, uint32_t v);
+    void nz32(Cpu& c, uint32_t r);
+    uint32_t add32(Cpu& c, uint32_t a, uint32_t b, unsigned cin, bool s);
+    bool ld32(Cpu& c, uint32_t va, unsigned n, uint32_t& v);
+    bool st32(Cpu& c, uint32_t va, unsigned n, uint32_t v);
+    bool fetch32(Cpu& c, uint32_t va, unsigned n, uint32_t& v);
+    void undef32(Cpu& c, uint32_t pc);
+    void step32(Cpu& c);
+    void execA32(Cpu& c, uint32_t i, uint32_t pc);
+    void dataProc32(Cpu& c, unsigned op, bool s, unsigned rd, uint32_t a, uint32_t b, bool co, uint32_t pc);
+    void a32Ldm(Cpu& c, uint32_t i, uint32_t pc);
+    void ldm32(Cpu& c, bool load, unsigned rn, uint32_t list, bool before, bool up, bool wb, uint32_t pc);
+    void a32ExtraLdSt(Cpu& c, uint32_t i, uint32_t pc);
+    void ldrd32(Cpu& c, bool load, uint32_t a, unsigned rt, unsigned rt2, uint32_t pc);
+    void a32Exclusive(Cpu& c, uint32_t i, uint32_t pc);
+    void excl32Load(Cpu& c, uint32_t a, unsigned n, unsigned rt, unsigned rt2, bool excl, uint32_t pc);
+    void excl32Store(Cpu& c, uint32_t a, unsigned n, unsigned rd, unsigned rt, unsigned rt2, bool excl, uint32_t pc);
+    void a32Multiply(Cpu& c, uint32_t i, uint32_t pc);
+    void a32HalfMul(Cpu& c, uint32_t i, uint32_t pc);
+    void halfMul32(Cpu& c, unsigned op, bool nh, bool mh, unsigned rd, unsigned rn, unsigned rm, unsigned ra, uint32_t pc);
+    void a32Misc(Cpu& c, uint32_t i, uint32_t pc);
+    void a32MsrApsr(Cpu& c, unsigned mask, uint32_t v);
+    void a32Hint(Cpu& c, unsigned h, uint32_t pc);
+    void a32Uncond(Cpu& c, uint32_t i, uint32_t pc);
+    void a32Media(Cpu& c, uint32_t i, uint32_t pc);
+    void parallel32(Cpu& c, unsigned op1, unsigned op2, unsigned rd, unsigned rn, unsigned rm, uint32_t pc, bool uns);
+    void pkh32(Cpu& c, bool tb, unsigned rd, unsigned rn, unsigned rm, unsigned sh);
+    void sat32(Cpu& c, bool uns, unsigned rd, unsigned satImm, unsigned rm, unsigned type, unsigned imm5);
+    void sat16(Cpu& c, bool uns, unsigned rd, unsigned satImm, unsigned rm);
+    void extend32(Cpu& c, unsigned op, unsigned rd, unsigned rn, unsigned rm, unsigned rot);
+    void sel32(Cpu& c, unsigned rd, unsigned rn, unsigned rm);
+    void usad32(Cpu& c, unsigned rd, unsigned rm, unsigned rn, unsigned ra);
+    void bfx32(Cpu& c, bool sg, unsigned rd, unsigned rn, unsigned lsb, unsigned widthm1);
+    void bfi32(Cpu& c, unsigned rd, int rn, unsigned lsb, unsigned msb);
+    void mulMedia32(Cpu& c, unsigned op1, unsigned op2, unsigned rd, unsigned ra, unsigned rm, unsigned rn, uint32_t pc);
+    void a32Coproc(Cpu& c, uint32_t i, uint32_t pc, bool uncond);
+    void cp15(Cpu& c, bool l, unsigned opc1, unsigned crn, unsigned crm, unsigned opc2, unsigned rt, uint32_t pc);
+    void cp15d(Cpu& c, bool l, unsigned opc1, unsigned crm, unsigned rt, unsigned rt2, uint32_t pc);
+    void execT16(Cpu& c, uint32_t i, uint32_t pc, bool inIt);
+    void execT32(Cpu& c, uint32_t i, uint32_t pc, bool inIt);
+    void t32DataProc(Cpu& c, unsigned op, bool s, unsigned rd, unsigned rn, uint32_t b, bool co, uint32_t pc, bool imm, uint32_t i);
+    void t32PlainImm(Cpu& c, uint32_t i, uint32_t pc);
+    void usat16t(Cpu& c, unsigned rd, unsigned satImm, unsigned rn);
+    void t32BranchMisc(Cpu& c, uint32_t i, uint32_t pc);
+    void t32DualExcl(Cpu& c, uint32_t i, uint32_t pc);
+    void t32Store(Cpu& c, uint32_t i, uint32_t pc);
+    void t32Load(Cpu& c, uint32_t i, uint32_t pc, unsigned n);
+    void t32DataReg(Cpu& c, uint32_t i, uint32_t pc);
+    void t32Mul(Cpu& c, uint32_t i, uint32_t pc);
+    void t32LongMul(Cpu& c, uint32_t i, uint32_t pc);
+    uint32_t crc32Step(uint32_t acc, uint32_t v, unsigned n, bool castagnoli);
+    void t32Coproc(Cpu& c, uint32_t i, uint32_t pc);
+    uint32_t fpscr(const Cpu& c);
+    void setFpscr(Cpu& c, uint32_t v);
+    bool fp32Allowed(Cpu& c, uint32_t pc);
+    void vfp32(Cpu& c, uint32_t i, uint32_t pc);
+    void advSimd32(Cpu& c, uint32_t i, uint32_t pc, bool t32);
+    void simd3same(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned n, unsigned m, bool q);
+    void simd3diff(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned n, unsigned m);
+    void simdScalar(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned n, unsigned m);
+    void simdImm32(Cpu& c, uint32_t i, uint32_t pc, unsigned d, bool q);
+    void simdShift(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned m, bool q);
+    void simd2misc(Cpu& c, uint32_t i, uint32_t pc, unsigned d, unsigned m, bool q);
+    void advSimdLdSt32(Cpu& c, uint32_t i, uint32_t pc);
 };
 
 inline void Machine::exec(Cpu& c, uint32_t i, uint64_t pc) {
@@ -1139,6 +1229,21 @@ inline void Machine::branchSys(Cpu& c, uint32_t i, uint64_t pc) {
             const uint64_t s = c.spsr;
             if (op3 != 2 && op3 != 3) t = c.elr;
             const unsigned m = (unsigned)s & 0x1f;
+            if (m == 0x10 && core_) {  // to AArch32 EL0 (User)
+                clearMonitor(c);
+                c.el = 0;
+                c.a32 = true;
+                c.thumb = s >> 5 & 1;
+                c.nzcv = (uint32_t)s & 0xf0000000u;
+                c.qflag = s >> 27 & 1;
+                c.ge = (uint8_t)(s >> 16 & 15);
+                c.itState = (uint8_t)(((s >> 10) & 0x3f) << 2 | ((s >> 25) & 3));
+                c.daif = (uint32_t)s & 0x1c0;
+                c.btype = 0;
+                for (unsigned k = 0; k < 15; k++) c.x[k] = (uint32_t)c.x[k];
+                c.pc = (uint32_t)t & (c.thumb ? ~1u : ~3u);
+                return;
+            }
             if ((m & 0x10) || (m >> 2) > 1 || (m & 2) || ((m >> 2) == 0 && (m & 1))) {
                 // an illegal return: stay at EL1 with PSTATE.IL (taken at the next instruction)
                 c.pc = t;
@@ -1349,6 +1454,8 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 
 #include "a64ldst.inc"
 #include "a64sys.inc"
+#include "a32.inc"
+#include "a32simd.inc"
 #include "a64simd.inc"
 #include "a64sve.inc"
 #include "a64svefp.inc"
