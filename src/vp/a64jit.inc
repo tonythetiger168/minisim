@@ -115,7 +115,7 @@ inline bool Machine::jitTranslate(Cpu& c, CodePage* cp, unsigned k, uint64_t pc,
     unsigned n = 0;
     while (k + n < 1024 && n < JIT_MAX) {
         Op& op = cp->op[k + n];
-        if (op.fn == &dec::first) dec::decode(op.insn, op);
+        if (op.fn == &dec::first) { dec::decode(op.insn, op); if (core_ && v80Undef(op.insn)) op.fn = &dec::exec; }
         n++;
         const ProfClass pc_ = profClass(op.insn);
         if (pc_ == PC_SYSTEM && (op.fn == &dec::nop || op.fn == &dec::pacHint)) continue;  // hints run on

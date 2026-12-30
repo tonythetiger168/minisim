@@ -20,6 +20,7 @@
 #include "a64.hpp"
 #include "a64gic.hpp"
 #include "a64pac.hpp"
+#include "a64timing.hpp"
 #include "bus.hpp"
 #include "wtrack.hpp"
 #include "jit.hpp"
@@ -201,7 +202,9 @@ public:
                     if (nt > t0) end = std::min(end, nt);
                 }
             bool ran = false;
-            if (pool_) {  // -mt: all at once
+            cpuModelCheck();
+            if (tmOn_) ran = runTimed(end);
+            else if (pool_) {  // -mt: all at once
                 act.clear();
                 for (auto& c : cpus) if (!c->off) act.push_back(c.get());
                 std::atomic<bool> any{false};
@@ -318,6 +321,7 @@ public:
     // ------------------------------------------------------- exceptions
     // kind: 0 synchronous, 1 IRQ, 2 FIQ, 3 SError. ret: ELR_EL1.
     void exception(Cpu& c, uint32_t ec, uint32_t iss, uint64_t ret, int kind = 0) {
+        c.excs++;
         if (profile) c.prof->exc[c.el ? 1 : 0][kind ? 64 + kind : (ec & 63)]++;
         if (c.btype == 4) c.btype = guarded(c, c.curPc) ? 3 : 1;
         c.spsr = c.pstate();
@@ -384,7 +388,9 @@ public:
         return va;
     }
     // A walk. 0: done (pa: the page, perm, global, level); else a fault status.
-    uint32_t walk(Cpu& c, uint64_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level) {
+    // trace: where the descriptors read are written (ntrace of them, at most 4).
+    uint32_t walk(Cpu& c, uint64_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level,
+                  uint64_t* trace = nullptr, unsigned* ntrace = nullptr) {
         const bool upper = va >> 55 & 1;
         unsigned tsz = (unsigned)(upper ? (c.tcr >> 16) : c.tcr) & 63;
         const bool epd = c.tcr >> (upper ? 23 : 7) & 1;
@@ -404,6 +410,7 @@ public:
             const unsigned shift = 39 - 9 * lv;
             const uint64_t idx = (va >> shift) & (lv == 0 || shift + 9 <= in ? 0x1ff : ((1ull << (in - shift)) - 1));
             uint64_t d = 0;
+            if (trace && *ntrace < 4) trace[(*ntrace)++] = table + idx * 8;
             if (!phys(table + idx * 8, 8, d)) return F_EXTWALK + lv;
             if (!(d & 1)) return F_TRANS + lv;
             if (lv < 3 && (d & 2)) {
@@ -766,6 +773,144 @@ public:
     const uint32_t jitHot_ = getenv("MVPLAT_JIT_HOT") ? (uint32_t)std::max(1, atoi(getenv("MVPLAT_JIT_HOT"))) : 32;
     static constexpr unsigned JIT_MAX = 64;
     bool jitOn_ = MVPLAT_JIT;  // -nojit: off
+
+    // -cpu a53 / a35 (the instruction-level models): an Armv8.0-A
+    // processor of that class. The ID registers say so (no SVE, SME, MTE,
+    // PAuth, BTI, LSE; CRC32; no Crypto, as the build without the optional
+    // Cryptographic Extension), the instructions of later versions are
+    // UNDEFINED (v80Undef; hint-space PAuth and BTI stay NOPs, as on any
+    // Armv8.0 processor), and the cache ID registers describe its caches.
+    // MIDR_EL1 has implementer 0 (software use), never Arm's code.
+    // core_: 0 the default (Armv9.2-A phone profile), 1 a53, 2 a35.
+    unsigned core_ = 0;
+    uint64_t midr_ = 0x000f0510;
+    // CCSIDR_EL1 for L1 D, L1 I, L2 (0: no such cache)
+    uint64_t ccsidr_[3] = {0, 0, 0};
+    static uint64_t ccsidr(unsigned kib, unsigned ways) {  // write-back, write-allocate, 64-byte lines
+        const unsigned sets = kib * 1024 / 64 / ways;
+        return 7ull << 28 | (uint64_t)(sets - 1) << 13 | (uint64_t)(ways - 1) << 3 | 2;
+    }
+    // Choose the model (name: "a53", "a35"); false: no such model.
+    bool setCore(const std::string& name) {
+        if (name == "a53") { core_ = 1; midr_ = 0x000fa530; }
+        else if (name == "a35") { core_ = 2; midr_ = 0x000fa350; }
+        else return false;
+        XjE2Config k;
+        armCoreConfig(name, k);
+        setCaches(k);
+        return true;
+    }
+    void setCaches(const XjE2Config& k) {
+        ccsidr_[0] = ccsidr(k.l1KiB, k.l1Ways);
+        ccsidr_[1] = ccsidr(k.l1iKiB ? k.l1iKiB : k.l1KiB, k.l1iWays ? k.l1iWays : k.l1Ways) & ~(7ull << 28);
+        ccsidr_[2] = ccsidr(k.l2KiB, k.l2Ways);
+    }
+    // An instruction of a later architecture version than Armv8.0-A (or of
+    // an extension the a53 / a35 does not have).
+    static bool v80Undef(uint32_t i) {
+        const unsigned op0 = (i >> 25) & 0xf;
+        if (op0 == 0x2 || (op0 == 0 && (i >> 31))) return true;               // SVE, SME
+        if ((i & 0x3b200c00) == 0x38200000) return true;                        // LSE atomics, LDAPR (v8.1, v8.3)
+        if ((i & 0x3fa00000) == 0x08a00000 || (i & 0xbfa00000) == 0x08200000) return true;  // CAS, CASP (v8.1)
+        if ((i & 0x3fa08000) == 0x08800000) return true;                        // LDLAR, STLLR (v8.1 LOR)
+        if ((i & 0xffff0000) == 0xdac10000) return true;                        // PAC*, AUT*, XPACI/D (v8.3)
+        if ((i & 0xffe0fc00) == 0x9ac03000) return true;                        // PACGA
+        if ((i & 0xfe000800) == 0xd6000800) return true;                        // BRAA, BLRAA, RETAA, ERETAA
+        if ((i & 0xff200400) == 0xf8200400) return true;                        // LDRAA, LDRAB
+        if ((i & 0x5f200000) == 0x1e200000 && ((i >> 22) & 3) == 3) {           // half-precision scalar arithmetic (v8.2)
+            const bool fcvt = ((i >> 10) & 0x1f) == 0x10 && ((i >> 17) & 0xf) == 1;  // FCVT from H: Armv8.0
+            if (!fcvt) return true;
+        }
+        if ((i & 0xbf20f400) == 0x2e008400 || (i & 0xbf00d400) == 0x2f00d000) return true;  // SQRDMLAH/SQRDMLSH (v8.1)
+        if ((i & 0x9fe0fc00) == 0x0e809400 || (i & 0x9fc0f400) == 0x0f80e000) return true;  // SDOT/UDOT (v8.2)
+        if ((i & 0xffffff9f) == 0xd500401f) return true;                        // CFINV, XAFLAG, AXFLAG, MSR UAO (v8.2-v8.5)
+        return false;
+    }
+
+    // -cpumodel a53 / a35: the cycle model (a64timing.hpp on the engine of
+    // xj_e2.hpp). On once the processors have run cpuModelFrom instructions;
+    // then the processor furthest behind always runs next, one instruction
+    // at a time, so the cores meet in the shared L2 in the order of their
+    // cycles (no JIT, no -mt).
+    std::unique_ptr<XjE2> cpuModel;
+    uint64_t cpuModelFrom = 0;
+    bool tmOn_ = false;
+    bool cpuModelOn() const { return tmOn_; }
+    void cpuModelCheck() {
+        if (!cpuModel || tmOn_ || instructions() < cpuModelFrom) return;
+        cpuModel->phys = [this](uint64_t pa, unsigned n) -> const uint8_t* {
+            uint8_t* h = hostPage(pa & ~0xfffull);
+            return h && (pa & 0xfff) + n <= 4096 ? h + (pa & 0xfff) : nullptr;
+        };
+        cpuModel->walker = [this](unsigned id, uint64_t va, bool fetch, uint64_t& pa, unsigned& sh, uint64_t* w, unsigned& nw) {
+            Cpu& c = *cpus[id];
+            nw = 0;
+            sh = 0;
+            pa = va;
+            if (!mmuOn(c)) return false;
+            const uint64_t v = fetch ? va : untag(c, va);
+            uint64_t pg = 0;
+            uint8_t perm = 0;
+            bool g = false;
+            unsigned lv = 0;
+            const uint8_t attr = c.walkAttr;
+            const uint32_t f = walk(c, v, pg, perm, g, lv, w, &nw);
+            c.walkAttr = attr;
+            if (f) return false;
+            sh = 9 * (3 - lv);
+            pa = pg | (v & 0xfff);
+            return true;
+        };
+        if (cpuModel->cores() != cpus.size()) cpuModel->init((unsigned)cpus.size());
+        for (auto& c : cpus) cpuModel->attach(c->id, c->cycle);
+        tmOn_ = true;
+    }
+    // One instruction (or the exception that replaces it) under the model.
+    void stepTimed(Cpu& c) {
+        XjE2& m = *cpuModel;
+        const uint64_t e0 = c.excs;
+        if (c.irqLine && !(c.daif & 0x80)) exception(c, 0, 0, c.pc, 1);
+        else if (!(c.btype && !btiCheck(c))) {
+            uint32_t insn;
+            if (fetch(c, insn)) {
+                const uint64_t pc0 = c.pc;
+                XjE2::Pre p;
+                p.pc = pc0;
+                p.insn = insn;
+                p.now = c.cycle;
+                p.priv = (uint8_t)c.el;
+                const XjE2::Dec d = a64t::classify(insn, pc0, c.x, c.spRef(), m.cfg, p.va, p.vaSet);
+                c.pc += 4;
+                if (profile) profCount(c, insn, pc0);
+                exec(c, insn, pc0);
+                c.insns++;
+                if (c.excs == e0) { c.cycle = m.retire(c.id, p, d, c.pc); return; }
+            }
+        }
+        c.cycle = m.trap(c.id, c.cycle);
+    }
+    // All processors up to cycle end, the one furthest behind first. False
+    // when they only waited.
+    bool runTimed(uint64_t end) {
+        bool ran = false;
+        for (;;) {
+            Cpu* b = nullptr;
+            for (auto& cp : cpus) {
+                Cpu& c = *cp;
+                if (c.off || c.cycle >= end) continue;
+                if (c.wfi) {
+                    if (!c.irqLine && !wakeTimer(c)) { c.cycle = end; continue; }
+                    c.wfi = false;
+                }
+                if (!b || c.cycle < b->cycle) b = &c;
+            }
+            if (!b || exit_) break;
+            ran = true;
+            b->deadCode.clear();
+            stepTimed(*b);
+        }
+        return ran;
+    }
     std::vector<std::unique_ptr<Jit>> jit_;
     std::vector<uint32_t> jitGen_;
     bool jitTranslate(Cpu& c, CodePage* cp, unsigned k, uint64_t pc, JitSlot& s);
@@ -837,6 +982,7 @@ public:
 
 inline void Machine::exec(Cpu& c, uint32_t i, uint64_t pc) {
     c.curPc = pc;
+    if (core_ && v80Undef(i)) { undefined(c, i, pc); return; }
     if ((c.svcr & 1) && !(c.smcr >> 31) && streamingTrap(c, i, pc)) return;  // streaming mode without FA64
     switch ((i >> 25) & 0xf) {
         case 0x8: case 0x9: dpImm(c, i, pc); break;

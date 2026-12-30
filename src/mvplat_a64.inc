@@ -51,6 +51,29 @@ void buildA64(A64Board& b, const json::Value& pl, const fs::path& dir, const Opt
     m.quantum = pl.get("quantum") ? pl.get("quantum")->u64() : m.mt ? 20000 : 10000;
     if (o.quantum > 0) m.quantum = (uint64_t)o.quantum;
     m.addCpus(n);
+    // -cpu / "cpu": the instruction-level model; -cpumodel: the cycle model
+    // (and, unless -cpu says otherwise, the core of the same name)
+    std::string spec = o.cpuModel, model = spec.substr(0, spec.find(','));
+    std::string core = !o.cpu.empty() ? o.cpu : pl.get("cpu") ? pl.get("cpu")->str() : "";
+    if (core.empty() && (model == "a53" || model == "a35")) core = model;
+    if (!core.empty() && core != "default" && !m.setCore(core))
+        throw std::runtime_error("-cpu: no AArch64 processor '" + core + "' (there are a53 and a35)");
+    if (pl.get("midr")) m.midr_ = pl.get("midr")->u64();
+    if (!spec.empty()) {
+        if (model == "xj-e2") throw std::runtime_error("-cpumodel xj-e2 is a RISC-V model; this platform is AArch64 (a53, a35)");
+        m.cpuModel = std::make_unique<XjE2>();
+        if (!armCoreConfig(model, m.cpuModel->cfg)) throw std::runtime_error("-cpumodel: no AArch64 model '" + model + "' (there are a53 and a35)");
+        m.cpuModel->name = model;
+        for (size_t c = spec.find(','); c != std::string::npos;) {
+            size_t e = spec.find(',', c + 1);
+            m.cpuModel->cfg.set(spec.substr(c + 1, e == std::string::npos ? std::string::npos : e - c - 1));
+            c = e;
+        }
+        m.cpuModel->cfg.check();
+        if (m.core_) m.setCaches(m.cpuModel->cfg);  // the cache ID registers follow the model's caches
+        if (m.mt) throw std::runtime_error("-cpumodel and -mt do not go together: the model times the processors one at a time");
+        m.cpuModelFrom = (uint64_t)o.cpuModelFrom;
+    }
     const json::Value* devs = pl.get("devices");
     if (!devs || devs->kind != json::Value::Arr) throw std::runtime_error("the platform has no \"devices\" list");
     unsigned spis = 96;
@@ -442,6 +465,13 @@ int runA64(const Options& o, const std::string& text, const fs::path& dir) {
                  (unsigned long long)n, (unsigned long long)cyc, (double)(cyc * m.cyclePs_) / 1e9, s,
                  s > 0 ? (double)n / s / 1e6 : 0.0, code);
         std::cerr << buf;
+    }
+    if (m.cpuModel && (!o.cpuModelStats.empty() || !o.quiet)) {
+        FILE* fs = o.cpuModelStats.empty() || o.cpuModelStats == "-" ? stderr : fopen(o.cpuModelStats.c_str(), "w");
+        if (!fs) { std::cerr << "mvplat: cannot write " << o.cpuModelStats << "\n"; return 2; }
+        if (!m.cpuModelOn()) fprintf(fs, "%s: never turned on (fewer than -cpumodel-from instructions ran)\n", m.cpuModel->name.c_str());
+        else for (unsigned i = 0; i < m.cpuModel->cores(); i++) fputs(m.cpuModel->report(i).c_str(), fs);
+        if (fs != stderr) fclose(fs);
     }
     if (g_ext) code = g_ext->finishedA64(m, code);
     return code;
