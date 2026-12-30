@@ -14,6 +14,11 @@
 // $finish            -> S.finished = true
 // task/function      -> Call / Ret in this coroutine (exec.inc)
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -2803,6 +2808,7 @@ struct Sim {
     // One value line, no timestamp. Shared so $dumpvars and later changes match.
     void writeVal(int s);   // kernel object (MSIM_KDEF below)
     void writeVal(int s, const Val& val) {
+        if (__builtin_expect(!waveAlias.empty(), 0) && (size_t)s < waveAlias.size() && waveAlias[(size_t)s]) return;
         const int w = sigs[s].w;
 #ifdef MINISIM_FST
         if (fst) {
@@ -2855,6 +2861,11 @@ struct Sim {
     // msim -compile drops a copy a = b and reads b (msim.cpp substituteWires):
     // a waveform still shows a, with b's value. mirrors[b] lists such a.
     vector<vector<int>> mirrors;
+    // A mirror and its source always hold the same value, so the waveform
+    // declares them as one: the first of each group header() declares owns
+    // the FST handle (VCD identifier), the rest are aliases of it
+    // (waveAlias[s] set) and are never written. Each change is written once.
+    vector<char> waveAlias;
     void addMirror(int a, int b) {
         if ((size_t)b >= mirrors.size()) mirrors.resize((size_t)b + 1);
         mirrors[(size_t)b].push_back(a);
@@ -2866,8 +2877,18 @@ struct Sim {
     void dump(int s) { dump(s, sigs[s].val); }
     void dump(int s, const Val& v) {
         if (__builtin_expect(!mirrors.empty(), 0) && (size_t)s < mirrors.size())
-            for (int a : mirrors[(size_t)s]) { sigs[(size_t)a].val = v; dump(a, v); }
+            for (int a : mirrors[(size_t)s]) {
+                Val& av = sigs[(size_t)a].val;
+                if (v.hi.empty() && av.hi.empty()) { av.v = v.v; av.x = v.x; av.z = v.z; av.real = v.real; av.str = v.str; }
+                else av = v;
+                // An alias in the waveform (waveAlias) is written by its owner; a mirror
+                // with mirrors of its own still passes the value on.
+                if ((size_t)a < waveAlias.size() && waveAlias[(size_t)a] && ((size_t)a >= mirrors.size() || mirrors[(size_t)a].empty()))
+                    continue;
+                dump(a, v);
+            }
         if (sigs[s].hide) return;
+        if (__builtin_expect(!waveAlias.empty(), 0) && (size_t)s < waveAlias.size() && waveAlias[(size_t)s]) return;
 #ifdef MINISIM_FST
         if (fst) {
             if (dumpOff || !dumped((size_t)s)) return;
@@ -3804,6 +3825,24 @@ struct Sim {
             }
             sc->vars.push_back(i);
         }
+        // Mirror groups (msim -compile wire substitution): source -> members
+        // of the same width; owner[g] is the member declared first.
+        vector<int> groupOf(sigs.size(), -1);
+        for (size_t b = 0; b < mirrors.size(); b++) {
+            if (mirrors[b].empty() || !dumped(b) || sigs[b].val.real) continue;
+            groupOf[b] = (int)b;
+            for (int a : mirrors[b])
+                if (dumped((size_t)a) && sigs[(size_t)a].w == sigs[b].w && !sigs[(size_t)a].val.real) groupOf[(size_t)a] = (int)b;
+        }
+        std::unordered_map<int, size_t> owner;   // group -> the signal declared first
+        waveAlias.assign(mirrors.empty() ? 0 : sigs.size(), 0);
+        auto ownerOf = [&](size_t i) -> long {   // -1: declare it itself
+            if (groupOf.empty() || groupOf[i] < 0) return -1;
+            auto [it, fresh] = owner.emplace(groupOf[i], i);
+            if (fresh) return -1;
+            waveAlias[i] = 1;
+            return (long)it->second;
+        };
         std::function<void(const Scope&)> emit = [&](const Scope& sc) {
 #ifdef MINISIM_FST
             if (fst) {
@@ -3813,8 +3852,9 @@ struct Sim {
                     const string& n = sigs[i].name;
                     size_t d = n.rfind('.');
                     string leaf = d == string::npos ? n : n.substr(d + 1);
+                    long o = ownerOf(i);
                     fstH[i] = fstWriterCreateVar(f, sigs[i].net ? FST_VT_VCD_WIRE : FST_VT_VCD_REG, FST_VD_IMPLICIT,
-                                                 (uint32_t)sigs[i].w, leaf.c_str(), 0);
+                                                 (uint32_t)sigs[i].w, leaf.c_str(), o < 0 ? 0 : fstH[(size_t)o]);
                 }
                 for (const Scope& k : sc.kids) emit(k);
                 fstWriterSetUpscope(f);
@@ -3827,7 +3867,8 @@ struct Sim {
                 size_t d = n.rfind('.');
                 bool rl = sigs[i].val.real && sigs[i].w == 64;   // a real or shortreal variable (6.12, 21.7.2.1)
                 if (rl) { if (vcdReal.size() <= i) vcdReal.resize(sigs.size()); vcdReal[i] = 1; }
-                vcd << "$var " << (rl ? "real" : sigs[i].net ? "wire" : "reg") << " " << sigs[i].w << " " << vcdId(i) << " "
+                long o = ownerOf(i);
+                vcd << "$var " << (rl ? "real" : sigs[i].net ? "wire" : "reg") << " " << sigs[i].w << " " << vcdId(o < 0 ? i : (size_t)o) << " "
                     << (d == string::npos ? n : n.substr(d + 1)) << " $end\n";
             }
             for (const Scope& k : sc.kids) emit(k);
@@ -3869,6 +3910,7 @@ MSIM_KDEF void Sim::run(uint64_t end, bool start) {
     if (!combq.empty()) wheel[now];  // a design of only combinational logic still gets its time-0 slot
     while (!wheel.empty() && !finished) {
         if (g_gcStep) g_gcStep();   // reclaim class objects between time slots (gc.inc)
+        if (g_snapStep) g_snapStep();   // failure snapshots (snap:: below)
         auto it = wheel.begin();
         if (it->first > end) break;
         if (fastClocks.empty() || !fastTick(it)) {
@@ -4140,6 +4182,154 @@ inline void* cdpiSym(const char* name) {
 }
 #else
 inline Sim S;
+#endif
+
+// ---- Failure snapshots (as LightSSS): always on, no switch ----
+// Every so often (MSIM_SNAPSHOT_SECONDS of wall time, default 10) the run
+// forks a copy of itself between time slots; the copy waits, costing only
+// the pages the run changes afterwards. The last two are kept. When the run
+// ends with a non-zero status ($fatal, msim_fail), the newest copy wakes up,
+// opens a waveform msim_fail_<time>.vcd and a log msim_fail_<time>.log, and
+// runs again up to the failure, which shows the cycles before it. A run
+// that passes, or ends before the first interval, keeps nothing.
+// A DPI model can ask for a snapshot now (msim_snapshot_now), say it is
+// the replay (msim_in_replay) and end the run as failed (msim_fail).
+namespace snap {
+struct Copy { pid_t pid; int fd; uint64_t time; };
+inline std::vector<Copy> copies;           // oldest first
+inline bool off = false;                   // msim -i, or no fork() wanted
+inline bool inReplay = false;
+inline bool want = false;                  // msim_snapshot_now
+inline bool forked = false;                // this process is a fork of msim (a snapshot or a -fork-runs run)
+inline uint64_t failTime = 0;
+inline unsigned ticks = 0;
+inline std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+inline double interval() {
+    static double s = [] { const char* e = getenv("MSIM_SNAPSHOT_SECONDS"); double v = e ? atof(e) : 10.0; return v > 0 ? v : 10.0; }();
+    return s;
+}
+inline long kb(const char* file, const char* key) {   // a "Key: N kB" line of /proc
+    FILE* f = fopen(file, "r");
+    if (!f) return -1;
+    char line[256];
+    long v = -1;
+    size_t n = strlen(key);
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, key, n)) { v = atol(line + n); break; }
+    fclose(f);
+    return v;
+}
+inline void flushOut() {
+    std::cout.flush();
+    std::cerr.flush();
+    fflush(nullptr);
+    S.flushVcd();
+    if (S.vcd.is_open()) S.vcd.flush();
+}
+// A forked process: workers and snapshots are the parent's.
+inline void becomeChild() {
+    forked = true;
+    S.pool.afterFork();
+    for (auto& c : copies) close(c.fd);
+    copies.clear();
+    last = std::chrono::steady_clock::now();
+}
+inline void replayWaves() {
+    std::string base = "msim_fail_" + std::to_string(failTime);
+    int fd = open((base + ".log").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+    if (S.vcd.is_open()) S.vcd.close();
+    S.fst = nullptr;
+    S.vcdPath = base + ".vcd";
+    S.header();
+    if (S.waving()) { S.lastDump = S.now - 1; S.stamp(); S.dumpvars(); }
+    std::cerr << "msim: replay from the snapshot at time " << S.now << " to the failure at time " << failTime << "\n";
+}
+inline void take() {
+    // A copy can cost as much memory as the run: none without room for one.
+    long avail = kb("/proc/meminfo", "MemAvailable:"), rss = kb("/proc/self/status", "VmRSS:");
+    if (avail >= 0 && rss >= 0 && avail < rss) return;
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) != 0) return;   // an exec ($reset, $restart) closes them: the copies end
+    flushOut();
+    pid_t pid = fork();
+    if (pid < 0) { close(p[0]); close(p[1]); return; }
+    if (pid == 0) {   // the snapshot: wait for the word
+        close(p[1]);
+        int fd = p[0];
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() == 1) _exit(0);
+        becomeChild();
+        uint64_t t = 0;
+        char cmd = 0;
+        if (read(fd, &cmd, 1) != 1 || cmd != 'R' || read(fd, &t, sizeof t) != (ssize_t)sizeof t) _exit(0);
+        close(fd);
+        inReplay = true;
+        failTime = t;
+        replayWaves();
+        return;   // the run goes on from here
+    }
+    close(p[0]);
+    copies.push_back({pid, p[1], S.now});
+    if (copies.size() > 2) {   // keep the last two
+        close(copies.front().fd);   // end of file: it exits
+        waitpid(copies.front().pid, nullptr, 0);
+        copies.erase(copies.begin());
+    }
+}
+inline void step() {
+    if (inReplay) {
+        if (S.now > failTime) { std::cerr << "msim: the replay passed the failure time " << failTime << " without failing\n"; S.finished = true; }
+        return;
+    }
+    if (off || (++ticks & 1023) && !want) return;
+    auto now = std::chrono::steady_clock::now();
+    if (!want && std::chrono::duration<double>(now - last).count() < interval()) return;
+    want = false;
+    take();
+    last = std::chrono::steady_clock::now();
+}
+// At the end of the run (exit status `rc`): replay the newest snapshot if it failed.
+inline void end(int rc) {
+    if (inReplay || copies.empty()) {
+        for (auto& c : copies) close(c.fd);
+        copies.clear();
+        return;
+    }
+    Copy c = copies.back();
+    copies.pop_back();
+    for (auto& o : copies) { close(o.fd); waitpid(o.pid, nullptr, 0); }
+    copies.clear();
+    if (rc == 0) { close(c.fd); waitpid(c.pid, nullptr, 0); return; }
+    flushOut();
+    char cmd = 'R';
+    uint64_t t = S.now;
+    bool ok = write(c.fd, &cmd, 1) == 1 && write(c.fd, &t, sizeof t) == (ssize_t)sizeof t;
+    close(c.fd);
+    int st = 0;
+    waitpid(c.pid, &st, 0);
+    if (ok) std::cerr << "msim: failed at time " << t << ": replayed from time " << c.time << " into msim_fail_" << t
+                      << ".vcd and msim_fail_" << t << ".log\n";
+}
+inline void atExit() { end(S.exitCode); }
+inline const bool installed = [] {
+    g_snapStep = step;
+    std::atexit(atExit);
+    return true;
+}();
+}   // namespace snap
+
+#ifndef MINISIM_CLIENT   // the DPI entry points: defined once, in the kernel object or msim
+extern "C" {
+MSIM_KDEF __attribute__((used, visibility("default"))) void msim_snapshot_now() { snap::want = true; }
+MSIM_KDEF __attribute__((used, visibility("default"))) int msim_in_replay() { return snap::inReplay ? 1 : 0; }
+MSIM_KDEF __attribute__((used, visibility("default"))) void msim_fail(const char* msg) {
+    std::cout.flush();
+    std::cerr << "msim: failure at time " << S.now << ": " << (msg ? msg : "") << "\n";
+    if (S.exitCode < 1) S.exitCode = 1;
+    S.finished = true;
+}
+}
 #endif
 // msim -xprop (SF_XPROP_EDGE): how signal s changed in this time step, seen
 // as a posedge (or negedge). With `level` the process tests the signal's

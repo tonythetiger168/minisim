@@ -3035,6 +3035,7 @@ struct Frame {
 };
 inline Frame& frameList() { static Frame* h = new Frame(Frame::Sentinel{}); return *h; }   // never destroyed: frames may outlive statics at exit
 inline void (*g_gcStep)() = nullptr;   // msim: reclaim class objects between time slots (gc.inc)
+inline void (*g_snapStep)() = nullptr;   // failure snapshots between time slots (minisim.cpp snap::)
 using FrameP = std::shared_ptr<Frame>;
 inline FrameP newFrame(const FrameLayout* lay, FrameP up, int self) {
     auto f = std::make_shared<Frame>();

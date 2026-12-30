@@ -159,9 +159,9 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
     const unsigned op = insn & 0x7f, rd = (insn >> 7) & 31, f3 = (insn >> 12) & 7, rs1 = (insn >> 15) & 31,
                    rs2 = (insn >> 20) & 31, vm = (insn >> 25) & 1, f6 = insn >> 26;
     const bool rv64 = h.rv64;
-    if (!(h.mstatus & MSTATUS_VS)) return VILL;
+    if (!h.vsOn()) return VILL;
     const unsigned vlenb = h.vlen / 8;
-    auto dirty = [&] { h.mstatus |= MSTATUS_VS; };
+    auto dirty = [&] { h.dirtyVs(); };
     auto xw = [&](unsigned r, uint64_t v) {
         v = h.sx(v);
         if (r) { h.x[r] = v; wrd = (int)r; wval = v; }
@@ -221,7 +221,7 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
                 if (r != Acc::Ok) {
                     if (r == Acc::Pending) return VPEND;
                     h.vstart = i;
-                    cause = r == Acc::Breakpoint ? 3 : (st ? 7 : 5) + (r == Acc::PageFault ? 8 : r == Acc::Misaligned ? -1 : 0);
+                    cause = r == Acc::Breakpoint ? 3 : (st ? 7 : 5) + (r == Acc::PageFault ? 8 : r == Acc::GuestPageFault ? 16 : r == Acc::Misaligned ? -1 : 0);
                     tval = faultVa(h, a);
                     return VTRAP;
                 }
@@ -283,7 +283,7 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
                         return VOK;
                     }
                     h.vstart = i;
-                    cause = r == Acc::Breakpoint ? 3 : (st ? 7 : 5) + (r == Acc::PageFault ? 8 : r == Acc::Misaligned ? -1 : 0);
+                    cause = r == Acc::Breakpoint ? 3 : (st ? 7 : 5) + (r == Acc::PageFault ? 8 : r == Acc::GuestPageFault ? 16 : r == Acc::Misaligned ? -1 : 0);
                     tval = faultVa(h, a);
                     return VTRAP;
                 }
@@ -310,7 +310,7 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
 
     // -------------------------------------------- floating point
     if (f3 == 1 || f3 == 5) {
-        if (!(h.mstatus & MSTATUS_FS)) return VILL;
+        if (!h.fsOn()) return VILL;
         const unsigned frm = (h.fcsr >> 5) & 7;
         if (frm > 4) return VILL;
         uint32_t fl = 0;
@@ -319,7 +319,7 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
             return bits == 16 ? fpu::unbox16(h.f[rs1]) : bits == 32 ? fpu::unbox(h.f[rs1]) : h.f[rs1];
         };
         auto fdone = [&] {
-            if (fl) { h.fcsr |= fl; h.mstatus |= MSTATUS_FS; }
+            if (fl) { h.fcsr |= fl; h.dirtyFs(); }
             h.vstart = 0;
             dirty();
             return VOK;
@@ -377,7 +377,7 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
                 if (rs1 || !vm) return VILL;
                 uint64_t e = vget(h, rs2, 0, sB);
                 h.f[rd] = sew == 16 ? fpu::box16((uint16_t)e) : sew == 32 ? fpu::box((uint32_t)e) : e;
-                h.mstatus |= MSTATUS_FS;
+                h.dirtyFs();
                 wrd = 32 + (int)rd; wval = h.f[rd];
                 h.vstart = 0;
                 return VOK;
