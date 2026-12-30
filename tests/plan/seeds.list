@@ -1,0 +1,4 @@
+# mplan rank -next: one saturated test, one that still finds new bins per seed.
+%common -sv
+easy: seeds_tb.sv @pass=done
+hard: seeds_tb.sv +HARD @pass=done
