@@ -1431,12 +1431,20 @@ inline Val v_dynslice(Val a, int64_t lo, int w) {
         return make(v, x, w, z);
     }
     if (w <= 0) return allx(1);
-    Val r = allx(w);
-    for (int b = 0; b < w; b++) {
-        int64_t s = lo + b;
-        if (s < 0 || s >= a.w) continue;
-        setBit(r, b, bitAt(a, (int)s));
+    if (w <= 64 && lo >= 0 && lo + w <= a.w) {   // a narrow part inside a wide value
+        int q = (int)(lo >> 6), sh = (int)(lo & 63);
+        uint64_t m = w == 64 ? ~0ULL : (1ULL << w) - 1;
+        auto get = [&](uint64_t (*f)(const Val&, int)) {
+            uint64_t r = f(a, q) >> sh;
+            if (sh && sh + w > 64) r |= f(a, q + 1) << (64 - sh);
+            return r & m;
+        };
+        return make(get(limbV), get(limbX), w, get(limbZ));
     }
+    Val r = allx(w);
+    // The in-range bits, copied a word at a time over the x fill.
+    int64_t s0 = lo < 0 ? 0 : lo, s1 = lo + w < a.w ? lo + w : a.w;
+    if (s0 < s1) copyBits(r, (int)(s0 - lo), a, (int)s0, (int)(s1 - s0));
     return finish(r);
 }
 inline Val v_concat(const std::vector<Val>& parts) {

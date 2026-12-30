@@ -558,6 +558,12 @@ public:
              "    int64_t s = v_to_i64(i);\n"
              "    return v_dynslice(a, down ? s - w + 1 : s, w);\n"
              "}\n"
+             "// bits off to off + n - 1 of the w-bit part at i, without making the part.\n"
+             "static inline Val DSLF(const Val& a, const Val& i, int w, bool down, int off, int n) {\n"
+             "    if (shiftUnknown(i)) return allx(n);\n"
+             "    int64_t s = v_to_i64(i);\n"
+             "    return v_dynslice(a, (down ? s - w + 1 : s) + off, n);\n"
+             "}\n"
              "static inline bool BIT(const Val& iv, int vlo, int pw, bool pdown, int w, int& hi, int& lo, Val& val) {\n"
              "    if (iv.x) return false;\n"
              "    int64_t b = v_to_i64(iv) - vlo;\n"
@@ -2141,6 +2147,15 @@ private:
                 if (a->op == Op::Ref && !a->at && !isRel(a->sig) && !isPriv(a->sig) && a->sig >= 0 && (size_t)a->sig < sigW_.size() &&
                     sigW_[a->sig] > 64 && e->lo >= 0 && e->hi >= e->lo && e->hi < sigW_[a->sig] && e->hi - e->lo < 64 && !noSliceOf_)
                     return "sliceOf(S.sigs[" + std::to_string(a->sig) + "].val, " + std::to_string(e->hi) + ", " + std::to_string(e->lo) + ")";
+                // A field of a part chosen at run time, x[i +: W][hi:lo]: one
+                // narrow slice of x at i + lo, not the W-bit part first.
+                if (a->op == Op::DynSlice && e->lo >= 0 && e->hi >= e->lo && e->hi < a->hi && !noSliceOf_) {
+                    const E& b = a->kids.at(0);
+                    std::string base = (b->op == Op::Ref && !b->at && !isRel(b->sig) && !isPriv(b->sig) && b->sig >= 0)
+                                           ? "S.sigs[" + std::to_string(b->sig) + "].val" : ex(b);
+                    return "DSLF(" + base + ", " + ex(a->kids.at(1)) + ", " + std::to_string(a->hi) + ", " + (a->lo ? "true" : "false") +
+                           ", " + std::to_string(e->lo) + ", " + std::to_string(e->hi - e->lo + 1) + ")";
+                }
                 return "v_slice(" + k(0) + ", " + std::to_string(e->hi) + ", " + std::to_string(e->lo) + ")";
             }
             case Op::Index: return f2("v_index");
@@ -7067,13 +7082,22 @@ private:
                         unitConds.back().push_back(in.e);
                         std::string g, u, sl;
                         // A known condition is a plain test; the Val and truth() only when a bit is unknown.
+                        // A run-time select that may fall outside its vector is
+                        // allowed: both forms below test the guard for it.
+                        const bool dk = dynOk_;
+                        dynOk_ = true;
                         bool sp = split(in.e, g, u, sl);
+                        dynOk_ = dk;
+                        const bool oor = sp && !fxOor_.empty();
                         std::string slow4 = jmpIfNot(in, sp ? sl : fast(in.e), "goto " + L4(in.target) + ";", in.xt == Instr::NOX ? "" : "goto " + L4(in.xt) + ";");
                         if (sp && g.empty()) c4 += L4(pc) + ": if (!(" + u + ")) goto " + L4(in.target) + ";\n";
                         else if (sp) c4 += L4(pc) + ": if (__builtin_expect(" + g + ", 1)) { if (!(" + u + ")) goto " + L4(in.target) + "; } else {" + slow4 + " }\n";
                         else c4 += L4(pc) + ":" + slow4;
-                        // Every signal read is known here (twoNow, and no bail so far).
-                        if (sp) c2 += pre2 + " if (!(" + u + ")) goto " + L2(in.target) + ";\n";
+                        // Every signal read is known here (twoNow, and no bail so far);
+                        // a select out of its vector still takes the Val form.
+                        if (oor) c2 += pre2 + " if (__builtin_expect(" + g + ", 1)) { if (!(" + u + ")) goto " + L2(in.target) + "; } else {" +
+                                       jmpIfNot(in, sl, "goto " + L2(in.target) + ";", in.xt == Instr::NOX ? "" : "goto " + L2(in.xt) + ";") + " }\n";
+                        else if (sp) c2 += pre2 + " if (!(" + u + ")) goto " + L2(in.target) + ";\n";
                         else c2 += pre2 + jmpIfNot(in, sl, "goto " + L2(in.target) + ";", in.xt == Instr::NOX ? "" : "goto " + L2(in.xt) + ";");
                         return true;
                     }

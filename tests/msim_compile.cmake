@@ -137,6 +137,8 @@ set(CASES
   "-2state-only examples/pass_glitch.sv"
   "examples/pass_edges.sv"
   "-2state-only examples/pass_edges.sv"
+  "examples/dyn_field_pick.sv"
+  "-2state-only examples/dyn_field_pick.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
