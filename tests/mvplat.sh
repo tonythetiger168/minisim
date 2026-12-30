@@ -169,6 +169,8 @@ MVPLAT_NO_WTRACK=1 "$MVPLAT" "$E/smc64.elf" -q > smc.out 2>&1; rc=$?
 expect "self-modifying code, pages not watched" 0 smc.out "checks passed, all"
 "$MVPLAT" "$E/svpbmt64.elf" -q > svpbmt.out 2>&1; rc=$?
 expect "Svpbmt (PBMT, menvcfg.PBMTE) and Zalasr (load-acquire, store-release)" 0 svpbmt.out "checks passed, all"
+"$MVPLAT" "$E/hyp64.elf" -q > hyp.out 2>&1; rc=$?
+expect "H extension: two-stage translation, VS-mode, guest-page faults, HLV/HSV" 0 hyp.out "checks passed, all"
 
 "$MVPLAT" "$E/irq.elf" -input abc -q -max-cycles 20000 > part1.out 2>&1; rc=$?
 expect "-max-cycles stops with exit code 4" 4 part1.out "stopped at cycle 20000"

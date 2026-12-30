@@ -17,6 +17,7 @@
 #include <cfenv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -86,13 +87,93 @@ private:
     int old_;
 };
 
+// MVPLAT_NO_HARDFLOAT=1: every operation through Env (to compare).
+inline bool noHardfloat() {
+    static const bool off = std::getenv("MVPLAT_NO_HARDFLOAT") != nullptr;
+    return off;
+}
+
 enum class Op { Add, Sub, Mul, Div, Sqrt, Madd, Msub, Nmsub, Nmadd };
 
-// a op b (op c), rounded by `rm`; adds the exception flags to `fl`.
+// The common case without the fenv calls (each set or read of the host's
+// rounding mode and flags costs far more than the operation): round to
+// nearest even, which is the mode the host runs in outside Env, finite
+// normal or zero operands and a normal or exactly zero result. Then the
+// only flag the operation can raise is inexact, and an error-free
+// transformation tells whether the result was rounded: the exact rounding
+// error of a sum (TwoSum), or the remainder of a product, quotient or
+// square root through a fused multiply-add. Anything else - other modes,
+// NaN, infinity, subnormal operands, a result that may have overflowed or
+// underflowed, the fused operations - returns false for the Env path.
+template <class T> inline bool plain(T x) { return x == 0 || std::isnormal(x); }
+// Above this magnitude the remainder a*b - r (or a - r*b, a - r*r) is far
+// from the subnormal range, so the fused multiply-add gives it exactly.
+template <class T> inline bool roomy(T x) {
+    constexpr int p = std::numeric_limits<T>::digits;
+    static const T lim = std::ldexp(std::numeric_limits<T>::min(), 2 * p + 2);
+    return std::fabs(x) >= lim;
+}
+template <class T> bool hardfloat(Op op, T a, T b, unsigned rm, T& r, uint32_t& fl) {
+    if (rm != RNE || !plain(a) || !plain(b)) return false;
+    bool inexact;
+    switch (op) {
+        case Op::Add:
+        case Op::Sub: {
+            const T y = op == Op::Add ? b : -b;
+            r = a + y;
+            if (r != 0 && !std::isnormal(r)) return false;
+            const T bb = r - a;
+            inexact = (a - (r - bb)) + (y - bb) != 0;
+            break;
+        }
+        case Op::Mul:
+            r = a * b;
+            if (a == 0 || b == 0) { inexact = false; break; }
+            if (!std::isnormal(r) || !roomy(r)) return false;  // (a zero product of nonzero operands underflowed)
+            inexact = std::fma(a, b, -r) != 0;
+            break;
+        case Op::Div:
+            if (b == 0) return false;
+            r = a / b;
+            if (a == 0) { inexact = false; break; }
+            if (!std::isnormal(r) || !roomy(a) || !roomy(r)) return false;
+            inexact = std::fma(-r, b, a) != 0;
+            break;
+        case Op::Sqrt:
+            if (a < 0 || (a != 0 && !roomy(a))) return false;
+            r = std::sqrt(a);
+            inexact = a != 0 && std::fma(-r, r, a) != 0;
+            break;
+        default: return false;
+    }
+    if (inexact) fl |= NX;
+    return true;
+}
+
+// A fused multiply-add the same way, but only once the inexact flag is
+// already set (`have`, the flags accrued so far): whether a fused result
+// was rounded has no cheap exact test, and with NX already raised it does
+// not matter.
+template <class T> bool hardfma(Op op, T a, T b, T c, unsigned rm, uint32_t have, T& r) {
+    if (!(have & NX) || rm != RNE || !plain(a) || !plain(b) || !plain(c)) return false;
+    if (op == Op::Msub || op == Op::Nmadd) c = -c;
+    if (op == Op::Nmsub || op == Op::Nmadd) a = -a;
+    r = std::fma(a, b, c);
+    return std::isnormal(r) && roomy(r);  // (just above the normal range it may have underflowed)
+}
+
+// a op b (op c), rounded by `rm`; adds the exception flags to `fl`. `have`
+// is the flags the program has accrued so far, if the caller knows them.
 template <class T>
 typename Fmt<T>::U arith(Op op, typename Fmt<T>::U ua, typename Fmt<T>::U ub, typename Fmt<T>::U uc, unsigned rm,
-                         uint32_t& fl) {
+                         uint32_t& fl, uint32_t have = 0) {
     using F = Fmt<T>;
+    if (!noHardfloat()) {
+        T hr;
+        if (op <= Op::Sqrt ? hardfloat<T>(op, F::val(ua), op == Op::Sqrt ? T(0) : F::val(ub), rm, hr, fl)
+                           : hardfma<T>(op, F::val(ua), F::val(ub), F::val(uc), rm, have, hr))
+            return F::bits(hr);
+    }
     volatile T a = F::val(ua), b = F::val(ub), c = F::val(uc);
     volatile T r;
     uint32_t extra = 0;
