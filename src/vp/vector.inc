@@ -221,7 +221,7 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
                 if (r != Acc::Ok) {
                     if (r == Acc::Pending) return VPEND;
                     h.vstart = i;
-                    cause = (st ? 7 : 5) + (r == Acc::PageFault ? 8 : 0);
+                    cause = (st ? 7 : 5) + (r == Acc::PageFault ? 8 : r == Acc::Misaligned ? -1 : 0);
                     tval = faultVa(h, a);
                     return VTRAP;
                 }
@@ -283,7 +283,7 @@ int vexec(Hart& h, uint32_t insn, uint32_t& cause, uint64_t& tval, int& wrd, uin
                         return VOK;
                     }
                     h.vstart = i;
-                    cause = (st ? 7 : 5) + (r == Acc::PageFault ? 8 : 0);
+                    cause = (st ? 7 : 5) + (r == Acc::PageFault ? 8 : r == Acc::Misaligned ? -1 : 0);
                     tval = faultVa(h, a);
                     return VTRAP;
                 }
