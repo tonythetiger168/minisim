@@ -113,26 +113,34 @@ inline bool Machine::sysReg(Cpu& c, uint32_t reg, bool write, uint64_t& v, uint3
     bool ok = true;
     switch (reg) {
         // identification
-        case SR(3, 0, 0, 0, 0): ok = ro(0x000f0510); break;            // MIDR_EL1: implementer 0, architecture 0xf
+        case SR(3, 0, 0, 0, 0): ok = ro(midr_); break;                 // MIDR_EL1: implementer 0, architecture 0xf
         case SR(3, 0, 0, 0, 5): ok = ro(c.mpidr); break;               // MPIDR_EL1
         case SR(3, 0, 0, 0, 6): ok = ro(0); break;                     // REVIDR_EL1
-        case SR(3, 0, 0, 4, 0): ok = ro(1ull << 60 | 1ull << 56 | 1ull << 32 | 0x1000011); break;  // ID_AA64PFR0_EL1: CSV3, CSV2 (no speculation); SVE; EL0, EL1 AArch64; FP, AdvSIMD; GIC sysregs
-        case SR(3, 0, 0, 4, 4): ok = ro(1); break;                    // ID_AA64ZFR0_EL1: SVE2
-        case SR(3, 0, 0, 6, 0): ok = ro(2u << 20 | 1u << 16); break;  // ID_AA64ISAR0_EL1: LSE atomics, CRC32
-        case SR(3, 0, 0, 6, 1): ok = ro(1u << 28 | 1u << 8); break;   // ID_AA64ISAR1_EL1: GPI, API (PAuth, IMPLEMENTATION DEFINED algorithm)
-        case SR(3, 0, 0, 4, 1): ok = ro(2u << 24 | (mteOn ? 3u << 8 : 0) | 1); break;  // ID_AA64PFR1_EL1: SME 2 (SME2), MTE 3 (MTE3, -mte), BT
+        case SR(3, 0, 0, 4, 0): ok = ro(1ull << 60 | 1ull << 56 | (core_ ? 0 : 1ull << 32) | 0x1000011); break;  // ID_AA64PFR0_EL1: CSV3, CSV2 (no speculation); SVE; EL0, EL1 AArch64; FP, AdvSIMD; GIC sysregs
+        case SR(3, 0, 0, 4, 4): ok = ro(core_ ? 0 : 1); break;                    // ID_AA64ZFR0_EL1: SVE2
+        case SR(3, 0, 0, 6, 0): ok = ro(core_ ? 1u << 16 : 2u << 20 | 1u << 16); break;  // ID_AA64ISAR0_EL1: LSE atomics, CRC32
+        case SR(3, 0, 0, 6, 1): ok = ro(core_ ? 0 : 1u << 28 | 1u << 8); break;   // ID_AA64ISAR1_EL1: GPI, API (PAuth, IMPLEMENTATION DEFINED algorithm)
+        case SR(3, 0, 0, 4, 1): ok = ro(core_ ? 0 : 2u << 24 | (mteOn ? 3u << 8 : 0) | 1); break;  // ID_AA64PFR1_EL1: SME 2 (SME2), MTE 3 (MTE3, -mte), BT
         case SR(3, 1, 0, 0, 4): ok = mteOn && ro(4); break;  // GMID_EL1: BS 4 (LDGM, STGM: 64 bytes)
-        case SR(3, 0, 0, 4, 5):  // ID_AA64SMFR0_EL1: FA64, SMEver 1 (SME2), I16I64, F64F64, I16I32, I8I32, F16F32, B16F32, BI32I32, F32F32
+        case SR(3, 0, 0, 4, 5):  // ID_AA64SMFR0_EL1 (a53/a35: none): FA64, SMEver 1 (SME2), I16I64, F64F64, I16I32, I8I32, F16F32, B16F32, BI32I32, F32F32
             ok = ro(1ull << 63 | 1ull << 56 | 0xfull << 52 | 1ull << 48 | 5ull << 44 | 0xfull << 36 | 1ull << 35 | 1ull << 34 |
                     1ull << 33 | 1ull << 32);
+            if (core_) ok = ro(0);
             break;
         case SR(3, 1, 0, 0, 6): ok = ro(0); break;                     // SMIDR_EL1: no priorities (SMPS 0)
         case SR(3, 0, 0, 5, 0): ok = ro(0x6); break;                   // ID_AA64DFR0_EL1: Armv8.0 debug, no PMU
         case SR(3, 0, 0, 7, 0): ok = ro(0xf0 << 20 | 0x2 << 4 | 0x2); break;  // ID_AA64MMFR0_EL1: 40-bit PA, 16-bit ASID, 4K only
-        case SR(3, 3, 0, 0, 1): ok = ro(1ull << 31 | 1ull << 29 | 1ull << 28 | 4u << 24 | 4u << 20 | 4u << 16 | 3u << 14 | 4u); break;  // CTR_EL0: DIC, IDC, 64-byte lines
+        case SR(3, 3, 0, 0, 1):  // CTR_EL0: DIC, IDC, 64-byte lines; -cpu a53/a35: VIPT L1 I, maintenance needed
+            ok = ro(core_ ? 1ull << 31 | 4u << 24 | 4u << 20 | 4u << 16 | 2u << 14 | 4u
+                          : 1ull << 31 | 1ull << 29 | 1ull << 28 | 4u << 24 | 4u << 20 | 4u << 16 | 3u << 14 | 4u);
+            break;
         case SR(3, 3, 0, 0, 7): ok = ro(4); break;                     // DCZID_EL0: 64 bytes
-        case SR(3, 1, 0, 0, 1): ok = ro(0); break;                     // CLIDR_EL1: no caches to manage
-        case SR(3, 1, 0, 0, 0): ok = ro(0); break;                     // CCSIDR_EL1
+        case SR(3, 1, 0, 0, 1): ok = ro(core_ ? 0x0a200023 : 0); break;  // CLIDR_EL1: none to manage; a53/a35: L1 I+D, L2, LoC 2
+        case SR(3, 1, 0, 0, 0): {                                      // CCSIDR_EL1 of the cache CSSELR_EL1 names
+            const unsigned sel = (unsigned)c.csselr & 0xf;
+            ok = ro(!core_ ? 0 : sel == 0 ? ccsidr_[0] : sel == 1 ? ccsidr_[1] : sel == 2 ? ccsidr_[2] : 0);
+            break;
+        }
         case SR(3, 1, 0, 0, 7): ok = ro(0); break;                     // AIDR_EL1
         case SR(3, 2, 0, 0, 0): ok = rw(c.csselr, 0xf); break;         // CSSELR_EL1
         // PSTATE
