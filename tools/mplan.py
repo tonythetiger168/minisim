@@ -7,7 +7,7 @@
     mplan trend  plan.d/history.jsonl
     mplan init   -results regress.d [-cov cov.json] -o draft.mplan
     mplan init   -reqs reqs.csv -o draft.mplan
-    mplan rank   -results regress.d [uart.mplan] [-by rate] [-keep keep.list]
+    mplan rank   -results regress.d [uart.mplan] [-by rate] [-keep keep.list] [-next N [-next-file next.runs]]
     mplan serve  -root /srv/mplan [-port 8080] [-users users.txt]
     mplan push   http://host:8080 plan.d [-project uart]
 
@@ -974,7 +974,7 @@ class Points:
             masks = {p: mcov._remap(g[1], layouts[g[0]], dst) for p, g in zip(todo, got)}
             self.total = len(singles) + sum(2 * w for _, w in togs)
         self.layout = (singles, togs)
-        self.mask, self.seconds = {}, {}
+        self.mask, self.seconds, self.runs = {}, {}, {}
         for r, p in zip(want, paths):
             name = r["test"]
             self.seconds[name] = self.seconds.get(name, 0.0) + r.get("seconds", 0.0)
@@ -982,6 +982,7 @@ class Points:
             if m is None:
                 self.mask.setdefault(name, None)
                 continue
+            self.runs.setdefault(name, []).append((r.get("seed"), m))
             self.mask[name] = m if self.mask.get(name) is None else self.mask[name] | m
         self.no_data = sorted(n for n, m in self.mask.items() if m is None)
         for n in self.no_data:
@@ -1046,6 +1047,79 @@ def rank_tests(pts, by="points"):
             "seconds": round(sum(pts.seconds.get(n, 0.0) for n in names), 3),
             "seconds_ranked": round(sum(o["seconds"] for o in order), 3),
             "order": order, "redundant": sorted(left), "no_data": pts.no_data, "not_ranked": pts.skipped}
+
+
+def next_runs(pts, budget, by="points", plan=None, data=None):
+    """Spread `budget` new runs over the tests by how likely another seed of
+    each is to add coverage. Per test, the items exactly one of its seeds
+    covered, over its seed count, estimate what one more seed finds (the
+    Good-Turing estimate of the unseen); a test whose seeds keep covering the
+    same items is saturated and gets none. With a plan, only items of the
+    features that still have uncovered items count. -by rate divides by the
+    seconds per run. Returns (rows, runs): rows per test, runs [(test, seed)]."""
+    pop = tool("mcov").popcount
+    covered = 0
+    for m in pts.mask.values():
+        covered |= m
+    target = None
+    if plan is not None and data is not None and data.db is not None:
+        owners, target = pts.owner_masks(), 0
+        for f, _ in plan.walk():
+            fm = 0
+            for m in f.metrics:
+                if m.kind in METRIC_OWNER:
+                    matcher, kind = METRIC_OWNER[m.kind]
+                    for n in data.m[matcher].match(m.pattern):
+                        fm |= owners.get((kind, n), 0)
+            if fm & ~covered:
+                target |= fm
+    rows = []
+    for name in sorted(pts.runs):
+        once = multi = 0
+        for _, m in pts.runs[name]:
+            multi |= once & m
+            once |= m
+        single = once & ~multi
+        if target is not None:
+            single &= target
+        k = len(pts.runs[name])
+        per_seed = pop(single) / k
+        secs = max(pts.seconds.get(name, 0.0) / k, 1e-3)
+        rows.append({"test": name, "seeds": k, "singletons": pop(single), "per_seed": round(per_seed, 3),
+                     "seconds_per_run": round(secs, 3), "weight": per_seed / secs if by == "rate" else per_seed, "next": 0})
+    total = sum(r["weight"] for r in rows)
+    if total > 0 and budget > 0:
+        share = [(budget * r["weight"] / total, r) for r in rows]
+        for q, r in share:
+            r["next"] = int(q)
+        left = budget - sum(r["next"] for r in rows)
+        for q, r in sorted(share, key=lambda x: (-(x[0] - int(x[0])), x[1]["test"]))[:left]:
+            r["next"] += 1
+    seed = max([s for runs in pts.runs.values() for s, _ in runs if isinstance(s, int)] or [0]) + 1
+    runs = []
+    for r in sorted(rows, key=lambda r: (-r["weight"], r["test"])):
+        for _ in range(r["next"]):
+            runs.append((r["test"], seed))
+            seed += 1
+    for r in rows:
+        r["weight"] = round(r["weight"], 6)
+    return rows, runs
+
+
+def print_next(rows, runs, budget, out=None):
+    out = out or sys.stdout
+    rows = sorted(rows, key=lambda r: (-r["weight"], r["test"]))
+    head = ("Test", "Seeds", "Seen once", "New per seed", "s per run", "Next")
+    table = [head] + [(r["test"], str(r["seeds"]), str(r["singletons"]), f"{r['per_seed']:.2f}", f"{r['seconds_per_run']:.1f}", str(r["next"]))
+                      for r in rows]
+    ws = [max(len(t[i]) for t in table) for i in range(len(head))]
+    for t in table:
+        print("  ".join([t[0].ljust(ws[0])] + [c.rjust(w) for c, w in zip(t[1:], ws[1:])]).rstrip(), file=out)
+    done = sum(1 for r in rows if not r["next"])
+    if not runs:
+        print(f"\nmplan: no test is still finding new items with more seeds; no runs for the next {budget}", file=out)
+    else:
+        print(f"\nmplan: next {len(runs)} run(s) over {len(rows) - done} test(s); {done} saturated test(s) get none", file=out)
 
 
 METRIC_OWNER = {"line": ("file", "file"), "branch": ("file", "file"), "cond": ("cond", "cond"), "toggle": ("toggle", "toggle"),
@@ -1790,6 +1864,13 @@ def cmd_rank(a):
     if a.keep:
         with open(a.keep, "w", encoding="utf-8") as f:
             f.write("".join(o["test"] + "\n" for o in rk["order"]))
+    if a.next:
+        rows, runs = next_runs(pts, a.next, a.by, plan, data)
+        print(f"\nnext {a.next} runs, by what another seed of each test may add:")
+        print_next(rows, runs, a.next)
+        with open(a.next_file, "w", encoding="utf-8") as f:
+            f.write("".join(f"{t} {s}\n" for t, s in runs))
+        print(f"mplan: {a.next_file}: run them with mregress LIST -runs {a.next_file}")
     return 0
 
 
@@ -1954,6 +2035,9 @@ def main(argv=None):
     k.add_argument("-n", type=int, help="print only the first N ranks")
     k.add_argument("-json", metavar="FILE", help="also write the ranking as JSON")
     k.add_argument("-keep", metavar="FILE", help="write the tests that add coverage, one name a line, in rank order")
+    k.add_argument("-next", type=int, metavar="N", help="plan N new runs: seeds go to the tests whose seeds still add new items "
+                   "(with a plan, items of features not yet fully covered); see -next-file")
+    k.add_argument("-next-file", default="next.runs", metavar="FILE", help="where -next writes 'TEST SEED' lines for mregress -runs (default next.runs)")
     sv = sub.add_parser("serve", help="a dashboard for many plans and many people (history, triage annotations, JSON API)")
     sv.add_argument("-root", required=True, metavar="DIR", help="where the projects are kept, one directory each")
     sv.add_argument("-port", type=int, default=8080, help="TCP port (default 8080; 0 picks a free one)")

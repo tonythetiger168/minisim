@@ -12,6 +12,11 @@ Spec references are IEEE 1800-2023 clauses.
   conductance; Norton drivers `rnm_vsrc`, `rnm_isrc`, `rnm_rload`), the
   resistor `rnm_res`, the analog I/O pad `rnm_apad` with ESD clamps,
   `rnm_r2e` / `rnm_e2r`, and the low-pass `rnm_lpf`.
+- `mplan rank -next N`: plans the next N runs by coverage. Per test, the
+  items only one of its seeds covered, over its seed count, estimate what
+  another seed adds; saturated tests get no seeds, and with a plan only
+  features still short of full coverage count. Writes `TEST SEED` lines
+  (`-next-file`, default `next.runs`) for `mregress -runs`.
 - msim: an event on a real expression, such as a member of a struct
   nettype net (`@(n.v)`, 9.4.2).
 - Real-number modelling: `rnm/rnm_pkg.sv` (real nettypes `rnm_real`,

@@ -214,3 +214,16 @@ endif()
 execute_process(COMMAND ${PY} ${SRC}/tests/plan/serve_test.py ${SRC}/tools/mplan.py ${PLAN} ${OUT}/r1 ${OUT}/serve
                 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
 expect("serve" ${rc} 0 "${out}" "serve_test: ok")
+
+# rank -next: new seeds go to the test whose seeds still cover new items
+# (hard: 256 bins), none to the saturated one (easy: 4 bins).
+execute_process(COMMAND ${MREGRESS} ${SRC}/tests/plan/seeds.list -exe ${MSIM} -o ${OUT}/seeds -cov -seed 1 -seeds 3 -q
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+expect("seeds regression" ${rc} 0 "${out}")
+execute_process(COMMAND ${MPLAN} rank -results ${OUT}/seeds -next 4 -next-file ${OUT}/next.runs
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+expect("rank -next" ${rc} 0 "${out}" "next 4 run\\(s\\) over 1 test\\(s\\); 1 saturated test\\(s\\) get none" "\neasy +3 +0 +0.00 ")
+file(READ ${OUT}/next.runs nxt)
+if(NOT nxt STREQUAL "hard 4\nhard 5\nhard 6\nhard 7\n")
+  message(FATAL_ERROR "rank -next wrote:\n${nxt}")
+endif()
