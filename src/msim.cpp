@@ -62,6 +62,10 @@
 //   -sv              accepted and ignored (input is always SystemVerilog)
 //   +<plusarg>       any other +arg is a runtime plusarg ($test$plusargs, $value$plusargs)
 //   -seed <n>        seed for $urandom / $urandom_range
+//   -fork-runs <file> at the first $save / $incsave, fork one run per line of
+//                    <file> ("DIR [-seed N] [+plusarg ...]"); each goes on from
+//                    there in DIR. The shared start runs once (docs/CHECKPOINT.md)
+//   -fork-jobs <n>   at most n forked runs at a time (default: the physical cores)
 //   -compile         compiled mode: generate C++ for the design (codegen.hpp),
 //                    build it with a C++ compiler into <dir>/simv, and run it.
 //                    A design codegen cannot translate runs on the interpreter.
@@ -4425,6 +4429,8 @@ static void usage() {
                  "  -vcd [<file>]  write a VCD waveform (default dump.vcd); a .fst name writes FST\n"
                  "  -saif [<file>] write switching activity as SAIF (default dump.saif), for mpower\n"
                  "  -restore <file> go back to a $save checkpoint (first option; also -r)\n"
+                 "  -fork-runs <file> run the shared start once, fork one run per line at the first $save\n"
+                 "  -fork-jobs <n>  forked runs at a time (default: the physical cores)\n"
 #if MINISIM_VENDOR_COMPAT
                  "  -xrun ...      the rest is an xrun / irun command line (also when run as xrun or irun)\n"
 #endif
@@ -4886,6 +4892,19 @@ static int msimMain(int argc, char** argv) {
         if (a == "-result") { runres::R().path = next("a file name"); continue; }   // the run's verdict as JSON
         if (a == "-uvm-error-status") { runres::R().uvmStatus = true; continue; }   // exit 3 on UVM_ERROR / UVM_FATAL
         if (a == "-maxtime-status") { runres::R().limitStatus = true; continue; }   // exit 4 when -maxtime ends the run
+        if (a == "-fork-runs") {   // fork one run per line at the first $save (docs/CHECKPOINT.md)
+            annexd::forkRunsFile = next("a file of runs");
+            std::atexit(forkRunsEnd);
+            continue;
+        }
+        if (a == "-fork-jobs") {
+            std::string n = next("a number of runs");
+            char* e = nullptr;
+            long v = strtol(n.c_str(), &e, 10);
+            if (!e || *e || v < 1) { std::cerr << "msim: bad -fork-jobs " << n << "\n"; return 2; }
+            annexd::forkJobs = (int)v;
+            continue;
+        }
         if (a == "-seed") {
             std::string n = next("a seed");
             try { seed = std::stoull(n); }
@@ -5778,6 +5797,7 @@ static int msimMain(int argc, char** argv) {
             if (lp.program >= 0 || lp.reactive) return programProc(&lp.prog, lp.program, lp.kind == "Initial", &seeds[(size_t)n]);
             auto c = std::make_shared<ProcCtl>();
             c->rng = seeds[(size_t)n];
+            topProcs().push_back(c);
             return startProc(&lp.prog, std::move(c), nullptr);
         };
         if (g_mixSetup() != 0) return 1;
@@ -5948,5 +5968,8 @@ static int msimMain(int argc, char** argv) {
         (void)comp.release();
         S.leakAtExit = true;
     }
+    // A -fork-runs child ends here without unwinding: the threads of the
+    // parent's slang driver (destroyed on the way out) are not in this copy.
+    if (annexd::forkChild) std::exit(runres::finish(S.exitCode));
     return S.exitCode;
 }

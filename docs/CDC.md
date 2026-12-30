@@ -256,7 +256,16 @@ classified in parallel, each flop its own task; the findings and the report
 are the same whatever the count. The front end (parsing and elaboration) is
 where most of the time goes and is outside this checker: on a generated
 24,000-flop, 4-clock design the whole run is about 1.5 s, of which the CDC and
-RDC analysis is 0.3 s.
+RDC analysis is 0.3 s. On OpenTitan's top_earlgrey it is 3.9 s on four
+threads, about half of it reading the design into the checker's model.
+
+A combinational loop between whole signals (a word fed back through logic,
+or a struct written in pieces in several places) is traced as one strongly
+connected component: every signal of the loop gets all the sources of the
+loop. This is more than the bits alone may reach, but it is the same
+whichever signal a flop's trace enters the loop from, so the findings do not
+depend on `-threads`. The sources of a node are kept as one sorted list,
+shared by the buffers and wires in front of it and merged without sorting.
 
 ## Limits
 
