@@ -286,6 +286,11 @@ if(MINISIM_WITH_SLANG)
            COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
                    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_restore
                    -P ${CMAKE_SOURCE_DIR}/tests/msim_restore.cmake)
+  # Fork snapshots: the shared start once, then one forked run per test.
+  add_test(NAME msim_fork_runs
+           COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
+                   -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_fork_runs
+                   -P ${CMAKE_SOURCE_DIR}/tests/msim_fork_runs.cmake)
   # The xrun / irun command line (msim run as xrun, or msim -xrun): vendor layer.
   if(MINISIM_VENDOR_COMPAT)
     add_test(NAME msim_xrun
@@ -418,6 +423,10 @@ if(MINISIM_WITH_SLANG)
              COMMAND ${CMAKE_COMMAND} -DPY=${Python3_EXECUTABLE} -DMSIM=$<TARGET_FILE:msim>
                      -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_cov_inst
                      -P ${CMAKE_SOURCE_DIR}/tests/msim_cov_inst.cmake)
+    add_test(NAME mcov_counts
+             COMMAND ${CMAKE_COMMAND} -DPY=${Python3_EXECUTABLE} -DMSIM=$<TARGET_FILE:msim>
+                     -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/mcov_counts
+                     -P ${CMAKE_SOURCE_DIR}/tests/mcov_counts.cmake)
     add_test(NAME msim_cond_modes
              COMMAND ${CMAKE_COMMAND} -DPY=${Python3_EXECUTABLE} -DMSIM=$<TARGET_FILE:msim>
                      -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_cond_modes

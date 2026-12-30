@@ -10,6 +10,10 @@
 // With -other LIB2 (another reference, Spike's say) both run in lockstep
 // from the same state and their registers are compared after every
 // instruction, as DiffTest compares the design with its reference.
+// Where the design would take an interrupt (one pending in mip, enabled in
+// mie and allowed by the mode and mstatus), the driver stands in for it and
+// calls difftest_raise_intr instead of difftest_exec, as DiffTest does when
+// the design takes one.
 #include <dlfcn.h>
 
 #include <cstdint>
@@ -30,6 +34,7 @@ struct Lib {
     void (*memcpy_)(uint64_t, void*, size_t, bool) = nullptr;
     void (*regcpy)(void*, bool, bool) = nullptr;
     void (*exec)(uint64_t) = nullptr;
+    void (*raise_intr)(uint64_t) = nullptr;
     void (*set_ramsize)(size_t) = nullptr;
     void open(const char* path) {
         h = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
@@ -44,6 +49,7 @@ struct Lib {
         memcpy_ = (void (*)(uint64_t, void*, size_t, bool))need("difftest_memcpy");
         regcpy = (void (*)(void*, bool, bool))need("difftest_regcpy");
         exec = (void (*)(uint64_t))need("difftest_exec");
+        raise_intr = (void (*)(uint64_t))need("difftest_raise_intr");
         set_ramsize = (void (*)(size_t))dlsym(h, "difftest_set_ramsize");
     }
 };
@@ -62,6 +68,21 @@ std::string name(unsigned i, bool fp) {
     if (c < 18) return CNAMES[c];
     if (c == 18) return "pc";
     return "fcsr";
+}
+
+// The interrupt the design takes in this state, or -1: the highest priority
+// one pending and enabled (privileged spec 3.1.9), in M unless delegated.
+int interrupt(const std::vector<uint64_t>& r, unsigned csr) {
+    const uint64_t priv = r[csr], mstatus = r[csr + 1], mip = r[csr + 12], mie = r[csr + 13],
+                   mideleg = r[csr + 16];
+    const uint64_t pend = mip & mie;
+    if (!pend) return -1;
+    const bool mOn = priv < 3 || (mstatus & 8), sOn = priv < 1 || (priv == 1 && (mstatus & 2));
+    for (int c : {11, 3, 7, 9, 1, 5}) {
+        if (!((pend >> c) & 1)) continue;
+        if ((mideleg >> c) & 1 ? sOn : mOn) return c;
+    }
+    return -1;
 }
 
 }  // namespace
@@ -104,8 +125,14 @@ int main(int argc, char** argv) {
     for (Lib& l : libs) l.regcpy(a.data(), true, false);
 
     uint64_t prevPc = elf.entry;
+    const unsigned csr = fp ? 64 : 32;
     for (uint64_t n = 0; n < max; n++) {
-        for (Lib& l : libs) l.exec(1);
+        libs[0].regcpy(a.data(), false, false);
+        const int irq = interrupt(a, csr);
+        for (Lib& l : libs) {
+            if (irq >= 0) l.raise_intr((uint64_t)irq | 1ull << 63);
+            else l.exec(1);
+        }
         if (other) {
             libs[0].regcpy(a.data(), false, false);
             libs[1].regcpy(b.data(), false, false);
