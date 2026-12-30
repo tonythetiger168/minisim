@@ -1,0 +1,5 @@
+{"arch": "arm", "harts": 1, "mhz": 100, "timer_hz": 100000000, "devices": [
+ {"type": "finisher", "base": "0x00100000"},
+ {"type": "gicv3", "name": "gic", "base": "0x08000000", "redist": "0x080a0000", "spis": 96},
+ {"type": "pl011", "name": "uart0", "base": "0x09000000", "irq": 1},
+ {"type": "ram", "name": "dram", "base": "0x40000000", "size": "256M"}]}

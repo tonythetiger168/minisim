@@ -117,6 +117,8 @@ endif()
 set(MINISIM_CORE_VP_HEADERS
     a32.inc
     a32simd.inc
+    a32sys.inc
+    a32timing.hpp
     a64.hpp
     a64dec.inc
     a64fp.hpp
