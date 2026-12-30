@@ -338,6 +338,18 @@ foreach(want "cdc_loop.sv:18:31: warning: [CDC001] 'cdc_loop.qa'" "cdc_loop.sv:1
   endif()
 endforeach()
 
+# A clock gate behind a clock mux is the mux's clock, not a domain named
+# after its enable.
+run(cdc_gate_mux.sv "-top;cdc_gate_mux;-only;cdc")
+foreach(want
+    "[CDC001] 'cdc_gate_mux.q_a' (clocked by cdc_gate_mux.clk_a) is read by logic clocked by cdc_gate_mux.clk_m"
+    "2 findings (CDC001 1, CDC008 1)")
+  string(FIND "${out}" "${want}" pos)
+  if(pos EQUAL -1)
+    message(FATAL_ERROR "cdc_gate_mux.sv missing: ${want}\n${out}")
+  endif()
+endforeach()
+
 # Nothing to report with every default rule on, and -Werror still exits 0.
 # (STY001: the file holds its submodule too.)
 run(clean.sv "-top;clean;-Werror;-disable;STY001")

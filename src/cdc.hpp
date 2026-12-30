@@ -533,26 +533,33 @@ struct Model {
             const Comb* n = combOf(c);
             if (!n) return c;
             Sym next = n->sole();
-            int free = next ? 1 : 0;
-            Sym found = nullptr;
-            if (!next)
+            if (!next) {
+                // The sources that are clocks: one that clocks flops itself,
+                // or one that buffers lead back to a free signal (no logic
+                // drives it). clk & en_latch is clk, whether clk is free or
+                // comes out of a clock mux; a scan or test clock (behind a DFT
+                // mux) is not the functional clock. Two clocks (a clock mux)
+                // make a clock of their own: stop here.
+                Sym ckRoot = nullptr;
+                int clocks = 0;
                 for (const Edge& e : n->src) {
-                    // A source that buffers lead back to a free signal; a
-                    // scan or test clock (behind a DFT mux) is not the
-                    // functional clock.
                     Sym r = depth < 6 ? clockRoot(e.sym, depth + 1) : e.sym;
+                    if (testSignal(r)) continue;
                     const Comb* sc = combOf(r);
-                    if (flopIx.count(r) || (sc && !sc->src.empty()) || testSignal(r)) continue;
-                    if (next && found == r) continue;  // clk and ~clk behind a scan bypass mux
-                    next = e.sym;
-                    found = r;
-                    free++;
+                    bool free = !flopIx.count(r) && !(sc && !sc->src.empty());
+                    if (!free && !clockNets.count(canonOf(e.sym)) && !clockNets.count(r)) continue;
+                    if (clocks && r == ckRoot) continue;  // clk and ~clk behind a scan bypass mux
+                    next = e.sym, ckRoot = r, clocks++;
                 }
-            if (free != 1) return c;
+                if (clocks != 1) return c;
+            }
             c = next;
         }
         return c;
     }
+    // The nets that clock some flop (markClocks fills it).
+    std::unordered_set<Sym> clockNets;
+    Sym canonOf(Sym s) const { return const_cast<Join&>(join).find(s); }
     Sym domainOf(Sym clk) const {
         Sym r = clockRoot(clk);
         auto g = group.find(r);
@@ -677,6 +684,12 @@ struct Model {
                                     [](const Edge& a, const Edge& b) { return a.sym == b.sym; }),
                         c.src.end());
         }
+    }
+    // Before anything asks for a clock's root (-clock-group, the domains).
+    void markClocks() {
+        clockNets.clear();
+        for (Flop& f : flops)
+            if (f.clkSym) clockNets.insert(canon(f.clkSym));
     }
     void finish() {
         // Many flops share one clock net: find its domain once.
@@ -3358,6 +3371,7 @@ inline void check(Compilation& comp, Report& rep, const Options& opt) {
     lap("gather");
     m.sealCombs();
     m.nameNodes();
+    m.markClocks();
     readSdc(m, comp, opt);
     constrain(m, opt);
     m.finish();
