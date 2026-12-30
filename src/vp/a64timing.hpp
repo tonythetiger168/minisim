@@ -75,6 +75,27 @@ inline bool armCoreConfig(const std::string& name, XjE2Config& c) {
         c.prefetch = 1; c.pfDegree = 1; c.pfQueue = 2;
         return true;
     }
+    if (name == "a7") {
+        // TRM: an 8-stage in-order pipeline with partial dual issue; L1 I
+        // 8-64 KiB 2-way, L1 D 8-64 KiB 4-way (32 KiB each the usual
+        // build); L2 128 KiB-1 MiB 8-way, shared; 10-entry micro TLBs and a
+        // 256-entry 2-way main TLB; 8-entry return stack. The NEON/VFPv4
+        // unit has a 64-bit datapath (Q-form operations take two passes).
+        // The TRM gives no instruction timings: the latencies below are
+        // estimates of the same class as the a35's, checked against
+        // published measurements of boards of this class.
+        c.l1KiB = 32; c.l1Ways = 4; c.l1iKiB = 32; c.l1iWays = 2;
+        c.l2KiB = 512; c.l2Ways = 8; c.l2Banks = 1; c.l2Lat = 15; c.l2Busy = 2;
+        c.memLat = 150; c.memBusy = 8; c.snoopLat = 6; c.dirtyLat = 10; c.mmioLat = 30;
+        c.itlb = 10; c.dtlb = 10; c.stlb = 256; c.stlbWays = 2; c.stlbLat = 2;
+        c.mispredict = 8; c.issue = 2; c.memPorts = 1; c.loadUse = 3; c.pairTaken = 0;
+        c.bp = 1; c.bht = 512; c.btb = 64; c.ras = 8; c.itc = 0;
+        c.mulLat = 3; c.divLat = 12; c.divwLat = 12;
+        c.fpLat = 4; c.fmaLat = 8; c.fmiscLat = 2; c.fdivS = 18; c.fdivD = 32; c.fsqrtS = 17; c.fsqrtD = 32;
+        c.qTwice = 1;
+        c.prefetch = 1; c.pfDegree = 1; c.pfQueue = 2;
+        return true;
+    }
     return false;
 }
 
