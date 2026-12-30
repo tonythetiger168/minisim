@@ -48,6 +48,17 @@ A database ending in `.xml` is read and written as UCIS XML (Accellera UCIS
 - Proprietary binary coverage databases are not read; UCIS XML is the exchange format.
 - Capacity on very large designs has not been measured yet.
 
+## Speed
+
+`load` and `merge` read the databases in parallel worker processes. Beside
+each database msim also writes `DB.cnt`: the counts as binary words and a
+digest of the layout (files, lines, decisions, signals, conditions,
+instances). Runs of one design share the layout, so mcov decodes the JSON of
+the first run only and adds the rest word by word; 400 runs of a 100k-item
+design merge in 1.3 s on one core instead of 29 s. A database with no counts
+file (mcov's own output, UCIS, an older msim) or a counts file older than
+its database is read from the JSON as before.
+
 ## Roadmap
 
 Plan of 2026-12-28 (summary in the [top README](../../../README.md#roadmap)):
