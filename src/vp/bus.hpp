@@ -42,7 +42,8 @@ inline void ramStore(uint8_t* p, uint64_t v, unsigned n) {
 }
 
 // Misaligned: a hart that traps misaligned loads and stores (Hart::alignTrap).
-enum class Acc : uint8_t { Ok, Fault, Pending, PageFault, Misaligned };
+// Breakpoint: a load or store trigger matched (Hart::tdata1).
+enum class Acc : uint8_t { Ok, Fault, Pending, PageFault, Misaligned, Breakpoint };
 
 // Who is asking: the hart and its own cycle count, so a device that reports
 // time (the CLINT's mtime) answers the asking hart's time, not a global one.

@@ -537,6 +537,62 @@ public:
         if (!(h.misa & (1u << 21))) s &= ~(uint64_t)MSTATUS_VS;
         return s;
     }
+    // Is C on? Off only when software cleared it (Hart::misaWritable).
+    static bool cOn(const Hart& h) { return !h.misa || (h.misa & 4); }
+    // xepc as software sees it: bit 1 reads zero while C is off.
+    static uint64_t epcRead(const Hart& h, uint64_t v) { return cOn(h) ? v : v & ~3ull; }
+    // An instruction a cleared misa bit makes illegal (Hart::misaWritable).
+    static bool misaIllegal(const Hart& h, uint32_t insn, unsigned len) {
+        const uint64_t m = h.misa;
+        if (len == 2) return !(m & 4);
+        const uint32_t op = insn & 0x7f, f3 = (insn >> 12) & 7, f7 = insn >> 25;
+        if ((op == 0x33 || op == 0x3b) && f7 == 1) return !(m & (1u << 12));  // M
+        if (op == 0x2f) return !(m & 1);                                     // A
+        const bool fp = op == 0x07 || op == 0x27 || (op >= 0x43 && op <= 0x4f && (op & 3) == 3) || op == 0x53;
+        if (!fp) return false;
+        if (op == 0x07 || op == 0x27) {
+            if (f3 != 2 && f3 != 3) return false;  // vector loads and stores
+        }
+        if (!(m & (1u << 5))) return true;  // F
+        bool d;
+        if (op == 0x07 || op == 0x27) d = f3 == 3;
+        else if (op == 0x53 && f7 == 0x20 && ((insn >> 20) & 31) == 1) d = true;  // fcvt.s.d
+        else d = (f7 & 3) == 1;
+        return d && !(m & (1u << 3));  // D
+    }
+    // Sdtrig. A trigger fires on an access of kind (4 execute, 2 store, 1
+    // load; 3 for an AMO) at address a in the current mode.
+    static bool trigHit(const Hart& h, uint64_t a, unsigned kind) {
+        for (unsigned i = 0; i < h.triggers; i++) {
+            const uint64_t t = h.tdata1[i];
+            const unsigned ty = (unsigned)(t >> 60);
+            if ((ty != 2 && ty != 6) || !(t & kind)) continue;
+            if (h.priv == 3 ? !(t & (1u << 6)) || !(h.tcontrol & 8) : h.priv == 1 ? !(t & (1u << 4)) : !(t & (1u << 3)))
+                continue;
+            const uint64_t d = h.tdata2[i];
+            const unsigned match = (unsigned)(t >> 7) & 15;
+            if (match == 0 ? a == d : match == 2 ? a >= d : a < d) return true;
+        }
+        return false;
+    }
+    // tdata1 as written: type 2 or 6 with the fields mvplat implements
+    // (match equal, >= or <; m, s, u; execute, store, load); any other type
+    // leaves the trigger disabled (type 15).
+    static uint64_t tdata1Warl(uint64_t v) {
+        const unsigned ty = (unsigned)(v >> 60);
+        if (ty != 2 && ty != 6) return 15ull << 60;
+        unsigned match = (unsigned)(v >> 7) & 15;
+        if (match != 0 && match != 2 && match != 3) match = 0;
+        return (uint64_t)ty << 60 | (uint64_t)match << 7 | (v & ((1u << 6) | (1u << 4) | (1u << 3) | 7u));
+    }
+    static void trigRearm(Hart& h) {
+        h.trigArmed = false;
+        for (unsigned i = 0; i < h.triggers; i++) {
+            const uint64_t t = h.tdata1[i];
+            const unsigned ty = (unsigned)(t >> 60);
+            if ((ty == 2 || ty == 6) && (t & 7) && (t & ((1u << 6) | (1u << 4) | (1u << 3)))) h.trigArmed = true;
+        }
+    }
     // mstatus.SD: set when the FP or vector state is dirty (FS or VS = 3); bit XLEN-1.
     static uint64_t sd(const Hart& h) {
         return ((h.mstatus & MSTATUS_FS) == MSTATUS_FS || (h.mstatus & MSTATUS_VS) == MSTATUS_VS)
@@ -579,7 +635,7 @@ public:
             case 0x106: v = h.scounteren; return true;
             case 0x10a: v = 0x80; return true;  // senvcfg: CBZE
             case 0x140: v = h.sscratch; return true;
-            case 0x141: v = h.sepc; return true;
+            case 0x141: v = epcRead(h, h.sepc); return true;
             case 0x142: v = h.scause; return true;
             case 0x143: v = h.stval; return true;
             case 0x144: v = h.mip & h.mideleg; return true;
@@ -590,7 +646,7 @@ public:
             case 0x310: v = 0; return true;  // mstatush
             case 0x320: v = h.mcountinhibit; return true;
             case 0x340: v = h.mscratch; return true;
-            case 0x341: v = h.mepc; return true;
+            case 0x341: v = epcRead(h, h.mepc); return true;
             case 0x342: v = h.mcause; return true;
             case 0x343: v = h.mtval; return true;
             case 0x344: v = h.mip; return true;
@@ -599,8 +655,20 @@ public:
             case 0x747: case 0x757: v = 0; return true;  // mseccfg
             // Sdtrig with no triggers: tselect is hard-wired to 0 and tdata1 says
             // "no trigger" (type 0), which is how software finds there are none.
-            case 0x7a0: case 0x7a1: case 0x7a2: case 0x7a3: case 0x7a5: v = 0; return true;
-            case 0x7a4: v = 1; return true;  // tinfo: type 0 only
+            // Sdtrig. With no triggers its CSRs are illegal, as on the DiffTest
+            // references (Hart::triggers).
+            case 0x7a0: if (!h.triggers) return false; v = h.tsel; return true;
+            case 0x7a1: {
+                if (!h.triggers) return false;
+                const uint64_t t = h.tdata1[h.tsel];
+                v = h.rv64 ? t : (uint32_t)((t >> 60) << 28 | (t & 0x0fffffffu));
+                return true;
+            }
+            case 0x7a2: if (!h.triggers) return false; v = h.tdata2[h.tsel]; return true;
+            case 0x7a3: if (!h.triggers) return false; v = 0; return true;
+            // tinfo: version 1, types 2, 6 and 15
+            case 0x7a4: if (!h.triggers) return false; v = (1u << 24) | (1u << 15) | (1u << 6) | (1u << 2); return true;
+            case 0x7a5: if (!h.triggers) return false; v = h.tcontrol; return true;
             case 0xf11: v = h.vendorId; return true;
             case 0xf12: v = h.archId; return true;
             case 0xf13: v = h.implId; return true;
@@ -660,9 +728,18 @@ public:
                 if (!(h.mstatus & MSTATUS_VS)) return false;
                 h.vxsat = v & 1; h.vxrm = (v >> 1) & 3; h.mstatus |= MSTATUS_VS;
                 return true;
-            case 0x301: return true;  // misa: fixed
+            case 0x301: {  // misa: fixed, or the bits Hart::misaWritable lets go
+                if (!h.misaWritable) return true;
+                const uint64_t cur = h.misa ? h.misa : MISA_EXT;
+                // clearing C is ignored when the next instruction is not 4-byte aligned
+                if ((cur & 4) && !(v & 4) && (h.pc & 2)) return true;
+                uint64_t nv = (cur & ~h.misaWritable) | (v & h.misaWritable);
+                if (!(nv & (1u << 5))) nv &= ~(1ull << 3);  // D needs F
+                if (nv != cur) { h.misa = nv; h.flushDecoded(); }
+                return true;
+            }
             case 0x304: h.mie = (uint32_t)v & (MIP_MSIP | MIP_MTIP | MIP_MEIP | MIP_SSIP | MIP_STIP | MIP_SEIP); if (h.wfi && (h.mip & h.mie)) h.wfi = false; return true;
-            case 0x302: h.medeleg = (uint32_t)v & 0xb3ffu; return true;  // not ecall from M
+            case 0x302: h.medeleg = (uint32_t)v & (h.medelegMask | (cOn(h) ? 0u : 1u)); return true;  // not ecall from M
             case 0x303: h.mideleg = (uint32_t)v & (MIP_SSIP | MIP_STIP | MIP_SEIP); return true;
             case 0x100: h.mstatus = statusWarl(h, (h.mstatus & ~(uint64_t)SSTATUS_MASK) | (v & SSTATUS_MASK)); return true;
             case 0x104: h.mie = (h.mie & ~h.mideleg) | ((uint32_t)v & h.mideleg); if (h.wfi && (h.mip & h.mie)) h.wfi = false; return true;
@@ -698,7 +775,18 @@ public:
                 if (h.rv64 && h.pbmte != ((v >> 62) & 1)) { h.pbmte = (v >> 62) & 1; h.flushTlb(); }
                 return true;
             case 0x31a: case 0x747: case 0x757: return true;
-            case 0x7a0: case 0x7a1: case 0x7a2: case 0x7a3: case 0x7a5: return true;
+            case 0x7a0: if (!h.triggers) return false; if (v < h.triggers) h.tsel = (unsigned)v; return true;
+            case 0x7a1:
+                if (!h.triggers) return false;
+                {
+                    if (!h.rv64) v = ((v >> 28) & 15) << 60 | (v & 0x0fffffffu);
+                    h.tdata1[h.tsel] = tdata1Warl(v);
+                    trigRearm(h);
+                }
+                return true;
+            case 0x7a2: if (!h.triggers) return false; h.tdata2[h.tsel] = h.ax(v); return true;
+            case 0x7a3: return h.triggers != 0;
+            case 0x7a5: if (!h.triggers) return false; h.tcontrol = (uint8_t)(v & 0x88); return true;
             case 0x7a4: return false;
             case 0xb00:
                 if (h.rv64) h.cycleAdj = (int64_t)(v - h.cycle);
@@ -820,6 +908,7 @@ public:
         } else {
             h.mepc = h.pc;
             h.mcause = cause | ibit;
+            h.tcontrol = (uint8_t)((h.tcontrol & 8) << 4);  // mpte <- mte, mte <- 0
             h.mtval = tval;
             s = (s & ~(uint64_t)MSTATUS_MPIE) | ((s & MSTATUS_MIE) ? (uint64_t)MSTATUS_MPIE : 0);
             s &= ~(uint64_t)MSTATUS_MIE;
@@ -1069,7 +1158,10 @@ public:
     // The hot path of a load or store: plain memory, nothing to check, no
     // write buffer in use. Everything else goes through loadSlow/storeSlow.
     __attribute__((always_inline)) inline Acc load(Hart& h, uint64_t a, unsigned n, uint64_t& v) {
-        if (__builtin_expect(h.alignTrap, 0) && (a & (n - 1))) return Acc::Misaligned;
+        if (__builtin_expect(h.alignTrap | h.trigArmed, 0)) {
+            if (h.trigArmed && trigHit(h, a, 1)) return Acc::Breakpoint;
+            if (h.alignTrap && (a & (n - 1))) return Acc::Misaligned;
+        }
         if (__builtin_expect(watches.empty() && !(h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) &&
                              a >= h.cBase && a + n <= h.cEnd && (!h.par || h.ov.empty()), 1)) {
             v = ramLoad(h.cPtr + (a - h.cBase), n);
@@ -1078,7 +1170,10 @@ public:
         return loadSlow(h, a, n, v);
     }
     __attribute__((always_inline)) inline Acc store(Hart& h, uint64_t a, unsigned n, uint64_t v) {
-        if (__builtin_expect(h.alignTrap, 0) && (a & (n - 1))) return Acc::Misaligned;
+        if (__builtin_expect(h.alignTrap | h.trigArmed, 0)) {
+            if (h.trigArmed && trigHit(h, a, 2)) return Acc::Breakpoint;
+            if (h.alignTrap && (a & (n - 1))) return Acc::Misaligned;
+        }
         if (__builtin_expect(watches.empty() && !(h.priv != 3 || h.pmpLock || (h.mstatus & MSTATUS_MPRV)) &&
                              a >= h.cBase && a + n <= h.cEnd && h.cRw && !h.par &&
                              !(tohost && a + n > tohost && a < tohost + 8), 1)) {
@@ -3262,7 +3357,7 @@ private:
 // DiffTest reference's one instruction).
 #define TRAPPED_FETCH if (h.stepping) { h.stepping = false; h.stopSig = 5; return Stop::Break; } else continue
 inline Stop Machine::exec(Hart& h, uint64_t endq) {
-    const bool slow = trace || profile || !breakpoints.empty() || h.stepping || !watches.empty() || tmOn_ || h.alignTrap;
+    const bool slow = trace || profile || !breakpoints.empty() || h.stepping || !watches.empty() || tmOn_ || h.alignTrap || h.misaWritable || h.trigArmed;
     uint64_t* x = h.x;
     const bool rv64 = h.rv64;
     for (;;) {
@@ -3285,6 +3380,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
         uint64_t pc = h.pc;
         if (slow && !breakpoints.empty() && !h.skipBp && breakpoints.count(pc)) return Stop::Break;
         h.skipBp = false;
+        if (h.trigArmed && trigHit(h, pc, 4)) { trap(h, 3, pc, false); trapTick(h); TRAPPED_FETCH; }
 
         // Fetch, from the decoded-instruction cache when it holds pc.
         uint32_t insn, raw;
@@ -3403,14 +3499,16 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
 #define FD(v) do { uint64_t _v = (v); h.f[rd] = _v; h.mstatus |= MSTATUS_FS; wrd = 32 + (int)rd; wval = _v; } while (0)
 #define TRAP(c, t) do { trap(h, (c), (t), false); trapTick(h); goto next_insn; } while (0)
 #define ILLEGAL() TRAP(2, len == 4 ? insn : raw)
-#define MEMFAIL(r, cause, a) do { if ((r) == Acc::Pending) return Stop::Pending; TRAP((r) == Acc::PageFault ? (cause) + 8 : (r) == Acc::Misaligned ? (cause) - 1 : (cause), faultVa(h, a)); } while (0)
+#define MEMFAIL(r, cause, a) do { if ((r) == Acc::Pending) return Stop::Pending; TRAP((r) == Acc::Breakpoint ? 3u : (r) == Acc::PageFault ? (cause) + 8 : (r) == Acc::Misaligned ? (cause) - 1 : (cause), (r) == Acc::Breakpoint ? (a) : faultVa(h, a)); } while (0)
 
+        if (__builtin_expect(h.misaWritable != 0, 0) && misaIllegal(h, insn, len)) ILLEGAL();
         switch (op) {
             case 0x37: RD(W(insn & 0xfffff000u)); break;               // LUI
             case 0x17: RD(pc + W(insn & 0xfffff000u)); break;          // AUIPC
             case 0x6f: {                                               // JAL
                 int64_t imm = (int32_t)(((insn >> 31) << 20) | (((insn >> 12) & 0xff) << 12) |
                                         (((insn >> 20) & 1) << 11) | (((insn >> 21) & 0x3ff) << 1)) << 11 >> 11;
+                if (!cOn(h) && ((pc + imm) & 2)) TRAP(0, !h.misalignFetchTval ? 0 : h.ax(pc + imm));
                 RD(npc);
                 npc = h.ax(pc + imm);
                 cls = C_JUMP;
@@ -3419,6 +3517,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
             case 0x67: {                                               // JALR
                 if (f3) ILLEGAL();
                 uint64_t t = h.ax((x[rs1] + immI) & ~1ull);
+                if (!cOn(h) && (t & 2)) TRAP(0, !h.misalignFetchTval ? 0 : t);
                 RD(npc);
                 npc = t;
                 cls = C_JUMP;
@@ -3438,7 +3537,10 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                     case 7: take = a >= b; break;
                     default: ILLEGAL();
                 }
-                if (take) npc = h.ax(pc + imm);
+                if (take) {
+                    if (!cOn(h) && ((pc + imm) & 2)) TRAP(0, !h.misalignFetchTval ? 0 : h.ax(pc + imm));
+                    npc = h.ax(pc + imm);
+                }
                 cls = C_BRANCH;
                 break;
             }
@@ -3642,6 +3744,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                     const uint64_t a = h.ax(x[rs1]);
                     cls = ld ? C_LOAD : C_STORE;
                     if (h.par) return Stop::Pending;
+                    if (h.trigArmed && trigHit(h, a, ld ? 1 : 2)) TRAP(3, a);
                     if (a & (n - 1)) TRAP(ld ? 4 : 6, a);
                     Acc r;
                     if (ld) {
@@ -3668,6 +3771,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                 uint64_t a = h.ax(x[rs1]), v;
                 cls = C_AMO;
                 if (h.par) return Stop::Pending;
+                if (h.trigArmed && trigHit(h, a, f5 == 2 ? 1 : f5 == 3 ? 2 : 3)) TRAP(3, a);
                 if (a & (n - 1)) TRAP(f5 == 2 ? 4 : 6, a);  // atomics must be aligned
                 auto ext = [&](uint64_t t) {
                     return n == 1 ? (uint64_t)(int64_t)(int8_t)t : n == 2 ? (uint64_t)(int64_t)(int16_t)t : n == 4 ? W(t) : t;
@@ -3998,7 +4102,8 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                         if (mpp != 3) s &= ~(uint64_t)MSTATUS_MPRV;
                         h.mstatus = s;
                         h.priv = mpp;
-                        npc = h.ax(h.mepc);
+                        h.tcontrol = (uint8_t)((h.tcontrol & 0x80) | ((h.tcontrol >> 4) & 8));  // mte <- mpte
+                        npc = h.ax(epcRead(h, h.mepc));
                         break;
                     }
                     if (insn == 0x10200073) {                          // SRET
@@ -4011,7 +4116,7 @@ inline Stop Machine::exec(Hart& h, uint64_t endq) {
                         s &= ~(uint64_t)MSTATUS_MPRV;  // the new mode is below M
                         h.mstatus = s;
                         h.priv = spp;
-                        npc = h.ax(h.sepc);
+                        npc = h.ax(epcRead(h, h.sepc));
                         break;
                     }
                     if (insn == 0x10500073) {                          // WFI
