@@ -394,6 +394,72 @@ them out.
 hand from the table (dual issue, forwarding, load use, MUL, FADD, L2 and
 memory latency).
 
+## Arm core models: a53, a35
+
+For AArch64 platforms mvplat has two levels of model for in-order Armv8.0-A
+cores of the a53 and a35 class: an instruction-level model (`-cpu a53`,
+`-cpu a35`) and a cycle-level model on the engine of xj-e2 (`-cpumodel a53`,
+`-cpumodel a35`; it implies `-cpu` of the same name unless `-cpu` says
+otherwise, e.g. `-cpu default`).
+
+These are models of cores of that class written from public material. They
+are not Arm's, not endorsed by Arm and not cycle-exact against any particular
+silicon; MIDR_EL1 has implementer 0 (software use), never Arm's code (a53:
+`0x000fa530`, a35: `0x000fa350`; a platform file's `"midr"` overrides it).
+"Cortex" is a trademark of Arm Limited.
+
+**Instruction level (`-cpu`, or `"cpu"` in the platform file).** The processor
+is Armv8.0-A as these cores are built without the optional Cryptographic
+Extension: the ID registers show FP, AdvSIMD and CRC32 and nothing later (no
+SVE, SME, MTE, PAuth, BTI, LSE), and the instructions of later versions are
+UNDEFINED: LSE atomics and CAS/CASP, LDAPR, LDLAR/STLLR, the non-hint PAuth
+instructions (PACIA, AUTIA, PACGA, RETAA, BRAA, LDRAA ...), half-precision
+scalar arithmetic, SQRDMLAH/SQRDMLSH, SDOT/UDOT, CFINV/XAFLAG/AXFLAG and SVE
+/ SME. The hint-space PAuth and BTI instructions (PACIASP, AUTIASP, BTI) stay
+NOPs, as on any Armv8.0 processor, so a kernel or a program built for later
+versions with those hints still runs. CTR_EL0 says the L1 I is VIPT and
+cache maintenance is needed (no DIC / IDC); CLIDR_EL1 and CCSIDR_EL1 describe
+L1 I, L1 D and the L2 (with `-cpumodel`, the model's sizes). An Ubuntu arm64
+kernel shows `Features: fp asimd evtstrm crc32 cpuid` and `CPU part: 0xa53`.
+
+**Cycle level (`-cpumodel a53[,KEY=VALUE...]`).** The same in-order engine as
+xj-e2 (caches, the shared inclusive L2 with a directory, branch predictors,
+TLBs, issue rules, the run order of the cores, the statistics) with an A64
+front end (`src/vp/a64timing.hpp`) that tells it what each instruction reads
+and writes (integer, SIMD/FP, SP and NZCV registers, the base write-back of
+pre/post-indexed and pair forms), its latency and its data address, and a
+walker for the VMSAv8-64 tables, whose descriptors are read through the L2.
+The numbers come from the cores' Technical Reference Manuals (sizes and
+shape) and LLVM's scheduling model `AArch64SchedA53.td` (latencies, issue
+width, the mispredict penalty; LLVM uses it for both cores):
+
+| | a53 | a35 |
+| --- | --- | --- |
+| Issue | 2 a cycle, one load/store pipe, past a predicted taken branch | 2 a cycle, one load/store pipe, not past a taken branch |
+| Results | ALU 1 (a shifted or extended operand 2), load to use 3, MUL/MADD 3, SDIV/UDIV 12 (W 8), FP 4, FMA 8, FP moves 2, FDIV S 13 / D 22, FSQRT S 12 / D 22 | the same; FDIV S 14 / D 29, FSQRT 14 / 29; 128-bit vector operations a cycle more (64-bit datapath) |
+| Branches | gshare 4096, BTB 256, return stack 8, indirect 256; a misprediction 9 cycles | gshare 1024, BTB 128, return stack 8, no indirect predictor; 8 cycles |
+| TLBs | micro ITLB and DTLB 10, main TLB 512 4-way (2 cycles) | the same, main TLB 2-way |
+| L1 | I 32 KiB 2-way, D 32 KiB 4-way, next-line D prefetch 2 deep | the same, 1 deep |
+| L2 | 512 KiB 16-way, 13 cycles | 256 KiB 8-way, 12 cycles |
+| Memory | 150 cycles to data | 150 cycles |
+
+Every number is a setting, with the xj-e2 keys plus `l1ikib l1iways` (an L1
+I unlike the D), `stlb stlbways stlblat` (the main TLB), `fmalat` and
+`qtwice`: calibrate with `-cpumodel a53,l2kib=1024,l2lat=15,memlat=180` to a
+given SoC. `-cpumodel-from` and `-cpumodel-stats` work as for xj-e2.
+
+`tests/vplat/a64/a53t.c` (on `tests/vplat/a64/timed.json`, whose counter
+runs at the core clock) checks the issue width and every latency above to
+the hundredth of a cycle; `cores.c` checks the ID registers and the
+UNDEFINED instructions. CoreMark (clang -O2 -mcpu=cortex-a53) gives 3.40
+CoreMark/MHz under a53 and 3.03 under a35, in the range published for these
+cores. A 2-core Ubuntu 6.8 kernel boots to a shell under `-cpumodel a53` in
+about 47 s (about 13 MIPS).
+
+Not yet: AArch32 (the 32-bit state these cores also have, and the a7, an
+Armv7-A core, which needs it), EL2 and EL3, the PMU (PMCCNTR), and the
+optional Cryptographic Extension.
+
 ## Booting an operating system
 
 mvplat boots firmware and a kernel the way QEMU's `virt` board does, with the
@@ -1281,9 +1347,9 @@ checkpoints.
   offload, or multiqueue. Disk images are raw (no qcow2). The `user` network
   answers ARP and ping only; there is no NAT to the host or a TAP back end.
 - No hardware triggers, no Smepmp (`mseccfg`).
-- One instruction per cycle unless `-cpumodel xj-e2` (the Xianji-E2 cores); no
-  timing model of other cores. `-cpumodel` does not go with `-mt`, and times
-  RISC-V harts only.
+- One instruction per cycle unless `-cpumodel xj-e2` (the Xianji-E2 cores,
+  RISC-V) or `-cpumodel a53` / `a35` (AArch64); no timing model of other
+  cores. `-cpumodel` does not go with `-mt`.
 - No Spike or QEMU back end yet (Spike is BSD-licensed and could be linked;
   QEMU is GPL and could only run as a separate program).
 - One `rtl` window per platform, AXI4-Lite only (no AXI4 bursts, no

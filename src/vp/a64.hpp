@@ -133,6 +133,7 @@ struct Cpu {
     uint64_t exVal[2] = {};         // -mt: what the exclusive load read (the store compares it)
     // run state (other processors' threads write the atomic ones with -mt)
     uint64_t cycle = 0, insns = 0;
+    uint64_t excs = 0;              // exceptions taken (the cycle model times them)
     uint64_t curPc = 0;             // the instruction being executed (data aborts return to it)
     std::atomic<bool> wfi{false}, off{false};  // off: PSCI CPU_OFF, or not started yet
     std::atomic<bool> irqLine{false};          // the GIC asks for an IRQ
