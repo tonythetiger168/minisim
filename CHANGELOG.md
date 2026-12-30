@@ -34,6 +34,9 @@ Spec references are IEEE 1800-2023 clauses.
 - `msim -cov DB` also writes `DB.cnt`, the run's counts as binary words with a digest of the coverage layout. `mcov` decodes the JSON of only the first run of each layout and adds the other runs' counts word by word: merging 400 runs of a 100k-item design went from 29 s to 1.3 s on one core (6.3 s to 0.9 s on four), with the same merged database byte for byte. A counts file older than its database is ignored; JSON stays the database format.
 
 ### Changed
+- `mdebug -active` on a VCD reads the trace's whole fan-in cone in one pass
+  over the file instead of one pass per signal: 3.2 to 9.5 s down to 0.5 to
+  0.65 s on a 0.8 GB VCD, same output.
 - mlint is faster on large designs: OpenTitan's top_earlgrey lints in 15 s on four threads (was 25.7 s) and 24.5 s on one (was 46.8 s), with the same findings. The formal-assisted checks find reachable register values incrementally (8.9 s to 2.3 s); the CDC checker merges sorted source lists instead of sorting them and finds each clock net's domain once (7.7 s to 3.9 s).
 - mlint, mdft and mdebug read a command line as msim does: one compilation unit for all files (3.12.1) and names usable before their declaration, so an msim file list works unchanged (`--single-unit=false`, `--allow-use-before-declare=false` turn these off).
 
