@@ -98,6 +98,7 @@ Spec references are IEEE 1800-2023 clauses.
 - A `fork ... join_none` in a loop body again sees its own pass's automatic class handle, string or real (0.1.1 regression: every process saw the last pass's handle), and now also its own unpacked struct (9.3.2, 6.21, `9.3.2-fork-loop-automatic-types`).
 - msim's class-object collector (8.7) also frees the coroutines of ended processes, drops a killed process's frames at once, reads only the slots of an object whose type can hold a handle, and no longer lets a fired or killed process's wait keep the object it waited on. A long UVM run kept growing with the collector alone: SoC-tb's phone_soc_mesh_cov_test now grows about 8 MB/min instead of 260 (`8.7-gc-reclaim`).
 - mlint CDC/RDC: a combinational loop between whole signals gave findings that changed with `-threads` (on OpenTitan, 24,052 with one thread and 24,885 with four). Each loop is now one strongly connected component whose signals share all its sources, the same at every thread count.
+- mlint CDC: a clock gate (`clk & en_latch`) whose clock comes out of a clock mux was taken for a clock domain of its own, often named after the enable or the mux select, so every flop on it crossed from its own clock. A source that clocks flops is now the clock, and two clocks make the mux its own domain. On OpenTitan's top_earlgrey CDC001 drops from 13,453 to 8,949 findings, and the domains are the real ones (io_div4, io_div2, the SPI clocks).
 
 ### Changed
 - `msim -compile` with `-vcd` / `-fst` writes waveforms faster: the wire

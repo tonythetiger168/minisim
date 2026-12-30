@@ -37,7 +37,9 @@ mlint rtl/*.sv -top soc_top -enable RDC004 -Werror
 A clock domain is the clock of an edge-triggered block, followed back through
 port connections, buffers, inverters and clock gates (`clk & en_latched`) to
 where it starts. A divided clock, a clock out of a mux, and each bit of a
-clock bus (`clk[0]`, `clk[1]`) is a domain of its own.
+clock bus (`clk[0]`, `clk[1]`) is a domain of its own. In a clock gate the
+clock is the input that clocks flops itself or that no logic drives, so a gate
+behind a clock mux is the mux's domain, not one named after its enable.
 
 In `always_ff @(posedge clk or negedge rst_n)` the edge the body tests
 (`if (!rst_n)`) is the asynchronous reset and the other is the clock. A reset
