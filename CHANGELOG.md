@@ -23,6 +23,11 @@ Spec references are IEEE 1800-2023 clauses.
   runs once; at the first `$save` msim forks one run per line
   (`DIR [-seed N] [+plusarg ...]`), each going on from that state in
   memory with no replay; `-fork-jobs N` at a time (docs/CHECKPOINT.md).
+- msim and simv: failure snapshots, always on. The run forks a copy of
+  itself every 10 s of wall time and keeps the last two; when it fails,
+  the newest replays to the failure into `msim_fail_<time>.vcd` and
+  `.log`. C models use `include/msim_snapshot.h` (`msim_snapshot_now`,
+  `msim_in_replay`, `msim_fail`).
 - `mregress -compile` builds once per design instead of once per test:
   tests that differ only in run-time plusargs (`+UVM_TESTNAME=...`) share
   one simv, as the seeds of a test already did. Defines, include
