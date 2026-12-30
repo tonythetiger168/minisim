@@ -7,6 +7,9 @@ Spec references are IEEE 1800-2023 clauses.
 
 ## [Unreleased]
 
+### Changed
+- mvplat: RISC-V F and D add, subtract, multiply, divide, square root and (once inexact is set) fused multiply-add skip the host's rounding-mode and flag calls in the common case (round to nearest even, normal operands and result), with flags from exact error tests: same results and flags, 2.4 times as fast on a floating-point-heavy RV64 program (`MVPLAT_NO_HARDFLOAT=1` turns it off; `tests/test_fpu.cpp`).
+
 ### Added
 - mvplat: the hypervisor extension H on RV64 harts (HS, VS and VU modes, the H and VS CSRs, two-stage translation with Sv39x4/Sv48x4/Sv57x4 G stage, guest-page faults with htval/mtval2 and htinst/mtinst, virtual-instruction faults, HLV/HLVX/HSV, HFENCE, VS interrupts through hvip and hideleg), as XiangShan's default configuration has; `tests/vplat/hyp.c` (docs/VPLAT.md).
 - `mvplat -cpu a7` and `-cpumodel a7`: a model of in-order Armv7-A cores of that class (AArch32 at PL0 and PL1): the processor modes and banked registers, AArch32 exceptions and their returns, CP15 at PL1, the short-descriptor and LPAE translation with their fault codes, FPEXC / CPACR gating of VFPv4-D32 and Advanced SIMD; Armv8-only AArch32 instructions are UNDEFINED. 32-bit Arm ELFs and Linux zImages choose it by themselves. Ubuntu's armhf kernel boots to a BusyBox shell (2 processors, and 4 with `-mt`); random Armv7-A blocks match `qemu-arm -cpu cortex-a7`. The cycle model gets an A32 / T32 front end (`src/vp/a32timing.hpp`), which also times 32-bit code on a53 / a35. Fixed: MSR (immediate) in A32 was not decoded (docs/VPLAT.md).
