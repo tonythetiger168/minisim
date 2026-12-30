@@ -99,6 +99,14 @@ struct Cpu {
     // whether the syndrome's IL bit is to be clear (a 16-bit T32 one)
     bool a32 = false, thumb = false, qflag = false, esrIl16 = false;
     uint8_t itState = 0, ge = 0, insnLen = 4;
+    // AArch32 at EL1 (a32sys.inc, the a7): EL1 is AArch32; the mode (CPSR.M);
+    // the banked R13, R14, SPSR of User/System, FIQ, IRQ, Supervisor, Abort,
+    // Undefined; FIQ's R8-R12 and User's while in FIQ mode; the VMSAv7
+    // registers that have no AArch64 counterpart here
+    bool aa32el1 = false;
+    uint8_t mode32 = 0x10, walkDom = 0;
+    uint32_t r13b[6] = {}, r14b[6] = {}, spsrb[6] = {}, rfiq[5] = {}, rusr[5] = {};
+    uint32_t ttbcr = 0, dacr = 0, dfsr = 0, ifsr = 0, dfar = 0, ifar = 0, prrr = 0, nmrr = 0, fpexc = 0;
     // SIMD and floating point
     u128 v[32] = {};
     uint32_t fpcr = 0, fpsr = 0;
@@ -163,6 +171,7 @@ struct Cpu {
         uint8_t perm = 0;          // 1 EL1 r, 2 EL1 w, 4 EL1 x, 8 EL0 r, 16 EL0 w, 32 EL0 x,
                                    // 64 writable RAM, 128 guarded (GP, FEAT_BTI)
         bool tagged = false;       // Normal Tagged RAM (MTE)
+        uint8_t level = 3, dom = 0;  // AArch32 at EL1: the walk's level and domain (permission faults)
     };
     static constexpr unsigned TLB_N = 1024;
     Tlb tlb[TLB_N];
@@ -190,6 +199,10 @@ struct Cpu {
         return nzcv | (uint64_t)tco << 25 | daif | (uint64_t)(btype & 3) << 10 | (uint64_t)el << 2 | (spsel ? 1 : 0);
     }
     uint16_t asid() const {
+        if (aa32el1) {
+            if (!(ttbcr >> 31)) return (uint16_t)(contextidr & 0xff);
+            return (uint16_t)(((ttbcr >> 22 & 1) ? ttbr1 : ttbr0) >> 48 & 0xff);
+        }
         const uint64_t t = (tcr >> 22 & 1) ? ttbr1 : ttbr0;
         return (uint16_t)(t >> 48);
     }

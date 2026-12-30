@@ -109,6 +109,12 @@ inline void Machine::setFpscr(Cpu& c, uint32_t v) {
 }
 // FP and Advanced SIMD at EL0 (CPACR_EL1.FPEN); an exception otherwise.
 inline bool Machine::fp32Allowed(Cpu& c, uint32_t pc) {
+    if (c.aa32el1) {  // CPACR.cp10 (cp11 the same), FPEXC.EN; UNDEFINED otherwise (lazy switching)
+        const unsigned cp10 = (unsigned)(c.cpacr >> 20) & 3;
+        if ((c.el == 0 ? cp10 == 3 : (cp10 & 1)) && (c.fpexc >> 30 & 1)) return true;
+        undef32(c, pc);
+        return false;
+    }
     const unsigned fpen = (unsigned)(c.cpacr >> 20) & 3;
     if (fpen == 3) return true;
     c.esrIl16 = c.thumb && c.insnLen == 2;
@@ -118,6 +124,24 @@ inline bool Machine::fp32Allowed(Cpu& c, uint32_t pc) {
 
 // ============================================== VFP (cp10, cp11; F5)
 inline void Machine::vfp32(Cpu& c, uint32_t i, uint32_t pc) {
+    if (c.aa32el1 && (i & 0x0fe00fff) == 0x0ee00a10 && ((i >> 16) & 15) != 1) {  // VMRS, VMSR of FPSID, MVFR0/1, FPEXC (PL1)
+        const unsigned reg = (i >> 16) & 15, rt = (i >> 12) & 15, cp10 = (unsigned)(c.cpacr >> 20) & 3;
+        const bool l = i >> 20 & 1;
+        if (c.el == 0 || !(cp10 & 1) || rt == 15) { undef32(c, pc); return; }
+        if (l) {
+            switch (reg) {
+                case 0: c.x[rt] = 0x00030a70u; return;   // FPSID: VFPv3+ common subarchitecture v2 (our implementer 0)
+                case 6: c.x[rt] = 0x11111111u; return;   // MVFR1
+                case 7: c.x[rt] = 0x10110222u; return;   // MVFR0
+                case 8: c.x[rt] = c.fpexc; return;       // FPEXC
+            }
+        } else {
+            if (reg == 8) { c.fpexc = (uint32_t)c.x[rt] & 0x40000000u; return; }
+            if (reg == 0) return;                        // FPSID: writes ignored
+        }
+        undef32(c, pc);
+        return;
+    }
     if (!fp32Allowed(c, pc)) return;
     const bool dbl = (i >> 8) & 1;
     const unsigned D = (i >> 22) & 1, N = (i >> 7) & 1, M = (i >> 5) & 1;
@@ -310,6 +334,7 @@ inline void Machine::vfp32(Cpu& c, uint32_t i, uint32_t pc) {
     }
     if (!o2) { wrF(d, ft, a32::vfpImm((i >> 12 & 0xf0) | (i & 15), ft)); return; }  // VMOV (immediate) ... (imm4H in 19:16)
     const unsigned opc2 = (i >> 16) & 15, op = (i >> 7) & 1;
+    if (v7only() && (((opc2 == 2 || opc2 == 3) && dbl) || opc2 == 6 || (opc2 == 7 && !op))) { undef32(c, pc); return; }  // Armv8: f16 <-> f64, VRINT{R,Z,X}
     switch (opc2) {
         case 0: wrF(d, ft, op ? fp.abs(b, ft) : b); return;                                    // VMOV (register), VABS
         case 1: wrF(d, ft, op ? fp.sqrt(b, ft) : fp.neg(b, ft)); return;                       // VNEG, VSQRT
@@ -528,7 +553,7 @@ inline void Machine::simd3same(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsi
                 case 14 << 2 | 3: v = fp.cmp(fp.abs(x, 0), fp.abs(y, 0), 0, op ? 2 : 1) ? 0xffffffffu : 0; break;  // VACGE, VACGT
                 case 15 << 2 | 0: v = op ? fp.min(x, y, 0, false) : fp.max(x, y, 0, false); break;       // VMAX, VMIN
                 case 15 << 2 | 2: v = recpStep32(fp, x, y, op); break;                                 // VRECPS, VRSQRTS
-                case 15 << 2 | 3: v = op ? fp.min(x, y, 0, true) : fp.max(x, y, 0, true); break;         // VMAXNM, VMINNM
+                case 15 << 2 | 3: if (v7only()) { undef32(c, pc); return; } v = op ? fp.min(x, y, 0, true) : fp.max(x, y, 0, true); break;         // VMAXNM, VMINNM
                 default: undef32(c, pc); return;
             }
             a32::put(r, e, 32, v);
@@ -1039,7 +1064,7 @@ inline void Machine::simd2misc(Cpu& c, uint32_t i, uint32_t pc, unsigned d, unsi
             return;
         }
         if (op >= 8) {                                                           // VRINT{N,X,A,Z,M,P}
-            if (size != 2) { undef32(c, pc); return; }
+            if (size != 2 || v7only()) { undef32(c, pc); return; }
             int rm = -1;
             bool exact = false;
             switch (op) {
@@ -1060,6 +1085,7 @@ inline void Machine::simd2misc(Cpu& c, uint32_t i, uint32_t pc, unsigned d, unsi
     }
     // A == 3
     if (size != 2) { undef32(c, pc); return; }
+    if (!(B & 16) && v7only()) { undef32(c, pc); return; }
     if (!(B & 16)) {                                                             // VCVTA, VCVTN, VCVTP, VCVTM (to integer)
         static const uint8_t rmv[4] = {4, 0, 1, 2};
         const bool uns = (B >> 1) & 1;  // bit 7 (op): 1 unsigned
