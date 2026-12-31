@@ -32,6 +32,12 @@ Any client that takes a JSON server list (Claude Desktop, Cursor, VS Code
 If the minisim programs are not on `PATH` or next to `mmcp`, add
 `"-bin", "/opt/minisim/bin"` or set `MINISIM_HOME=/opt/minisim`.
 
+Computer-use agents such as NOCA, which run in a sandbox with a desktop, a
+browser and a terminal, take mmcp the same way, from a `servers.yaml`
+registry. [examples/noca](../examples/noca/README.md) has the registry entry,
+a setup script, an image with minisim for the sandbox, a sample task, and a
+GUI smoke test of the mdebug viewer driven through the agent's browser.
+
 ## Tools
 
 | Tool | Runs | Returns |
