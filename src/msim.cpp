@@ -2536,6 +2536,9 @@ static void substituteWires(LowerResult& lowered) {
                 // a and b in one list: one event
                 std::sort(in.events.begin(), in.events.end());
                 in.events.erase(std::unique(in.events.begin(), in.events.end()), in.events.end());
+                // Down to one: the single-event form (sig, edge), which is
+                // what readers of a one-event wait look at.
+                if (in.events.size() == 1) { in.sig = in.events[0].first; in.edge = in.events[0].second; in.events.clear(); }
             }
             rw(in.e); rw(in.bidx); rw(in.de); rw(in.fd);
             for (auto& x : in.args) rw(x);
