@@ -2,7 +2,7 @@
 // bits reads x when the index is outside the vector, even when its low 64
 // bits would name bits inside it; an index that fits reads as usual, and an
 // x bit anywhere in it reads x.
-//! icarus-skip: Icarus selects by the low bits of an index wider than 64 bits
+//! icarus-skip: Icarus 13.0 selects by the low 64 bits of a wider index (got "1101 1111 1111" for line 1, CI run 52896519623)
 module t;
   logic [99:0] big = 100'h1_0000_0000_0000_0000_0003;
   logic signed [99:0] neg = -100'sh1_0000_0000_0000_0000_0000;
