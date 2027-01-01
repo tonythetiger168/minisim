@@ -6170,11 +6170,19 @@ private:
             for (int i : dom) mine[i] = 1;
             for (int i : byRank) if (i >= 0) mine[i] = 1;
             std::vector<int> nw(ns, 0);
+            // An array read names each element through a stand-in Ref on the
+            // stack: a pass that rewrites refs in place (the aliases below)
+            // must leave it alone, or its undo entry points at a dead frame
+            // (heap corruption when ~Codegen puts the refs back).
+            bool standIn = false;
             std::function<void(const E&, const std::function<void(Expr&)>&)> each = [&](const E& e, const std::function<void(Expr&)>& f) {
                 if (!e) return;
                 if (e->op == Op::Ref && !e->at) f(*e);
                 if (e->op == Op::ArrRead && e->arr)   // a[i]: any element (read in place when private)
-                    for (int64_t k = 0; k < e->arr->count; k++) { Expr x; x.op = Op::Ref; x.sig = (int)(e->arr->base + k); f(x); }
+                    for (int64_t k = 0; k < e->arr->count; k++) {
+                        Expr x; x.op = Op::Ref; x.sig = (int)(e->arr->base + k);
+                        standIn = true; f(x); standIn = false;
+                    }
                 for (auto& k : e->kids) each(k, f);
             };
             auto exprs = [&](const Instr& in, const std::function<void(Expr&)>& f) {
@@ -6232,11 +6240,11 @@ private:
             for (size_t a = 0; a < ns; a++) if (alias[a] >= 0 && root((int)a) < 0) alias[a] = -1;
             size_t nAlias = 0;
             for (size_t a = 0; a < ns; a++) nAlias += alias[a] >= 0;
-            auto rw = [&](Expr& x) { if (ok(x.sig) && alias[x.sig] >= 0) { undo_.push_back({&x, x}); x.sig = root(x.sig); } };
+            auto rw = [&](Expr& x) { if (!standIn && ok(x.sig) && alias[x.sig] >= 0) { undo_.push_back({&x, x}); x.sig = root(x.sig); } };
             // The kernel prints from S.sigs, where a piece of a wide signal
             // has no entry: a $display keeps naming the copy (Rocket's testbench
             // prints a port that copies 64 bits of a queue RAM's read data).
-            auto rwSys = [&](Expr& x) { if (ok(x.sig) && alias[x.sig] >= 0 && (size_t)root(x.sig) < realSigs_) { undo_.push_back({&x, x}); x.sig = root(x.sig); } };
+            auto rwSys = [&](Expr& x) { if (!standIn && ok(x.sig) && alias[x.sig] >= 0 && (size_t)root(x.sig) < realSigs_) { undo_.push_back({&x, x}); x.sig = root(x.sig); } };
             for (size_t i = 0; i < procs.size(); i++)
                 if (mine[i])
                     for (auto& in : procs[i].prog->code)
@@ -10012,6 +10020,9 @@ inline std::string codegen(const std::vector<CodegenSig>& sigs, const std::vecto
         if (g.needMsim_) throw CodegenUnsupported("classes");   // mixed mode, with msim's class tables
         if (!g.privHits_.empty()) {
             if (!g.privates) throw CodegenUnsupported("a private signal");
+            if (std::getenv("MSIM_WHYPRIV"))
+                for (int h : g.privHits_)
+                    std::fprintf(stderr, "pass %d: %s read through S.sigs, private no more\n", pass, sigs[(size_t)g.origOf(h)].name.c_str());
             for (int h : g.privHits_) noPriv.insert(g.origOf(h));
             continue;
         }
