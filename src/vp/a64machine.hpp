@@ -18,8 +18,11 @@
 #include <vector>
 
 #include "a64.hpp"
+#include "a64fp.hpp"
 #include "a64gic.hpp"
 #include "a64pac.hpp"
+#include "a64timing.hpp"
+#include "a32timing.hpp"
 #include "bus.hpp"
 #include "wtrack.hpp"
 #include "jit.hpp"
@@ -201,7 +204,9 @@ public:
                     if (nt > t0) end = std::min(end, nt);
                 }
             bool ran = false;
-            if (pool_) {  // -mt: all at once
+            cpuModelCheck();
+            if (tmOn_) ran = runTimed(end);
+            else if (pool_) {  // -mt: all at once
                 act.clear();
                 for (auto& c : cpus) if (!c->off) act.push_back(c.get());
                 std::atomic<bool> any{false};
@@ -271,6 +276,7 @@ public:
             ran = true;
             if (mt) serviceFlush(c);
             if (c.irqLine && !(c.daif & 0x80)) { exception(c, 0, 0, c.pc, 1); }
+            if (c.a32) { step32(c); c.cycle++; c.insns++; continue; }
             if (c.btype && !btiCheck(c)) { c.cycle++; continue; }
             {  // decoded already
                 if (WriteWatch::writes() != c.codeWrites) codeSync(c);
@@ -318,14 +324,24 @@ public:
     // ------------------------------------------------------- exceptions
     // kind: 0 synchronous, 1 IRQ, 2 FIQ, 3 SError. ret: ELR_EL1.
     void exception(Cpu& c, uint32_t ec, uint32_t iss, uint64_t ret, int kind = 0) {
+        c.excs++;
         if (profile) c.prof->exc[c.el ? 1 : 0][kind ? 64 + kind : (ec & 63)]++;
+        if (c.aa32el1) { exception32(c, ec, iss, ret, kind); return; }
         if (c.btype == 4) c.btype = guarded(c, c.curPc) ? 3 : 1;
-        c.spsr = c.pstate();
+        c.spsr = c.a32 ? cpsr32(c) : c.pstate();
         c.btype = 0;
         c.tco = mteOn;
-        c.elr = ret;
-        if (kind == 0) c.esr = (uint64_t)ec << 26 | 1u << 25 | (iss & 0x1ffffff);
-        uint64_t off = c.el == 0 ? 0x400 : (c.spsel ? 0x200 : 0x000);
+        c.elr = c.a32 ? (uint32_t)ret : ret;
+        const bool il = !(c.a32 && c.esrIl16);
+        c.esrIl16 = false;
+        if (kind == 0) c.esr = (uint64_t)ec << 26 | (il ? 1u << 25 : 0) | (iss & 0x1ffffff);
+        uint64_t off = c.a32 ? 0x600 : c.el == 0 ? 0x400 : (c.spsel ? 0x200 : 0x000);
+        if (c.a32) {  // to AArch64: the upper halves of the general registers are zero here
+            c.a32 = false;
+            c.thumb = false;
+            c.itState = 0;
+            for (unsigned k = 0; k < 15; k++) c.x[k] = (uint32_t)c.x[k];
+        }
         c.el = 1;
         c.spsel = true;
         c.daif = 0x3c0;
@@ -384,7 +400,9 @@ public:
         return va;
     }
     // A walk. 0: done (pa: the page, perm, global, level); else a fault status.
-    uint32_t walk(Cpu& c, uint64_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level) {
+    // trace: where the descriptors read are written (ntrace of them, at most 4).
+    uint32_t walk(Cpu& c, uint64_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level,
+                  uint64_t* trace = nullptr, unsigned* ntrace = nullptr) {
         const bool upper = va >> 55 & 1;
         unsigned tsz = (unsigned)(upper ? (c.tcr >> 16) : c.tcr) & 63;
         const bool epd = c.tcr >> (upper ? 23 : 7) & 1;
@@ -404,6 +422,7 @@ public:
             const unsigned shift = 39 - 9 * lv;
             const uint64_t idx = (va >> shift) & (lv == 0 || shift + 9 <= in ? 0x1ff : ((1ull << (in - shift)) - 1));
             uint64_t d = 0;
+            if (trace && *ntrace < 4) trace[(*ntrace)++] = table + idx * 8;
             if (!phys(table + idx * 8, 8, d)) return F_EXTWALK + lv;
             if (!(d & 1)) return F_TRANS + lv;
             if (lv < 3 && (d & 2)) {
@@ -470,7 +489,7 @@ public:
         Cpu::Tlb& e = c.tlb[(va >> 12) & (Cpu::TLB_N - 1)];
         const uint16_t asid = c.asid();
         if (e.tag == va >> 12 && (e.global || e.asid == asid)) {
-            if (!(e.perm & need)) return abort(c, vaIn, acc, F_PERM + 3, raise, fsc);
+            if (!(e.perm & need)) return abort(c, vaIn, acc, c.aa32el1 ? permFault32(c, e) : F_PERM + 3, raise, fsc);
             c.xTagged = e.tagged;
             pa = e.pa | (va & 0xfff);
             host = acc == 1 && !(e.perm & 0x40) ? nullptr : e.host;
@@ -480,7 +499,8 @@ public:
         uint8_t perm = 0;
         bool global = false;
         unsigned level = 0;
-        if (uint32_t f = walk(c, va, pg, perm, global, level)) return abort(c, vaIn, acc, f, raise, fsc);
+        if (uint32_t f = c.aa32el1 ? walk32(c, (uint32_t)va, pg, perm, global, level) : walk(c, va, pg, perm, global, level))
+            return abort(c, vaIn, acc, f, raise, fsc);
         e.tag = va >> 12;
         e.pa = pg;
         e.asid = asid;
@@ -489,7 +509,9 @@ public:
         if (e.host && bus.find(pg)->writable()) perm |= 0x40;  // writable RAM
         e.perm = perm;
         e.tagged = mteOn && e.host && (c.mair >> (8 * c.walkAttr) & 0xff) == 0xf0;
-        if (!(perm & need)) return abort(c, vaIn, acc, F_PERM + level, raise, fsc);
+        e.level = (uint8_t)level;
+        e.dom = c.walkDom;
+        if (!(perm & need)) return abort(c, vaIn, acc, c.aa32el1 ? permFault32(c, e) : F_PERM + level, raise, fsc);
         c.xTagged = e.tagged;
         pa = pg | (va & 0xfff);
         host = acc == 1 && !(perm & 0x40) ? nullptr : e.host;
@@ -766,6 +788,172 @@ public:
     const uint32_t jitHot_ = getenv("MVPLAT_JIT_HOT") ? (uint32_t)std::max(1, atoi(getenv("MVPLAT_JIT_HOT"))) : 32;
     static constexpr unsigned JIT_MAX = 64;
     bool jitOn_ = MVPLAT_JIT;  // -nojit: off
+
+    // -cpu a53 / a35 (the instruction-level models): an Armv8.0-A
+    // processor of that class. The ID registers say so (no SVE, SME, MTE,
+    // PAuth, BTI, LSE; CRC32; no Crypto, as the build without the optional
+    // Cryptographic Extension), the instructions of later versions are
+    // UNDEFINED (v80Undef; hint-space PAuth and BTI stay NOPs, as on any
+    // Armv8.0 processor), and the cache ID registers describe its caches.
+    // MIDR_EL1 has implementer 0 (software use), never Arm's code.
+    // core_: 0 the default (Armv9.2-A phone profile), 1 a53, 2 a35, 3 a7
+    // (Armv7-A: AArch32 only, EL1 included).
+    unsigned core_ = 0;
+    uint64_t midr_ = 0x000f0510;
+    // CCSIDR_EL1 for L1 D, L1 I, L2 (0: no such cache)
+    uint64_t ccsidr_[3] = {0, 0, 0};
+    static uint64_t ccsidr(unsigned kib, unsigned ways) {  // write-back, write-allocate, 64-byte lines
+        const unsigned sets = kib * 1024 / 64 / ways;
+        return 7ull << 28 | (uint64_t)(sets - 1) << 13 | (uint64_t)(ways - 1) << 3 | 2;
+    }
+    // Choose the model (name: "a53", "a35"); false: no such model.
+    bool setCore(const std::string& name) {
+        if (name == "a53") { core_ = 1; midr_ = 0x000fa530; }
+        else if (name == "a35") { core_ = 2; midr_ = 0x000fa350; }
+        else if (name == "a7") { core_ = 3; midr_ = 0x000fa070; }
+        else return false;
+        XjE2Config k;
+        armCoreConfig(name, k);
+        setCaches(k);
+        return true;
+    }
+    void setCaches(const XjE2Config& k) {
+        ccsidr_[0] = ccsidr(k.l1KiB, k.l1Ways);
+        ccsidr_[1] = ccsidr(k.l1iKiB ? k.l1iKiB : k.l1KiB, k.l1iWays ? k.l1iWays : k.l1Ways) & ~(7ull << 28);
+        ccsidr_[2] = ccsidr(k.l2KiB, k.l2Ways);
+    }
+    // An instruction of a later architecture version than Armv8.0-A (or of
+    // an extension the a53 / a35 does not have).
+    static bool v80Undef(uint32_t i) {
+        const unsigned op0 = (i >> 25) & 0xf;
+        if (op0 == 0x2 || (op0 == 0 && (i >> 31))) return true;               // SVE, SME
+        if ((i & 0x3b200c00) == 0x38200000) return true;                        // LSE atomics, LDAPR (v8.1, v8.3)
+        if ((i & 0x3fa00000) == 0x08a00000 || (i & 0xbfa00000) == 0x08200000) return true;  // CAS, CASP (v8.1)
+        if ((i & 0x3fa08000) == 0x08800000) return true;                        // LDLAR, STLLR (v8.1 LOR)
+        if ((i & 0xffff0000) == 0xdac10000) return true;                        // PAC*, AUT*, XPACI/D (v8.3)
+        if ((i & 0xffe0fc00) == 0x9ac03000) return true;                        // PACGA
+        if ((i & 0xfe000800) == 0xd6000800) return true;                        // BRAA, BLRAA, RETAA, ERETAA
+        if ((i & 0xff200400) == 0xf8200400) return true;                        // LDRAA, LDRAB
+        if ((i & 0x5f200000) == 0x1e200000 && ((i >> 22) & 3) == 3) {           // half-precision scalar arithmetic (v8.2)
+            const bool fcvt = ((i >> 10) & 0x1f) == 0x10 && ((i >> 17) & 0xf) == 1;  // FCVT from H: Armv8.0
+            if (!fcvt) return true;
+        }
+        if ((i & 0xbf20f400) == 0x2e008400 || (i & 0xbf00d400) == 0x2f00d000) return true;  // SQRDMLAH/SQRDMLSH (v8.1)
+        if ((i & 0x9fe0fc00) == 0x0e809400 || (i & 0x9fc0f400) == 0x0f80e000) return true;  // SDOT/UDOT (v8.2)
+        if ((i & 0xffffff9f) == 0xd500401f) return true;                        // CFINV, XAFLAG, AXFLAG, MSR UAO (v8.2-v8.5)
+        return false;
+    }
+
+    // -cpumodel a53 / a35: the cycle model (a64timing.hpp on the engine of
+    // xj_e2.hpp). On once the processors have run cpuModelFrom instructions;
+    // then the processor furthest behind always runs next, one instruction
+    // at a time, so the cores meet in the shared L2 in the order of their
+    // cycles (no JIT, no -mt).
+    std::unique_ptr<XjE2> cpuModel;
+    uint64_t cpuModelFrom = 0;
+    bool tmOn_ = false;
+    bool cpuModelOn() const { return tmOn_; }
+    void cpuModelCheck() {
+        if (!cpuModel || tmOn_ || instructions() < cpuModelFrom) return;
+        cpuModel->phys = [this](uint64_t pa, unsigned n) -> const uint8_t* {
+            uint8_t* h = hostPage(pa & ~0xfffull);
+            return h && (pa & 0xfff) + n <= 4096 ? h + (pa & 0xfff) : nullptr;
+        };
+        cpuModel->walker = [this](unsigned id, uint64_t va, bool fetch, uint64_t& pa, unsigned& sh, uint64_t* w, unsigned& nw) {
+            Cpu& c = *cpus[id];
+            nw = 0;
+            sh = 0;
+            pa = va;
+            if (!mmuOn(c)) return false;
+            const uint64_t v = fetch ? va : untag(c, va);
+            uint64_t pg = 0;
+            uint8_t perm = 0;
+            bool g = false;
+            unsigned lv = 0;
+            const uint8_t attr = c.walkAttr;
+            const uint32_t f = c.aa32el1 ? walk32(c, (uint32_t)v, pg, perm, g, lv) : walk(c, v, pg, perm, g, lv, w, &nw);
+            c.walkAttr = attr;
+            if (f) return false;
+            sh = c.aa32el1 && !(c.ttbcr >> 31) ? (lv == 1 ? 8 : 0) : 9 * (3 - lv);
+            pa = pg | (v & 0xfff);
+            return true;
+        };
+        if (cpuModel->cores() != cpus.size()) cpuModel->init((unsigned)cpus.size());
+        for (auto& c : cpus) cpuModel->attach(c->id, c->cycle);
+        tmOn_ = true;
+    }
+    // One instruction (or the exception that replaces it) under the model.
+    void stepTimed(Cpu& c) {
+        XjE2& m = *cpuModel;
+        const uint64_t e0 = c.excs;
+        if (c.irqLine && !(c.daif & 0x80)) exception(c, 0, 0, c.pc, 1);
+        else if (c.a32) {  // A32 / T32 (a32timing.hpp)
+            const uint32_t pc = (uint32_t)c.pc;
+            uint32_t i = 0;
+            bool wide = true, ok;
+            if (!c.thumb) ok = !(pc & 3) && fetch32(c, pc, 4, i);
+            else {
+                uint32_t h = 0, lo = 0;
+                ok = fetch32(c, pc, 2, h);
+                wide = (h >> 11) >= 0x1d;
+                if (ok && wide) ok = fetch32(c, pc + 2, 2, lo);
+                i = wide ? h << 16 | lo : h;
+            }
+            if (ok) {
+                XjE2::Pre p;
+                p.pc = pc;
+                p.now = c.cycle;
+                p.priv = (uint8_t)c.el;
+                p.insn = i;
+                p.len = wide ? 4 : 2;
+                const a32t::State st{c.x, pc, c.nzcv, c.itState};
+                const XjE2::Dec d = c.thumb ? a32t::classifyT32(i, wide, st, m.cfg, p.va, p.vaSet)
+                                            : a32t::classifyA32(i, st, m.cfg, p.va, p.vaSet);
+                step32(c);
+                c.insns++;
+                if (c.excs == e0) { c.cycle = m.retire(c.id, p, d, c.pc); return; }
+            } else if (c.excs == e0) step32(c);  // (an unaligned A32 PC: step32 takes the exception)
+        } else if (!(c.btype && !btiCheck(c))) {
+            uint32_t insn;
+            if (fetch(c, insn)) {
+                const uint64_t pc0 = c.pc;
+                XjE2::Pre p;
+                p.pc = pc0;
+                p.insn = insn;
+                p.now = c.cycle;
+                p.priv = (uint8_t)c.el;
+                const XjE2::Dec d = a64t::classify(insn, pc0, c.x, c.spRef(), m.cfg, p.va, p.vaSet);
+                c.pc += 4;
+                if (profile) profCount(c, insn, pc0);
+                exec(c, insn, pc0);
+                c.insns++;
+                if (c.excs == e0) { c.cycle = m.retire(c.id, p, d, c.pc); return; }
+            }
+        }
+        c.cycle = m.trap(c.id, c.cycle);
+    }
+    // All processors up to cycle end, the one furthest behind first. False
+    // when they only waited.
+    bool runTimed(uint64_t end) {
+        bool ran = false;
+        for (;;) {
+            Cpu* b = nullptr;
+            for (auto& cp : cpus) {
+                Cpu& c = *cp;
+                if (c.off || c.cycle >= end) continue;
+                if (c.wfi) {
+                    if (!c.irqLine && !wakeTimer(c)) { c.cycle = end; continue; }
+                    c.wfi = false;
+                }
+                if (!b || c.cycle < b->cycle) b = &c;
+            }
+            if (!b || exit_) break;
+            ran = true;
+            b->deadCode.clear();
+            stepTimed(*b);
+        }
+        return ran;
+    }
     std::vector<std::unique_ptr<Jit>> jit_;
     std::vector<uint32_t> jitGen_;
     bool jitTranslate(Cpu& c, CodePage* cp, unsigned k, uint64_t pc, JitSlot& s);
@@ -832,11 +1020,113 @@ public:
     }
     // SIMD and floating-point register access
     static uint64_t vlo(const Cpu& c, unsigned r) { return (uint64_t)c.v[r]; }
-    static void setV(Cpu& c, unsigned r, u128 v) { c.v[r] = v; }
+    static void setV(Cpu& c, unsigned r, u128 v) { c.v[r] = v; }    // AArch32 at EL0 (a32.inc, a32simd.inc)
+    uint64_t recpStep32(FpCore& fp, uint64_t a, uint64_t b, bool sqrtStep);
+    // AArch32 at EL1, the a7 (a32sys.inc)
+    bool v7only() const { return core_ == 3; }
+    void setMode32(Cpu& c, unsigned m);
+    uint32_t userReg32(const Cpu& c, unsigned r);
+    void setUserReg32(Cpu& c, unsigned r, uint32_t v);
+    uint32_t& spsr32(Cpu& c);
+    void writeCpsr32(Cpu& c, uint32_t v, unsigned mask, bool ret);
+    void excReturn32(Cpu& c, uint32_t pc);
+    void enter32(Cpu& c, unsigned mode, unsigned off, uint32_t lr, bool maskF, bool maskA);
+    uint32_t fsr32(const Cpu& c, uint32_t iss);
+    void exception32(Cpu& c, uint32_t ec, uint32_t iss, uint64_t ret, int kind);
+    void reset32(Cpu& c, uint32_t entry);
+    void cps32(Cpu& c, unsigned imod, bool m, unsigned aif, unsigned mode);
+    void srs32(Cpu& c, unsigned mode, bool before, bool up, bool wb, uint32_t pc);
+    void rfe32(Cpu& c, unsigned rn, bool before, bool up, bool wb, uint32_t pc);
+    void ldmUser32(Cpu& c, bool load, unsigned rn, uint32_t list, bool before, bool up, bool wb, uint32_t pc);
+    uint32_t mrs32(Cpu& c, bool spsr);
+    void msr32(Cpu& c, bool spsr, unsigned mask, uint32_t v, uint32_t pc);
+    void tlbi32(Cpu& c, unsigned kind, uint32_t v, bool is);
+    void ats32(Cpu& c, uint32_t va, bool write, bool user);
+    bool cp15pl1(Cpu& c, bool l, unsigned opc1, unsigned crn, unsigned crm, unsigned opc2, uint32_t& v);
+    bool cp15dpl1(Cpu& c, bool l, unsigned opc1, unsigned crm, uint64_t& v);
+    uint32_t walkShort(Cpu& c, uint32_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level);
+    uint32_t walkLong(Cpu& c, uint32_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level);
+    uint32_t walk32(Cpu& c, uint32_t va, uint64_t& pa, uint8_t& perm, bool& global, unsigned& level);
+    static uint32_t permFault32(const Cpu& c, const Cpu::Tlb& e) {  // a permission fault's status
+        if (c.ttbcr >> 31) return F_PERM + e.level;
+        return 0x1000u | (uint32_t)e.dom << 8 | (e.level == 1 ? 0x0du : 0x0fu);
+    }
+    void fwCall32(Cpu& c) { firmware(c); for (unsigned k = 0; k < 4; k++) c.x[k] = (uint32_t)c.x[k]; }
+    void ldst32(Cpu& c, bool load, unsigned n, bool sgn, unsigned rn, unsigned rt, uint32_t off, bool p, bool u, bool wb, uint32_t pc);
+    uint32_t cpsr32(const Cpu& c);
+    uint32_t r32(const Cpu& c, unsigned n);
+    bool cond32(const Cpu& c, unsigned cd);
+    void branchTo(Cpu& c, uint32_t a);
+    void bxTo(Cpu& c, uint32_t a);
+    void setR(Cpu& c, unsigned n, uint32_t v);
+    void nz32(Cpu& c, uint32_t r);
+    uint32_t add32(Cpu& c, uint32_t a, uint32_t b, unsigned cin, bool s);
+    bool ld32(Cpu& c, uint32_t va, unsigned n, uint32_t& v);
+    bool st32(Cpu& c, uint32_t va, unsigned n, uint32_t v);
+    bool fetch32(Cpu& c, uint32_t va, unsigned n, uint32_t& v);
+    void undef32(Cpu& c, uint32_t pc);
+    void step32(Cpu& c);
+    void execA32(Cpu& c, uint32_t i, uint32_t pc);
+    void dataProc32(Cpu& c, unsigned op, bool s, unsigned rd, uint32_t a, uint32_t b, bool co, uint32_t pc);
+    void a32Ldm(Cpu& c, uint32_t i, uint32_t pc);
+    void ldm32(Cpu& c, bool load, unsigned rn, uint32_t list, bool before, bool up, bool wb, uint32_t pc);
+    void a32ExtraLdSt(Cpu& c, uint32_t i, uint32_t pc);
+    void ldrd32(Cpu& c, bool load, uint32_t a, unsigned rt, unsigned rt2, uint32_t pc);
+    void a32Exclusive(Cpu& c, uint32_t i, uint32_t pc);
+    void excl32Load(Cpu& c, uint32_t a, unsigned n, unsigned rt, unsigned rt2, bool excl, uint32_t pc);
+    void excl32Store(Cpu& c, uint32_t a, unsigned n, unsigned rd, unsigned rt, unsigned rt2, bool excl, uint32_t pc);
+    void a32Multiply(Cpu& c, uint32_t i, uint32_t pc);
+    void a32HalfMul(Cpu& c, uint32_t i, uint32_t pc);
+    void halfMul32(Cpu& c, unsigned op, bool nh, bool mh, unsigned rd, unsigned rn, unsigned rm, unsigned ra, uint32_t pc);
+    void a32Misc(Cpu& c, uint32_t i, uint32_t pc);
+    void a32MsrApsr(Cpu& c, unsigned mask, uint32_t v);
+    void a32Hint(Cpu& c, unsigned h, uint32_t pc);
+    void a32Uncond(Cpu& c, uint32_t i, uint32_t pc);
+    void a32Media(Cpu& c, uint32_t i, uint32_t pc);
+    void parallel32(Cpu& c, unsigned op1, unsigned op2, unsigned rd, unsigned rn, unsigned rm, uint32_t pc, bool uns);
+    void pkh32(Cpu& c, bool tb, unsigned rd, unsigned rn, unsigned rm, unsigned sh);
+    void sat32(Cpu& c, bool uns, unsigned rd, unsigned satImm, unsigned rm, unsigned type, unsigned imm5);
+    void sat16(Cpu& c, bool uns, unsigned rd, unsigned satImm, unsigned rm);
+    void extend32(Cpu& c, unsigned op, unsigned rd, unsigned rn, unsigned rm, unsigned rot);
+    void sel32(Cpu& c, unsigned rd, unsigned rn, unsigned rm);
+    void usad32(Cpu& c, unsigned rd, unsigned rm, unsigned rn, unsigned ra);
+    void bfx32(Cpu& c, bool sg, unsigned rd, unsigned rn, unsigned lsb, unsigned widthm1);
+    void bfi32(Cpu& c, unsigned rd, int rn, unsigned lsb, unsigned msb);
+    void mulMedia32(Cpu& c, unsigned op1, unsigned op2, unsigned rd, unsigned ra, unsigned rm, unsigned rn, uint32_t pc);
+    void a32Coproc(Cpu& c, uint32_t i, uint32_t pc, bool uncond);
+    void cp15(Cpu& c, bool l, unsigned opc1, unsigned crn, unsigned crm, unsigned opc2, unsigned rt, uint32_t pc);
+    void cp15d(Cpu& c, bool l, unsigned opc1, unsigned crm, unsigned rt, unsigned rt2, uint32_t pc);
+    void execT16(Cpu& c, uint32_t i, uint32_t pc, bool inIt);
+    void execT32(Cpu& c, uint32_t i, uint32_t pc, bool inIt);
+    void t32DataProc(Cpu& c, unsigned op, bool s, unsigned rd, unsigned rn, uint32_t b, bool co, uint32_t pc, bool imm, uint32_t i);
+    void t32PlainImm(Cpu& c, uint32_t i, uint32_t pc);
+    void usat16t(Cpu& c, unsigned rd, unsigned satImm, unsigned rn);
+    void t32BranchMisc(Cpu& c, uint32_t i, uint32_t pc);
+    void t32DualExcl(Cpu& c, uint32_t i, uint32_t pc);
+    void t32Store(Cpu& c, uint32_t i, uint32_t pc);
+    void t32Load(Cpu& c, uint32_t i, uint32_t pc, unsigned n);
+    void t32DataReg(Cpu& c, uint32_t i, uint32_t pc);
+    void t32Mul(Cpu& c, uint32_t i, uint32_t pc);
+    void t32LongMul(Cpu& c, uint32_t i, uint32_t pc);
+    uint32_t crc32Step(uint32_t acc, uint32_t v, unsigned n, bool castagnoli);
+    void t32Coproc(Cpu& c, uint32_t i, uint32_t pc);
+    uint32_t fpscr(const Cpu& c);
+    void setFpscr(Cpu& c, uint32_t v);
+    bool fp32Allowed(Cpu& c, uint32_t pc);
+    void vfp32(Cpu& c, uint32_t i, uint32_t pc);
+    void advSimd32(Cpu& c, uint32_t i, uint32_t pc, bool t32);
+    void simd3same(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned n, unsigned m, bool q);
+    void simd3diff(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned n, unsigned m);
+    void simdScalar(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned n, unsigned m);
+    void simdImm32(Cpu& c, uint32_t i, uint32_t pc, unsigned d, bool q);
+    void simdShift(Cpu& c, uint32_t i, uint32_t pc, unsigned U, unsigned d, unsigned m, bool q);
+    void simd2misc(Cpu& c, uint32_t i, uint32_t pc, unsigned d, unsigned m, bool q);
+    void advSimdLdSt32(Cpu& c, uint32_t i, uint32_t pc);
 };
 
 inline void Machine::exec(Cpu& c, uint32_t i, uint64_t pc) {
     c.curPc = pc;
+    if (core_ && v80Undef(i)) { undefined(c, i, pc); return; }
     if ((c.svcr & 1) && !(c.smcr >> 31) && streamingTrap(c, i, pc)) return;  // streaming mode without FA64
     switch ((i >> 25) & 0xf) {
         case 0x8: case 0x9: dpImm(c, i, pc); break;
@@ -993,6 +1283,21 @@ inline void Machine::branchSys(Cpu& c, uint32_t i, uint64_t pc) {
             const uint64_t s = c.spsr;
             if (op3 != 2 && op3 != 3) t = c.elr;
             const unsigned m = (unsigned)s & 0x1f;
+            if (m == 0x10 && core_) {  // to AArch32 EL0 (User)
+                clearMonitor(c);
+                c.el = 0;
+                c.a32 = true;
+                c.thumb = s >> 5 & 1;
+                c.nzcv = (uint32_t)s & 0xf0000000u;
+                c.qflag = s >> 27 & 1;
+                c.ge = (uint8_t)(s >> 16 & 15);
+                c.itState = (uint8_t)(((s >> 10) & 0x3f) << 2 | ((s >> 25) & 3));
+                c.daif = (uint32_t)s & 0x1c0;
+                c.btype = 0;
+                for (unsigned k = 0; k < 15; k++) c.x[k] = (uint32_t)c.x[k];
+                c.pc = (uint32_t)t & (c.thumb ? ~1u : ~3u);
+                return;
+            }
             if ((m & 0x10) || (m >> 2) > 1 || (m & 2) || ((m >> 2) == 0 && (m & 1))) {
                 // an illegal return: stay at EL1 with PSTATE.IL (taken at the next instruction)
                 c.pc = t;
@@ -1203,6 +1508,9 @@ inline void Machine::dpReg(Cpu& c, uint32_t i, uint64_t pc) {
 
 #include "a64ldst.inc"
 #include "a64sys.inc"
+#include "a32.inc"
+#include "a32simd.inc"
+#include "a32sys.inc"
 #include "a64simd.inc"
 #include "a64sve.inc"
 #include "a64svefp.inc"

@@ -555,8 +555,12 @@ public:
              "}\n"
              "static inline Val DSL(const Val& a, const Val& i, int w, bool down) {\n"
              "    if (shiftUnknown(i)) return allx(w);\n"
-             "    int64_t s = v_to_i64(i);\n"
-             "    return v_dynslice(a, down ? s - w + 1 : s, w);\n"
+             "    return v_dynslice(a, dynPartStart(v_to_i64(i), w, down), w);\n"
+             "}\n"
+             "// bits off to off + n - 1 of the w-bit part at i, without making the part.\n"
+             "static inline Val DSLF(const Val& a, const Val& i, int w, bool down, int off, int n) {\n"
+             "    if (shiftUnknown(i)) return allx(n);\n"
+             "    return v_dynslice(a, dynPartStart(v_to_i64(i), w, down, off), n);\n"
              "}\n"
              "static inline bool BIT(const Val& iv, int vlo, int pw, bool pdown, int w, int& hi, int& lo, Val& val) {\n"
              "    if (iv.x) return false;\n"
@@ -1080,6 +1084,10 @@ public:
               << [] { std::string l; for (auto& p : compileDpiLibs()) l += "    cdpiLibs().push_back(" + quote(p) + ");\n"; return l; }();
         else
         o << "int main(int argc, char** argv) {\n"
+             // As msim's own main: the frame pools and their statics are gone
+             // when the kernel destroys the processes still waiting at exit
+             // (a recursive function's frame in an always: a crash after $finish).
+             "    std::atexit([] { g_framesDead = true; });\n"
              "    uint64_t maxTime = ~0ULL;\n"
              "    const char* covOut = nullptr;\n"
              "    const char* runState = nullptr;\n"
@@ -1353,7 +1361,12 @@ public:
                 o << "    {\n" << intTable("AXS", actExt_) << "        for (int k = 0; k < " << actExt_.size()
                   << "; k++) S.addComb(actExt, (const void*)(intptr_t)AXS[k], {AXS[k]});\n    }\n";
             o << "    S.fastComb = (int)S.combs.size();\n    {\n" << intTable("CAI", ins)
-              << "        S.addComb(combAll, nullptr, std::vector<int>(CAI, CAI + " << ins.size() << "));\n    }\n";
+              << "        S.addComb(combAll, nullptr, std::vector<int>(CAI, CAI + " << ins.size() << "));\n"
+                 // The pass holds many processes: one that writes a default
+                 // and then its value must not wake a reader in between (the
+                 // reader may write what another part of the pass reads: a
+                 // cycle through the pass that no process of the design has).
+                 "        S.combs.back().onCycle = true;\n    }\n";
         }
         if (!evDT_.empty()) {   // shareEv: each process's distances
             std::vector<int> v(evDT_.begin(), evDT_.end());
@@ -2132,6 +2145,15 @@ private:
                 if (a->op == Op::Ref && !a->at && !isRel(a->sig) && !isPriv(a->sig) && a->sig >= 0 && (size_t)a->sig < sigW_.size() &&
                     sigW_[a->sig] > 64 && e->lo >= 0 && e->hi >= e->lo && e->hi < sigW_[a->sig] && e->hi - e->lo < 64 && !noSliceOf_)
                     return "sliceOf(S.sigs[" + std::to_string(a->sig) + "].val, " + std::to_string(e->hi) + ", " + std::to_string(e->lo) + ")";
+                // A field of a part chosen at run time, x[i +: W][hi:lo]: one
+                // narrow slice of x at i + lo, not the W-bit part first.
+                if (a->op == Op::DynSlice && e->lo >= 0 && e->hi >= e->lo && e->hi < a->hi && !noSliceOf_) {
+                    const E& b = a->kids.at(0);
+                    std::string base = (b->op == Op::Ref && !b->at && !isRel(b->sig) && !isPriv(b->sig) && b->sig >= 0)
+                                           ? "S.sigs[" + std::to_string(b->sig) + "].val" : ex(b);
+                    return "DSLF(" + base + ", " + ex(a->kids.at(1)) + ", " + std::to_string(a->hi) + ", " + (a->lo ? "true" : "false") +
+                           ", " + std::to_string(e->lo) + ", " + std::to_string(e->hi - e->lo + 1) + ")";
+                }
                 return "v_slice(" + k(0) + ", " + std::to_string(e->hi) + ", " + std::to_string(e->lo) + ")";
             }
             case Op::Index: return f2("v_index");
@@ -2799,6 +2821,40 @@ private:
                     fxXg_.push_back(l1 != l0 ? lx(l0) + " | " + lx(l1) : lx(l0));
                     fi = {w, false};
                     return true;
+                }
+                // A constant part of a run-time up-select of a wide signal in
+                // S.sigs (v[i*397 +: 397][201:186], a field of one struct of a
+                // packed array picked at run time): those bits read in place,
+                // not a copy of the whole vector and then of the struct.
+                if (r && r->op == Op::DynSlice && !r->lo && r->kids.size() == 2 && e->lo >= 0 && w >= 1 && w <= 64 && e->hi < r->hi &&
+                    !std::getenv("MSIM_NOWIDEBITS")) {
+                    const Expr* c = r.get();
+                    int cw = r->hi;
+                    std::string off = "0";
+                    std::vector<std::string> oor;
+                    bool ok = true;
+                    while (ok && c->op == Op::DynSlice && !c->lo && c->kids.size() == 2) {
+                        std::string I;
+                        FastInfo fi_{};
+                        if (!fx(c->kids[1], I, fi_, refs)) { ok = false; break; }
+                        const Expr* b = c->kids[0].get();
+                        int bw = b->op == Op::DynSlice && !b->lo ? b->hi
+                               : b->op == Op::Ref && !b->at && b->sig >= 0 && b->sig < (int)sigW_.size() ? sigW_[b->sig] : -1;
+                        if (bw < cw) { ok = false; break; }
+                        oor.push_back("(uint64_t)(" + I + ") > " + std::to_string(bw - cw));
+                        off = "(" + off + " + (uint64_t)(" + I + "))";
+                        cw = bw;
+                        c = b;
+                    }
+                    if (ok && c->op == Op::Ref && !c->at && !isRel(c->sig) && !isPriv(c->sig) && sigW_[c->sig] > 64) {
+                        const std::string val = "S.sigs[" + std::to_string(c->sig) + "].val";
+                        off = "(" + off + " + " + std::to_string(e->lo) + ")";
+                        for (auto& q : oor) fxOor_.push_back(q);
+                        fxOor_.push_back("bitsXZ(" + val + ", " + off + ", " + std::to_string(w) + ")");
+                        out = "bitsV(" + val + ", " + off + ", " + std::to_string(w) + ")";
+                        fi = {w, false};
+                        return true;
+                    }
                 }
                 // Up to 64 bits of an element of an array of wide elements in
                 // S.sigs (a[i][hi:lo]): from the element's limbs in place, not a
@@ -7026,13 +7082,22 @@ private:
                         unitConds.back().push_back(in.e);
                         std::string g, u, sl;
                         // A known condition is a plain test; the Val and truth() only when a bit is unknown.
+                        // A run-time select that may fall outside its vector is
+                        // allowed: both forms below test the guard for it.
+                        const bool dk = dynOk_;
+                        dynOk_ = true;
                         bool sp = split(in.e, g, u, sl);
+                        dynOk_ = dk;
+                        const bool oor = sp && !fxOor_.empty();
                         std::string slow4 = jmpIfNot(in, sp ? sl : fast(in.e), "goto " + L4(in.target) + ";", in.xt == Instr::NOX ? "" : "goto " + L4(in.xt) + ";");
                         if (sp && g.empty()) c4 += L4(pc) + ": if (!(" + u + ")) goto " + L4(in.target) + ";\n";
                         else if (sp) c4 += L4(pc) + ": if (__builtin_expect(" + g + ", 1)) { if (!(" + u + ")) goto " + L4(in.target) + "; } else {" + slow4 + " }\n";
                         else c4 += L4(pc) + ":" + slow4;
-                        // Every signal read is known here (twoNow, and no bail so far).
-                        if (sp) c2 += pre2 + " if (!(" + u + ")) goto " + L2(in.target) + ";\n";
+                        // Every signal read is known here (twoNow, and no bail so far);
+                        // a select out of its vector still takes the Val form.
+                        if (oor) c2 += pre2 + " if (__builtin_expect(" + g + ", 1)) { if (!(" + u + ")) goto " + L2(in.target) + "; } else {" +
+                                       jmpIfNot(in, sl, "goto " + L2(in.target) + ";", in.xt == Instr::NOX ? "" : "goto " + L2(in.xt) + ";") + " }\n";
+                        else if (sp) c2 += pre2 + " if (!(" + u + ")) goto " + L2(in.target) + ";\n";
                         else c2 += pre2 + jmpIfNot(in, sl, "goto " + L2(in.target) + ";", in.xt == Instr::NOX ? "" : "goto " + L2(in.xt) + ";");
                         return true;
                     }

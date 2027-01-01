@@ -1495,9 +1495,30 @@ struct Tool {
         }
         const Symbol* s = find(base);
         if (!s) return false;
+        // The trace visits the fan-in cone one signal at a time; read the
+        // cone's waves in one pass over the file first (a lazy VCD would
+        // otherwise be scanned once per signal).
+        std::set<const Symbol*> cone;
+        coneOf(s, depth + 1, cone);
+        std::vector<std::string> names;
+        for (const Symbol* c : cone) names.push_back(path(*c));
+        if (!elem.empty()) names.push_back(path(*s) + elem);
+        vcd.fetch(names);
         Seen seen;
         active(s, at ? *at : vcd.end, depth, 0, seen, elem);
         return true;
+    }
+    // Every signal of the static fan-in cone of s, `depth` levels deep: the
+    // signals each driver reads, and those its conditions read.
+    void coneOf(const Symbol* s, int depth, std::set<const Symbol*>& out) {
+        if (!out.insert(s).second || depth <= 0) return;
+        auto it = db.driversOf.find(s);
+        if (it == db.driversOf.end()) return;
+        for (int i : it->second) {
+            const Driver& d = db.drivers[i];
+            for (const Symbol* r : d.reads) coneOf(r, depth - 1, out);
+            for (const Symbol* c : d.creads) coneOf(c, depth - 1, out);
+        }
     }
 
     // ------------------------------------------------------------ database
@@ -2478,6 +2499,36 @@ struct Tool {
                ",\"text\":" + js(text(d)) + ",\"kind\":" + js(label(d)) + ",\"when\":" + js(when(d)) +
                ",\"target\":" + js(path(*d.target)) + "}";
     }
+    // A script file is known in full before it runs: read the waves its
+    // value / changes / active lines ask for in one pass over the file,
+    // not one pass per line (a lazy VCD).
+    void prefetchScript(const std::string& text) {
+        if (!haveVcd) return;
+        std::istringstream in(text);
+        std::set<const Symbol*> cone;
+        std::vector<std::string> names;
+        for (std::string ln; std::getline(in, ln);) {
+            std::istringstream is(ln);
+            std::string c, n;
+            if (!(is >> c >> n)) continue;
+            if (c == "value" || c == "changes") {
+                if (db.byPath.count(n)) {
+                    if (const Symbol* s = find(n)) names.push_back(path(*s));
+                } else if (const std::string* o = findObj(n)) names.push_back(*o);
+            } else if (c == "active") {
+                uint64_t t; int depth = 3;
+                if (is >> t) is >> depth;
+                std::string base = n, elem;
+                if (size_t b = n.find('['); b != std::string::npos) base = n.substr(0, b), elem = n.substr(b);
+                if (const Symbol* s = db.byPath.count(base) ? find(base) : nullptr) {
+                    coneOf(s, depth + 1, cone);
+                    if (!elem.empty()) names.push_back(path(*s) + elem);
+                }
+            }
+        }
+        for (const Symbol* c : cone) names.push_back(path(*c));
+        if (!names.empty()) vcd.fetch(names);
+    }
     int script(std::istream& in, std::ostream& out) {
         int bad = 0;
         std::string ln;
@@ -3127,9 +3178,12 @@ int main(int argc, char** argv) {
     if (!scriptPath.empty()) {
         if (scriptPath == "-") ok &= tool.script(std::cin, std::cout) == 0;
         else {
-            std::ifstream is(scriptPath);
-            if (!is) { std::cerr << "mdebug: cannot read " << scriptPath << "\n"; return 2; }
-            ok &= tool.script(is, std::cout) == 0;
+            std::ifstream f(scriptPath);
+            if (!f) { std::cerr << "mdebug: cannot read " << scriptPath << "\n"; return 2; }
+            std::stringstream text;
+            text << f.rdbuf();
+            tool.prefetchScript(text.str());
+            ok &= tool.script(text, std::cout) == 0;
         }
     }
     if (!jsonPath.empty()) {

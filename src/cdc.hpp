@@ -533,26 +533,33 @@ struct Model {
             const Comb* n = combOf(c);
             if (!n) return c;
             Sym next = n->sole();
-            int free = next ? 1 : 0;
-            Sym found = nullptr;
-            if (!next)
+            if (!next) {
+                // The sources that are clocks: one that clocks flops itself,
+                // or one that buffers lead back to a free signal (no logic
+                // drives it). clk & en_latch is clk, whether clk is free or
+                // comes out of a clock mux; a scan or test clock (behind a DFT
+                // mux) is not the functional clock. Two clocks (a clock mux)
+                // make a clock of their own: stop here.
+                Sym ckRoot = nullptr;
+                int clocks = 0;
                 for (const Edge& e : n->src) {
-                    // A source that buffers lead back to a free signal; a
-                    // scan or test clock (behind a DFT mux) is not the
-                    // functional clock.
                     Sym r = depth < 6 ? clockRoot(e.sym, depth + 1) : e.sym;
+                    if (testSignal(r)) continue;
                     const Comb* sc = combOf(r);
-                    if (flopIx.count(r) || (sc && !sc->src.empty()) || testSignal(r)) continue;
-                    if (next && found == r) continue;  // clk and ~clk behind a scan bypass mux
-                    next = e.sym;
-                    found = r;
-                    free++;
+                    bool free = !flopIx.count(r) && !(sc && !sc->src.empty());
+                    if (!free && !clockNets.count(canonOf(e.sym)) && !clockNets.count(r)) continue;
+                    if (clocks && r == ckRoot) continue;  // clk and ~clk behind a scan bypass mux
+                    next = e.sym, ckRoot = r, clocks++;
                 }
-            if (free != 1) return c;
+                if (clocks != 1) return c;
+            }
             c = next;
         }
         return c;
     }
+    // The nets that clock some flop (markClocks fills it).
+    std::unordered_set<Sym> clockNets;
+    Sym canonOf(Sym s) const { return const_cast<Join&>(join).find(s); }
     Sym domainOf(Sym clk) const {
         Sym r = clockRoot(clk);
         auto g = group.find(r);
@@ -678,7 +685,15 @@ struct Model {
                         c.src.end());
         }
     }
+    // Before anything asks for a clock's root (-clock-group, the domains).
+    void markClocks() {
+        clockNets.clear();
+        for (Flop& f : flops)
+            if (f.clkSym) clockNets.insert(canon(f.clkSym));
+    }
     void finish() {
+        // Many flops share one clock net: find its domain once.
+        std::unordered_map<Sym, Sym> domOf;
         for (Flop& f : flops) {
             seal(f.arst);
             auto drop = [&](SymSet& v) {
@@ -687,7 +702,11 @@ struct Model {
             };
             drop(f.data);
             drop(f.ctrl);
-            if (f.clkSym) f.dom = domainOf(canon(f.clkSym));
+            if (f.clkSym) {
+                Sym c = canon(f.clkSym);
+                auto it = domOf.find(c);
+                f.dom = it != domOf.end() ? it->second : domOf[c] = domainOf(c);
+            }
             if (f.from && has(f.arst, f.from)) f.plain = false;
             if (sdc.on && f.dom && !sdc.of.count(f.dom)) sdc.of[f.dom] = clocksReaching(f.dom);
         }
@@ -1454,43 +1473,146 @@ struct Gather : ASTVisitor<Gather> {
 // logic. One Tracer per thread: the memo is private, the model is read only.
 struct Tracer {
     const Model& m;
-    std::unordered_map<Sym, std::vector<Root>> memo;
-    std::unordered_set<Sym> open;
+    // Shared, read-only lists: a buffer, a wire and every signal of a loop
+    // point at one list instead of copying it.
+    using List = std::shared_ptr<const std::vector<Root>>;
+    std::unordered_map<Sym, List> memo;
+    // Tarjan's strongly connected components over the combinational graph:
+    // every signal of a loop gets the same roots, whichever signal the walk
+    // entered the loop from, so the answer does not depend on which flops a
+    // thread traced first (with a plain "stop at a signal already open" the
+    // signals of a loop kept whatever part of it was seen on the way in, and
+    // the findings changed with -threads).
+    std::unordered_map<Sym, std::pair<int, int>> num;   // index, lowlink; on the stack while present
+    std::vector<Sym> stack;
+    int counter = 0;
 
     explicit Tracer(const Model& mm) : m(mm) {}
 
-    static void merge(std::vector<Root>& into, const std::vector<Root>& from, bool logic) {
-        for (Root r : from) {
-            r.logic = r.logic || logic;
-            into.push_back(r);
+    // The union of sorted, unique lists (by symbol; logic if any copy is),
+    // each marked logic when its flag is set. Merged in pairs, a tree of
+    // linear merges: no sort.
+    static std::vector<Root> unite(std::vector<std::pair<const std::vector<Root>*, bool>> in) {
+        auto two = [](const std::vector<Root>& a, bool la, const std::vector<Root>& b, bool lb) {
+            std::vector<Root> o;
+            o.reserve(a.size() + b.size());
+            size_t i = 0, j = 0;
+            while (i < a.size() || j < b.size()) {
+                if (j == b.size() || (i < a.size() && a[i].sym < b[j].sym)) {
+                    o.push_back({a[i].sym, a[i].logic || la});
+                    i++;
+                } else if (i == a.size() || b[j].sym < a[i].sym) {
+                    o.push_back({b[j].sym, b[j].logic || lb});
+                    j++;
+                } else {
+                    o.push_back({a[i].sym, a[i].logic || la || b[j].logic || lb});
+                    i++, j++;
+                }
+            }
+            return o;
+        };
+        if (in.empty()) return {};
+        std::vector<std::vector<Root>> own;   // merged lists, kept alive
+        own.reserve(in.size());
+        while (in.size() > 1) {
+            std::vector<std::pair<const std::vector<Root>*, bool>> next;
+            for (size_t k = 0; k + 1 < in.size(); k += 2) {
+                own.push_back(two(*in[k].first, in[k].second, *in[k + 1].first, in[k + 1].second));
+                next.push_back({&own.back(), false});
+            }
+            if (in.size() % 2) next.push_back(in.back());
+            in = std::move(next);
         }
+        if (!own.empty() && in[0].first == &own.back() && !in[0].second) return std::move(own.back());
+        std::vector<Root> o = *in[0].first;
+        if (in[0].second)
+            for (Root& r : o) r.logic = true;
+        return o;
     }
-    static void tidy(std::vector<Root>& v) {
-        std::sort(v.begin(), v.end(), [](const Root& a, const Root& b) {
-            return a.sym != b.sym ? a.sym < b.sym : a.logic > b.logic;
-        });
-        v.erase(std::unique(v.begin(), v.end(), [](const Root& a, const Root& b) { return a.sym == b.sym; }),
-                v.end());
+
+    const Comb* combAt(Sym c) const { return m.flopIx.count(c) ? nullptr : m.combOf(c); }
+
+    void visit(Sym v) {
+        const Comb* n = combAt(v);
+        if (!n) {
+            memo[v] = std::make_shared<const std::vector<Root>>(std::vector<Root>{Root{v, false}});
+            return;
+        }
+        int me = counter++;
+        num[v] = {me, me};
+        stack.push_back(v);
+        int low = me;
+        for (const Edge& e : n->src) {
+            if (memo.count(e.sym)) continue;
+            auto it = num.find(e.sym);
+            if (it == num.end()) {
+                visit(e.sym);
+                auto w = num.find(e.sym);
+                if (w != num.end()) low = std::min(low, w->second.second);
+            } else {
+                low = std::min(low, it->second.first);
+            }
+        }
+        num[v].second = low;
+        if (low != me) return;
+        // v is the root of a component: pop it.
+        std::vector<Sym> comp;
+        while (true) {
+            Sym u = stack.back();
+            stack.pop_back();
+            comp.push_back(u);
+            if (u == v) break;
+        }
+        // What leaves the component, and whether a path inside it passes logic
+        // (a path may go round the loop, so one logic edge inside reaches all).
+        bool loopLogic = false, loop = comp.size() > 1;
+        std::unordered_set<Sym> in;
+        if (loop) in.insert(comp.begin(), comp.end());
+        auto inside = [&](Sym s) { return loop ? in.count(s) > 0 : s == v; };
+        std::vector<const Edge*> outs;
+        for (Sym u : comp)
+            for (const Edge& e : combAt(u)->src) {
+                if (inside(e.sym)) {
+                    loop = true;
+                    loopLogic = loopLogic || e.logic;
+                } else {
+                    outs.push_back(&e);
+                }
+            }
+        List res;
+        if (outs.size() == 1 && !(loop && loopLogic)) {
+            // One way out: the same list, unless the edge marks it logic.
+            const List& src = memo.find(outs[0]->sym)->second;
+            bool same = !outs[0]->logic;
+            if (!same) {
+                same = true;
+                for (const Root& r : *src) same = same && r.logic;
+            }
+            if (same) res = src;
+        }
+        if (!res) {
+            std::vector<std::pair<const std::vector<Root>*, bool>> in;
+            for (const Edge* e : outs) in.push_back({memo.find(e->sym)->second.get(), e->logic || (loop && loopLogic)});
+            std::vector<Root> out = unite(std::move(in));
+            res = std::make_shared<const std::vector<Root>>(std::move(out));
+        }
+        for (Sym u : comp) {
+            num.erase(u);
+            memo[u] = res;
+        }
     }
 
     const std::vector<Root>& roots(Sym c) {
-        static const std::vector<Root> none;
         auto it = memo.find(c);
-        if (it != memo.end()) return it->second;
-        const Comb* n = m.flopIx.count(c) ? nullptr : m.combOf(c);
-        if (!n) return memo[c] = {Root{c, false}};
-        if (!open.insert(c).second) return none;  // a combinational loop
-        std::vector<Root> out;
-        for (const Edge& e : n->src) merge(out, roots(e.sym), e.logic);
-        open.erase(c);
-        tidy(out);
-        return memo[c] = std::move(out);
+        if (it != memo.end()) return *it->second;
+        visit(c);
+        return *memo.find(c)->second;
     }
     std::vector<Root> rootsOf(const SymSet& v) {
-        std::vector<Root> out;
-        for (Sym s : v) merge(out, roots(s), false);
-        tidy(out);
-        return out;
+        for (Sym s : v) roots(s);   // all traced first: the lists stay put after
+        std::vector<std::pair<const std::vector<Root>*, bool>> in;
+        for (Sym s : v) in.push_back({memo.find(s)->second.get(), false});
+        return unite(std::move(in));
     }
 };
 
@@ -1648,8 +1770,18 @@ struct Checker {
         // A node that is the root of a clock (as written by a flop, before
         // -clock-group joins domains).
         std::map<Sym, Sym> clockRootOf;  // root -> domain
-        for (const Flop& f : m.flops)
-            if (f.dom && f.clkSym) clockRootOf[m.clockRoot(m.canon(f.clkSym))] = f.dom;
+        std::map<Sym, SourceLocation> domLoc;  // the first flop of each domain
+        {
+            std::unordered_map<Sym, Sym> rootOf;
+            for (const Flop& f : m.flops) {
+                if (f.dom) domLoc.emplace(f.dom, f.loc);
+                if (!f.dom || !f.clkSym) continue;
+                Sym c = m.canon(f.clkSym);
+                auto it = rootOf.find(c);
+                Sym r = it != rootOf.end() ? it->second : rootOf[c] = m.clockRoot(c);
+                clockRootOf[r] = f.dom;
+            }
+        }
         // CDC007: a flop whose data or control reads a clock.
         std::map<std::pair<Sym, Sym>, std::pair<int, SourceLocation>> asData;  // (clock, reading domain)
         for (size_t i = 0; i < m.flops.size(); i++) {
@@ -1670,10 +1802,10 @@ struct Checker {
         // CDC008: a clock that is logic of another clock and of other signals
         // (a clock mux made of gates): a change of the other signals can cut
         // a pulse short.
+        Tracer tr(m);   // one memo for every clock: their cones share logic
         for (auto& [root, dom] : clockRootOf) {
             const Comb* c = m.combOf(root);
             if (!c || c->src.size() < 2) continue;
-            Tracer tr(m);
             std::vector<std::string> clocks, other;
             for (const Root& r : tr.roots(root)) {
                 if (clockRootOf.count(r.sym) || (m.sdc.on && m.sdc.at.count(r.sym))) clocks.push_back(m.name(r.sym));
@@ -1689,10 +1821,7 @@ struct Checker {
                 if (v.size() > 4) o += ", ...";
                 return o;
             };
-            SourceLocation loc;
-            for (const Flop& f : m.flops)
-                if (f.dom == dom) { loc = f.loc; break; }
-            add("CDC008", loc,
+            add("CDC008", domLoc[dom],
                 "clock '" + m.name(root) + "' of " + std::to_string(domFlops[dom]) +
                     (domFlops[dom] == 1 ? " flop" : " flops") + " is combinational logic of " + list(all) + ": changing those can glitch the clock, so use a glitch-free clock "
                     "mux or a clock-gate cell, or declare them -static if they only change in reset");
@@ -3242,6 +3371,7 @@ inline void check(Compilation& comp, Report& rep, const Options& opt) {
     lap("gather");
     m.sealCombs();
     m.nameNodes();
+    m.markClocks();
     readSdc(m, comp, opt);
     constrain(m, opt);
     m.finish();

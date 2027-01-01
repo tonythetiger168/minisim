@@ -1,0 +1,6 @@
+# mregress -compile: one build per design. one and two differ only in a
+# run-time plusarg and share a build; big has a define, so it builds its own.
+%common -sv
+one: plusarg_tb.sv +N=1 @pass=^n=1 acc=4$
+two: plusarg_tb.sv +N=2 @pass=^n=2 acc=8$
+big: plusarg_tb.sv +define+BIG +N=3 @pass=^big n=3 acc=12$

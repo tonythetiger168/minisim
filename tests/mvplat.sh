@@ -169,6 +169,8 @@ MVPLAT_NO_WTRACK=1 "$MVPLAT" "$E/smc64.elf" -q > smc.out 2>&1; rc=$?
 expect "self-modifying code, pages not watched" 0 smc.out "checks passed, all"
 "$MVPLAT" "$E/svpbmt64.elf" -q > svpbmt.out 2>&1; rc=$?
 expect "Svpbmt (PBMT, menvcfg.PBMTE) and Zalasr (load-acquire, store-release)" 0 svpbmt.out "checks passed, all"
+"$MVPLAT" "$E/hyp64.elf" -q > hyp.out 2>&1; rc=$?
+expect "H extension: two-stage translation, VS-mode, guest-page faults, HLV/HSV" 0 hyp.out "checks passed, all"
 
 "$MVPLAT" "$E/irq.elf" -input abc -q -max-cycles 20000 > part1.out 2>&1; rc=$?
 expect "-max-cycles stops with exit code 4" 4 part1.out "stopped at cycle 20000"
@@ -517,6 +519,66 @@ expect "aarch64: every SME2 encoding form decodes (about 520 forms)" 0 a64sme2co
 expect "aarch64: MTE (-mte): IRG .. SUBPS, LDG .. STZGM, DC GVA / GZVA, synchronous, asynchronous and asymmetric tag checks, TCO" 0 a64mte.out "mte: all passed"
 "$MVPLAT" "$A/mte.elf" -q > a64nomte.out 2>&1; rc=$?
 expect "aarch64: no MTE without -mte" 0 a64nomte.out "mte: not implemented"
+# -cpu a53 / a35: the instruction-level core models (Armv8.0-A ID registers,
+# own MIDR, cache geometry; later instructions UNDEFINED, hints NOPs)
+"$MVPLAT" "$A/cores.elf" -q > a64cores.out 2>&1; rc=$?
+expect "aarch64: the default processor has LSE and PAuth" 0 a64cores.out "pacia ran"
+"$MVPLAT" "$A/cores.elf" -cpu a53 -q > a64a53.out 2>&1; rc=$?
+if [ $rc = 0 ] && grep -q "midr 00000000000fa530" a64a53.out && grep -q "isar0 0000000000010000" a64a53.out \
+   && grep -q "clidr 000000000a200023" a64a53.out && grep -q "ccsidr-l1d 00000000700fe01a" a64a53.out \
+   && grep -q "ccsidr-l2 00000000703fe07a" a64a53.out && grep -q "lse undefined" a64a53.out \
+   && grep -q "pacia undefined" a64a53.out && grep -q "hints nop" a64a53.out; then ok "aarch64: -cpu a53: Armv8.0-A ID registers, caches, LSE and PAuth UNDEFINED, hints NOPs"
+else bad "aarch64: -cpu a53 (exit $rc)"; sed 's/^/      /' a64a53.out; fi
+"$MVPLAT" "$A/cores.elf" -cpu a35 -q > a64a35.out 2>&1; rc=$?
+if [ $rc = 0 ] && grep -q "midr 00000000000fa350" a64a35.out && grep -q "ccsidr-l2 00000000703fe03a" a64a35.out \
+   && grep -q "lse undefined" a64a35.out; then ok "aarch64: -cpu a35: its MIDR and a 256 KiB 8-way L2"
+else bad "aarch64: -cpu a35 (exit $rc)"; sed 's/^/      /' a64a35.out; fi
+"$MVPLAT" "$A/trap.elf" -cpu a53 -q > a64a53trap.out 2>&1; rc=$?
+expect "aarch64: -cpu a53 runs the exception tests" 0 a64a53trap.out "trap: all passed"
+"$MVPLAT" "$A/cores.elf" -cpu a99 -q > a64nocore.out 2>&1; rc=$?
+expect "aarch64: -cpu names a processor that exists" 2 a64nocore.out "no Arm processor 'a99'"
+# -cpumodel a53 / a35: the cycle models. a53t's kernels give the model's
+# rules in hundredths of a cycle per instruction (pair for indep2).
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpumodel a53 -q > a53t.out 2>&1; rc=$?
+if [ $rc = 0 ] && [ "$(tr '\n' ' ' < a53t.out)" = "indep2 100 dep 100 load 300 mul 300 div 1200 fadd 400 fmadd 800 fdiv 2200 ldst 200 a53t: done " ]; then
+  ok "a53: micro-benchmark cycle counts (dual issue, ALU, load use 3, MAC 3, SDIV 12, FP 4, FMA 8, FDIV 22, one memory pipe)"
+else bad "a53: micro-benchmarks (exit $rc)"; sed 's/^/      /' a53t.out; fi
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpumodel a35 -q > a35t.out 2>&1; rc=$?
+expect "a35: its FDIV D is 29 cycles" 0 a35t.out "fdiv 2900"
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpumodel a53,loaduse=2,fmalat=6 -q > a53s.out 2>&1; rc=$?
+expect "a53: a setting changes the timing (loaduse=2)" 0 a53s.out "load 200"
+grep -q "fmadd 600" a53s.out && ok "a53: fmalat=6" || bad "a53: fmalat=6 ignored"
+"$MVPLAT" -platform "$T/a64/timed.json" "$A/a53t.elf" -cpu a53 -q > a53f.out 2>&1; rc=$?
+expect "aarch64: without -cpumodel every instruction is one cycle" 0 a53f.out "fdiv 100"
+# The a7 (Armv7-A, 32-bit; tests/vplat/a32, built by its build.sh): the
+# privileged AArch32 state on the bare board, then the AArch32 cycle model.
+A7=$T/a32/elf
+"$MVPLAT" "$A7/a7sys.elf" -q > a7sys.out 2>&1; rc=$?
+expect "a7: modes, banked registers, exceptions, short-descriptor and LPAE translation, FPEXC" 0 a7sys.out "a7sys: all checks passed"
+"$MVPLAT" "$A7/a7sys.elf" -cpumodel a7 -q > a7sysm.out 2>&1; rc=$?
+expect "a7: the same under -cpumodel a7" 0 a7sysm.out "a7sys: all checks passed"
+"$MVPLAT" -platform "$T/a32/timed7.json" "$A7/a7t.elf" -cpumodel a7 -q > a7t.out 2>&1; rc=$?
+if [ $rc = 0 ] && [ "$(tr '\n' ' ' < a7t.out)" = "indep2 100 dep 100 load 300 mul 300 div 1200 fadd 400 fmla 800 fdiv 3200 ldst 200 tdep 100 a7t: done " ]; then
+  ok "a7: micro-benchmark cycle counts (dual issue, ALU, load use 3, MUL 3, SDIV 12, VFP 4, VMLA 8, VDIV 32, one memory pipe, T32)"
+else bad "a7: micro-benchmarks (exit $rc)"; sed 's/^/      /' a7t.out; fi
+"$MVPLAT" "$A/hello.elf" -cpu a7 -q > a7a64.out 2>&1; rc=$?
+expect "-cpu a7 refuses an AArch64 program" 2 a7a64.out "is a 32-bit (Armv7-A) processor"
+"$MVPLAT" "$A7/a7sys.elf" -cpu a53 -q > a53a32.out 2>&1; rc=$?
+expect "a 32-bit Arm program needs -cpu a7" 2 a53a32.out "runs on -cpu a7"
+for r in 1 2; do
+  "$MVPLAT" "$A/smp.elf" -harts 4 -cpumodel a53 -cpumodel-stats a53smp$r.txt -q > a53smp$r.out 2>&1; rc=$?
+  expect "a53: 4 cores, PSCI, exclusives and a spin lock through the shared L2 (run $r)" 0 a53smp$r.out "smp: all passed"
+done
+cmp -s a53smp1.txt a53smp2.txt && grep -q "snoops [1-9]" a53smp1.txt && ok "a53: the same run twice, with snoops between the cores" \
+  || bad "a53: runs differ or no coherence traffic"
+"$MVPLAT" "$A/lse.elf" -cpumodel a53 -q > a53lse.out 2>&1; rc=$?
+expect "a53: the cycle model implies -cpu a53 (LSE UNDEFINED)" 1 a53lse.out "esr 0000000002000000"
+"$MVPLAT" "$A/lse.elf" -cpumodel a53 -cpu default -q > a53lse2.out 2>&1; rc=$?
+expect "a53: -cpu default keeps the full processor under the a53 timing" 0 a53lse2.out "lse: all passed"
+"$MVPLAT" "$A/hello.elf" -cpumodel xj-e2 -q > a64xj.out 2>&1; rc=$?
+expect "aarch64: xj-e2 is a RISC-V model" 2 a64xj.out "xj-e2 is a RISC-V model"
+"$MVPLAT" "$E/hello.elf" -cpumodel a53 -q > rva53.out 2>&1; rc=$?
+expect "RISC-V: a53 is an AArch64 model" 2 rva53.out "a53 is an AArch64 model"
 # x86-64 (tests/vplat/x86, built by its build.sh): the built-in PC is chosen
 # from the ELF's machine. alu.expected is the host processor's own results.
 X=$T/x86/elf
@@ -843,6 +905,11 @@ if [ -n "${MVPLAT_ARM64_KERNEL:-}" ] && [ -n "${MVPLAT_ARM64_BUSYBOX:-}" ] && co
 " > linux-arm64.out 2>&1; rc=$?
   expect "Linux arm64 and a BusyBox shell on 2 AArch64 processors" 0 linux-arm64.out "shell on aarch64, 2 harts"
   grep -q "^arm 42" linux-arm64.out && ok "the arm64 shell runs what is typed" || { bad "the arm64 shell"; sed 's/^/      /' linux-arm64.out | tail -20; }
+  "$MVPLAT" -kernel "$MVPLAT_ARM64_KERNEL" -initrd bb64.cpio -append "console=ttyAMA0 rdinit=/init quiet" -harts 2 -cpu a53 -q \
+    -input "grep -m1 Features /proc/cpuinfo; grep -m1 'CPU part' /proc/cpuinfo; poweroff -f
+" > linux-a53.out 2>&1; rc=$?
+  expect "Linux arm64 on -cpu a53 sees an Armv8.0 processor" 0 linux-a53.out "Features.*: fp asimd evtstrm crc32 cpuid"
+  grep -q "CPU part.*0xa53" linux-a53.out && ok "Linux arm64: -cpu a53's CPU part" || bad "Linux arm64: -cpu a53's CPU part"
   "$MVPLAT" -kernel "$MVPLAT_ARM64_KERNEL" -initrd bb64.cpio -append "console=ttyAMA0 rdinit=/init quiet" -harts 4 -mt -q \
     -input "echo mt \$((6*7)); poweroff -f
 " > linux-arm64-mt.out 2>&1; rc=$?
@@ -865,6 +932,64 @@ if [ -n "${MVPLAT_ARM64_KERNEL:-}" ] && [ -n "${MVPLAT_ARM64_BUSYBOX:-}" ] && co
 " > linux-arm64-pcie.out 2>&1; rc=$?
   expect "arm64: virtio-blk behind the PCIe host (2 processors)" 0 linux-arm64-pcie.out "^MVPLATDISK"
   grep -q "0000:00:01.0  0000:00:02.0" linux-arm64-pcie.out && ok "arm64: both PCIe devices enumerated" || bad "arm64: PCIe enumeration"
+  # AArch32 at EL0 on the a53 and a35: Ubuntu's armhf BusyBox (32-bit A32 / T32 with VFP and
+  # Advanced SIMD) under the arm64 kernel; then random A32 and T32 blocks against qemu-arm
+  BB32=${MVPLAT_ARM32_BUSYBOX:-$(dirname "$MVPLAT_ARM64_BUSYBOX")/busybox-armhf}
+  if [ -f "$BB32" ]; then
+    python3 "$T/mkcpio.py" bb32.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt "f:bin/busybox:$MVPLAT_ARM64_BUSYBOX" \
+      "f:bin/busybox32:$BB32" "f:init:$T/busybox_init.sh"
+    for core in a53 a35; do
+      "$MVPLAT" -kernel "$MVPLAT_ARM64_KERNEL" -initrd bb32.cpio -append "console=ttyAMA0 rdinit=/init quiet" -cpu $core -q \
+        -input "busybox32 sh -c 'echo a32 \$((6*7))'; busybox32 linux32 busybox32 uname -m; busybox32 linux32 busybox32 grep -m1 Features /proc/cpuinfo; busybox32 md5sum /bin/busybox; busybox md5sum /bin/busybox; busybox32 awk 'BEGIN { printf \"%.4f\\n\", 2/3 }'; busybox32 sh -c 'kill -SEGV \$\$'; echo rc=\$?; poweroff -f
+" > linux-a32-$core.out 2>&1; rc=$?
+      expect "arm64 Linux runs 32-bit (armhf) BusyBox on -cpu $core" 0 linux-a32-$core.out "^a32 42"
+      grep -q "^armv8l" linux-a32-$core.out && grep -q "Features.*half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt" linux-a32-$core.out &&
+        [ "$(grep -c "  /bin/busybox" linux-a32-$core.out)" = 2 ] && [ "$(grep "  /bin/busybox" linux-a32-$core.out | cut -d' ' -f1 | sort -u | wc -l)" = 1 ] &&
+        grep -q "^0.6667" linux-a32-$core.out && grep -q "^rc=139" linux-a32-$core.out &&
+        ok "AArch32 EL0 on $core: compat hwcaps, md5sum, floating point, a signal" || { bad "AArch32 EL0 on $core"; tail -20 linux-a32-$core.out | sed 's/^/      /'; }
+    done
+    QEMU_A32=$(command -v qemu-arm || true)
+    if [ -n "$QEMU_A32" ] && command -v clang > /dev/null 2>&1 && command -v ld.lld > /dev/null 2>&1; then
+      for m in arm thumb; do
+        if bash "$T/a32/difftest32.sh" "$MVPLAT" "$QEMU_A32" "$MVPLAT_ARM64_KERNEL" "$MVPLAT_ARM64_BUSYBOX" difftest32 3 400 24 $m > difftest32-$m.out 2>&1; then
+          ok "aarch32: 400 random $m blocks match qemu-arm"
+        else bad "aarch32: random $m blocks differ from qemu-arm"; tail -30 difftest32-$m.out | sed 's/^/      /'; fi
+      done
+    else
+      echo "skip  aarch32 random blocks: needs qemu-arm, clang and ld.lld"
+    fi
+  else
+    echo "skip  AArch32 EL0: no $BB32 (tests/vplat/get-linux-arm64.sh fetches it)"
+  fi
+  # The a7: Ubuntu's armhf kernel (its zImage) and BusyBox, 2 processors, then 4 on host
+  # threads; random A32 and T32 blocks (Armv7-A only) against qemu-arm -cpu cortex-a7
+  ZI=${MVPLAT_ARM32_KERNEL:-$(dirname "$MVPLAT_ARM64_BUSYBOX")/zImage-armhf}
+  if [ -f "$ZI" ] && [ -f "$BB32" ]; then
+    python3 "$T/mkcpio.py" bb7.cpio d:dev c:dev/console:5:1 c:dev/null:1:3 d:bin d:mnt "f:bin/busybox:$BB32" "f:init:$T/busybox_init.sh"
+    "$MVPLAT" -kernel "$ZI" -initrd bb7.cpio -append "console=ttyAMA0 rdinit=/init quiet" -harts 2 -q -max-cycles 30000000000 \
+      -input "echo a7 \$((6*7)); uname -m; grep -m2 -e Features -e 'CPU part' /proc/cpuinfo; busybox awk 'BEGIN { printf \"%.4f\\n\", 2/3 }'; busybox md5sum /bin/busybox; busybox sh -c 'kill -SEGV \$\$'; echo rc=\$?; poweroff -f
+" > linux-a7.out 2>&1; rc=$?
+    expect "a7: Ubuntu's 32-bit ARM kernel boots to a BusyBox shell (2 processors)" 0 linux-a7.out "^a7 42"
+    grep -q "^armv7l" linux-a7.out && grep -q "Features.*half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae" linux-a7.out &&
+      ! grep -q "Features.*crc32" linux-a7.out && grep -q "CPU part.*0xa07" linux-a7.out && grep -q "^0.6667" linux-a7.out &&
+      grep -q "^$(md5sum < "$BB32" | cut -d' ' -f1)  /bin/busybox" linux-a7.out && grep -q "^rc=139" linux-a7.out &&
+      ok "a7 Linux: hwcaps (no Armv8 ones), CPU part, floating point, md5sum, a signal" || { bad "a7 Linux"; tail -20 linux-a7.out | sed 's/^/      /'; }
+    "$MVPLAT" -kernel "$ZI" -initrd bb7.cpio -append "console=ttyAMA0 rdinit=/init quiet" -harts 4 -mt -q -max-cycles 60000000000 \
+      -input "nproc; busybox sh -c 'for i in 1 2 3 4; do (busybox seq 1 20000 | busybox md5sum) & done; wait'; poweroff -f
+" 2>&1 | tr -d '\r' > linux-a7mt.out; rc=${PIPESTATUS[0]}
+    [ $rc = 0 ] && grep -q "^4$" linux-a7mt.out && [ "$(grep -c "^e071f707df7bbeee2a6a1eb48011ddd0  -" linux-a7mt.out)" = 4 ] &&
+      ok "a7 Linux on 4 processors on host threads (-mt)" || { bad "a7 Linux -mt (exit $rc)"; tail -20 linux-a7mt.out | sed 's/^/      /'; }
+    QEMU_A32=${QEMU_A32:-$(command -v qemu-arm || true)}
+    if [ -n "$QEMU_A32" ] && command -v clang > /dev/null 2>&1 && command -v ld.lld > /dev/null 2>&1; then
+      for m in arm thumb; do
+        if bash "$T/a32/difftest32.sh" "$MVPLAT" "$QEMU_A32" "$ZI" "$BB32" difftest7 3 400 24 $m a7 > difftest7-$m.out 2>&1; then
+          ok "a7: 400 random Armv7-A $m blocks match qemu-arm -cpu cortex-a7"
+        else bad "a7: random $m blocks differ from qemu-arm"; tail -30 difftest7-$m.out | sed 's/^/      /'; fi
+      done
+    fi
+  else
+    echo "skip  a7 Linux: no $ZI (tests/vplat/get-linux-arm64.sh fetches it)"
+  fi
 else
   echo "skip  Linux arm64: set MVPLAT_ARM64_KERNEL and MVPLAT_ARM64_BUSYBOX (tests/vplat/get-linux-arm64.sh fetches them)"
 fi

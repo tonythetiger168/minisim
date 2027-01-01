@@ -1,0 +1,2 @@
+count: ../rtl/dut.sv tb_count.sv -top tb_count
+load: ../rtl/dut.sv tb_load.sv -top tb_load

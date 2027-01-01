@@ -322,6 +322,34 @@ if(NOT one STREQUAL out)
   message(FATAL_ERROR "-threads 1 and -threads 8 differ:\n${one}\n---\n${out}")
 endif()
 
+# A loop through two whole words, entered from both ends: each signal of the
+# loop has every source of the loop, at any thread count.
+run(cdc_loop.sv "-top;cdc_loop;-only;cdc;-threads;1")
+set(one "${out}")
+run(cdc_loop.sv "-top;cdc_loop;-only;cdc;-threads;4")
+if(NOT one STREQUAL out)
+  message(FATAL_ERROR "cdc_loop.sv: -threads 1 and -threads 4 differ:\n${one}\n---\n${out}")
+endif()
+foreach(want "cdc_loop.sv:18:31: warning: [CDC001] 'cdc_loop.qa'" "cdc_loop.sv:18:31: warning: [CDC001] 'cdc_loop.qb'"
+             "4 findings (CDC001 4)")
+  string(FIND "${out}" "${want}" pos)
+  if(pos EQUAL -1)
+    message(FATAL_ERROR "cdc_loop.sv missing: ${want}\n${out}")
+  endif()
+endforeach()
+
+# A clock gate behind a clock mux is the mux's clock, not a domain named
+# after its enable.
+run(cdc_gate_mux.sv "-top;cdc_gate_mux;-only;cdc")
+foreach(want
+    "[CDC001] 'cdc_gate_mux.q_a' (clocked by cdc_gate_mux.clk_a) is read by logic clocked by cdc_gate_mux.clk_m"
+    "2 findings (CDC001 1, CDC008 1)")
+  string(FIND "${out}" "${want}" pos)
+  if(pos EQUAL -1)
+    message(FATAL_ERROR "cdc_gate_mux.sv missing: ${want}\n${out}")
+  endif()
+endforeach()
+
 # Nothing to report with every default rule on, and -Werror still exits 0.
 # (STY001: the file holds its submodule too.)
 run(clean.sv "-top;clean;-Werror;-disable;STY001")

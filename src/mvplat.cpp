@@ -121,6 +121,12 @@ void usage() {
         "                     of the Xianji-E2 cores (6-stage in-order dual issue, L1 I/D,\n"
         "                     shared L2 with a directory; docs/VPLAT.md lists the KEYs);\n"
         "                     the harts are interpreted, one at a time\n"
+        "  -cpumodel a53|a35[,KEY=VALUE...]  AArch64: time every instruction with a model\n"
+        "                     of an in-order Armv8.0-A core of that class (the same engine\n"
+        "                     and KEYs; numbers from public data, docs/VPLAT.md); implies\n"
+        "                     -cpu of the same name\n"
+        "  -cpu a53|a35       AArch64: the instruction-level model of that core (Armv8.0-A\n"
+        "                     features and ID registers; later instructions UNDEFINED)\n"
         "  -cpumodel-from N   ... only once the harts have run N instructions in all\n"
         "                     (boot fast, then time the workload)\n"
         "  -cpumodel-stats FILE  the model's per-core counts at the end ('-': standard error)\n"
@@ -185,6 +191,7 @@ struct Options {
     bool map = false, quiet = false, nojit = false, mte = false, serial = false, parallel = false, threadsGiven = false, mt = false;
     bool haveInput = false, stdinInput = false;
     std::string cpuModel, cpuModelStats;  // -cpumodel, -cpumodel-stats
+    std::string cpu;                      // -cpu (AArch64)
     long long cpuModelFrom = 0;
     std::vector<std::pair<double, std::string>> inputAt;
     std::vector<std::pair<double, std::string>> keysAt;  // x86-64: typed on the PS/2 keyboard
@@ -360,7 +367,8 @@ void build(Machine& m, const json::Value& pl, const fs::path& dir, const Options
     if (!o.cpuModel.empty()) {
         // "xj-e2" and settings after commas.
         std::string spec = o.cpuModel, name = spec.substr(0, spec.find(','));
-        if (name != "xj-e2") throw std::runtime_error("-cpumodel: no model '" + name + "' (there is xj-e2)");
+        if (name == "a53" || name == "a35") throw std::runtime_error("-cpumodel " + name + " is an AArch64 model; this platform is RISC-V (xj-e2)");
+        if (name != "xj-e2") throw std::runtime_error("-cpumodel: no model '" + name + "' (there is xj-e2; a53 and a35 for AArch64)");
         if (m.mt) throw std::runtime_error("-cpumodel and -mt do not go together: the model times the harts one at a time");
         m.cpuModel = std::make_unique<XjE2>();
         for (size_t c = spec.find(','); c != std::string::npos;) {
@@ -806,7 +814,8 @@ int main(int argc, char** argv) {
         else if (s == "-serial") o.serial = true;
         else if (s == "-parallel") o.parallel = true;
         else if (s == "-mt") o.mt = true;
-        else if (s == "-cpumodel") o.cpuModel = next("a model (xj-e2)");
+        else if (s == "-cpumodel") o.cpuModel = next("a model (xj-e2, a53, a35)");
+        else if (s == "-cpu") o.cpu = next("a processor (a53, a35)");
         else if (s == "-cpumodel-from") o.cpuModelFrom = integer("a number of instructions");
         else if (s == "-cpumodel-stats") o.cpuModelStats = next("a file");
         else if (!s.empty() && s[0] == '-') {
@@ -847,13 +856,13 @@ int main(int argc, char** argv) {
                 dir = fs::absolute(o.platform).parent_path();
                 try {
                     json::Value pl = json::parse(text);
-                    a64 = pl.get("arch") && pl.get("arch")->str() == "aarch64";
+                    a64 = pl.get("arch") && (pl.get("arch")->str() == "aarch64" || pl.get("arch")->str() == "arm");
                     x86 = pl.get("arch") && pl.get("arch")->str() == "x86_64";
                 } catch (...) {}
             }
         } else {
             const std::string prog = !o.elf.empty() ? o.elf : o.kernel;
-            a64 = !prog.empty() && a64File(prog);
+            a64 = !prog.empty() && (a64File(prog) || arm32File(prog));
             x86 = !prog.empty() && !a64 && x86File(prog);
             if (!o.bios.empty() && x86Firmware(o.bios)) { x86 = true; a64 = false; }
             text = x86 ? kBuiltinX86 : kBuiltinA64;

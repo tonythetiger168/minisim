@@ -129,6 +129,23 @@ set(CASES
   "-2state-only examples/repwide.sv"
   "examples/fncopy.sv"
   "-2state-only examples/fncopy.sv"
+  "examples/unroll_calls.sv"
+  "-2state-only examples/unroll_calls.sv"
+  "examples/unroll_bounds.sv"
+  "-2state-only examples/unroll_bounds.sv"
+  "examples/pass_glitch.sv"
+  "-2state-only examples/pass_glitch.sv"
+  "examples/pass_edges.sv"
+  "-2state-only examples/pass_edges.sv"
+  "examples/dyn_field_pick.sv"
+  "-2state-only examples/dyn_field_pick.sv"
+  "-no-cycle examples/dyn_field_pick.sv"
+  "examples/dynslice_in2.sv"
+  "-2state-only examples/dynslice_in2.sv"
+  "-no-cycle -2state-only examples/dynslice_in2.sv"
+  "tests/spec/11.5.1-dynslice-oracle.sv"
+  "examples/split_wire_wait.sv"
+  "-no-cycle examples/split_wire_wait.sv"
   "examples/seqassert.sv"
   "-x-assign 0 -x-initial 0 examples/seqassert.sv"
   "-2state-only -x-assign 0 -x-initial 0 examples/seqassert.sv"
@@ -188,6 +205,15 @@ set(CASES
   "-xprop examples/seqtmp_bidx2.sv"
   "examples/seqtmp_bidx_x.sv"
   "-no-cycle examples/seqtmp_bidx_x.sv"
+  "examples/loopcall_pick.sv"
+  "-no-cycle examples/loopcall_pick.sv"
+  "-2state-only examples/loopcall_pick.sv"
+  "examples/dynfield_sel.sv"
+  "-no-cycle examples/dynfield_sel.sv"
+  "-2state-only examples/dynfield_sel.sv"
+  "-no-cycle -2state-only examples/dynfield_sel.sv"
+  "examples/dynfield_x.sv"
+  "-no-cycle examples/dynfield_x.sv"
   "examples/widesame.sv"
   "-no-cycle examples/widesame.sv"
   "examples/selfcount.sv"
@@ -284,6 +310,17 @@ foreach(c IN LISTS CASES)
   endif()
   if(NOT want STREQUAL got)
     message(FATAL_ERROR "${c}: -compile output differs\n--- interpreter\n${want}--- compiled\n${got}")
+  endif()
+  # Run-time field reads in place (codegen.hpp, Op::Slice of a DynSlice
+  # chain): the same with that path off, which copies the whole value.
+  if(c MATCHES "dynfield" AND NOT c MATCHES "-no-cycle")
+    set(ENV{MSIM_NOWIDEBITS} 1)
+    execute_process(COMMAND ${MSIM} -compile -O1 -o ${OUT}/c${n}nw ${files}
+                    OUTPUT_VARIABLE gotnw RESULT_VARIABLE rnw ERROR_VARIABLE errnw)
+    unset(ENV{MSIM_NOWIDEBITS})
+    if(NOT rnw EQUAL 0 OR NOT want STREQUAL gotnw)
+      message(FATAL_ERROR "${c}: MSIM_NOWIDEBITS=1 differs (exit ${rnw})\n--- interpreter\n${want}--- compiled\n${gotnw}\n${errnw}")
+    endif()
   endif()
   # Monitors per instance with their own strings and constants: one
   # coroutine for three of them (the fourth's constant is too far off).

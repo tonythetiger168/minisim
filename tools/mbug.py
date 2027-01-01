@@ -23,11 +23,12 @@ placeholders (the same grouping as report.html); for mlint and mdft the rule
 the rule plus the finding (``-group finding``). The signature is stored on
 the issue as ``mbug-<hash>``: a label on GitHub and Jira, a line in the
 description on Redmine (or a custom field, see ``signature_field``). The
-next run looks it up:
+next run looks all of them up in one request (one each for one or two
+signatures, or a Redmine custom field):
 
 * no open issue: a new one is created, with the failing tests and seeds,
   the reason, a reproduction command, the log tail, the CI build link, and
-  (Jira, Redmine) the first failing run's sim.log and cmd.sh attached. If an
+  (Jira, Redmine) the shortest failing run's sim.log and cmd.sh attached. If an
   earlier issue with the signature was closed, the new one links to it.
 * an open issue: a comment for this occurrence instead of a duplicate.
   ``-no-comment`` turns that off.
@@ -255,7 +256,8 @@ def regress_groups(path):
         by.setdefault(sig, []).append(r)
     groups = []
     for sig, runs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        first = runs[0]
+        # The shortest failing run is the quickest one to reproduce and debug.
+        first = min(runs, key=lambda r: r.get("seconds") or float("inf"))
         tests = sorted({r["test"] for r in runs})
         g = Group("mregress", sig, f"[mregress] {sig}")
         g.labels = ["mregress", sim] + (["xpass"] if first["status"] == "xpass" else [])
@@ -370,6 +372,9 @@ class Tracker:
         return {m: self.find(m) for m in markers}
 
 
+BATCH_MIN = 3    # from this many markers on, one listing replaces one lookup per marker
+
+
 class GitHubTracker(Tracker):
     name, markup = "github", "md"
 
@@ -407,9 +412,25 @@ class GitHubTracker(Tracker):
             url = m.group(1) if m else None
         return out
 
+    @staticmethod
+    def hit(i):
+        return {"key": str(i["number"]), "url": i["html_url"], "done": i["state"] == "closed",
+                "resolved": i.get("closed_at") or ""}
+
     def find(self, marker):
-        return [{"key": str(i["number"]), "url": i["html_url"], "done": i["state"] == "closed",
-                 "resolved": i.get("closed_at") or ""} for i in self.issues([marker])]
+        return [self.hit(i) for i in self.issues([marker])]
+
+    def find_many(self, markers):
+        # Every issue mbug files carries the "mbug" label, so one listing
+        # (100 issues a page) answers all markers, instead of one request each.
+        if len(markers) < BATCH_MIN:
+            return super().find_many(markers)
+        out = {m: [] for m in markers}
+        for i in self.issues(["mbug"]):
+            for l in i.get("labels", []):
+                if l.get("name") in out:
+                    out[l["name"]].append(self.hit(i))
+        return out
 
     def ensure_label(self, name, color="ededed"):
         if name in self.made_labels:
@@ -576,8 +597,31 @@ class RedmineTracker(Tracker):
         issues = self.req("GET", "/issues.json?" + urllib.parse.urlencode(q)).get("issues", [])
         if not self.cfg.get("signature_field"):     # "~" is a substring match; keep exact lines only
             issues = [i for i in issues if re.search(rf"\bmbug-marker: {re.escape(marker)}\b", i.get("description", ""))]
-        return [{"key": str(i["id"]), "url": f"{self.url}/issues/{i['id']}",
-                 "done": bool(i.get("closed_on")), "resolved": i.get("closed_on") or ""} for i in issues]
+        return [self.hit(i) for i in issues]
+
+    def hit(self, i):
+        return {"key": str(i["id"]), "url": f"{self.url}/issues/{i['id']}",
+                "done": bool(i.get("closed_on")), "resolved": i.get("closed_on") or ""}
+
+    def find_many(self, markers):
+        # One paged search for every issue with a marker line, matched here.
+        # A custom signature field is looked up by exact value, one at a time.
+        if len(markers) < BATCH_MIN or self.cfg.get("signature_field"):
+            return super().find_many(markers)
+        out, offset = {m: [] for m in markers}, 0
+        while True:
+            q = [("project_id", self.cfg["project"]), ("sort", "id:desc"), ("limit", "100"), ("offset", str(offset)),
+                 ("f[]", "status_id"), ("op[status_id]", "*"),
+                 ("f[]", "description"), ("op[description]", "~"), ("v[description][]", "mbug-marker:")]
+            page = self.req("GET", "/issues.json?" + urllib.parse.urlencode(q))
+            issues = page.get("issues", [])
+            for i in issues:
+                for m in re.findall(r"\bmbug-marker: (\S+)", i.get("description", "")):
+                    if m in out:
+                        out[m].append(self.hit(i))
+            offset += len(issues)
+            if len(issues) < 100 or offset >= page.get("total_count", offset + 1):
+                return out
 
     def marker_text(self, g, text, labels):
         extra = f"\n\nLabels: {', '.join(labels)}" if labels else ""
@@ -659,11 +703,15 @@ def preview(name, cfg, g, text):
 
 def file_groups(groups, cfg, tr, ci, dry_run, comment, out):
     done, created, failed = [], 0, 0
+    try:        # all signatures in one lookup where the tracker can
+        found = tr.find_many([g.label for g in groups])
+    except TrackerError:
+        found = {}      # fall back to one lookup each, which reports the error per issue
     for g in groups:
         rec = {"signature": g.sig, "marker": g.label, "summary": g.summary}
         foot = [("kv", "Build", ci_inline(ci)), ("p", [Em(f"Filed by mbug {VERSION}; signature {g.label}.")])]
         try:
-            hits = tr.find(g.label)
+            hits = found[g.label] if g.label in found else tr.find(g.label)
             open_ = [i for i in hits if not i["done"]]
             if open_:
                 rec.update(key=open_[0]["key"], url=open_[0]["url"], action="comment" if comment else "seen")

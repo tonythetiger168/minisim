@@ -58,7 +58,7 @@ inline Elf readElf(const std::string& path) {
     auto u64 = [&](uint64_t o) { return (uint64_t)u32(o) | (uint64_t)u32(o + 4) << 32; };
     auto addr = [&](uint64_t o) { return w ? u64(o) : (uint64_t)u32(o); };  // an Elf_Addr / Elf_Off
     const unsigned machine = u16(18);
-    if (machine != 243 && machine != 183 && machine != 62) throw std::runtime_error(path + ": not a RISC-V, AArch64 or x86-64 ELF file");
+    if (machine != 243 && machine != 183 && machine != 62 && machine != 40) throw std::runtime_error(path + ": not a RISC-V, Arm, AArch64 or x86-64 ELF file");
     Elf e;
     e.machine = machine;
     e.is64 = w;

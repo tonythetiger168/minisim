@@ -31,7 +31,7 @@ target_include_directories(minisim PRIVATE src)
 # net initial value (test_net), the demo VCD's time-0 $dumpvars sample (test_vcd),
 # and the Tcl interpreter of the tool line (test_tcl).
 enable_testing()
-foreach(t test_expr test_z test_sched test_net test_sys test_cpu test_upf test_tcl)
+foreach(t test_expr test_z test_sched test_net test_sys test_cpu test_upf test_tcl test_fpu)
   add_executable(${t} tests/${t}.cpp)
   target_include_directories(${t} PRIVATE src)
   target_compile_options(${t} PRIVATE -UNDEBUG)   # asserts stay on in Release too
@@ -116,7 +116,7 @@ if(MINISIM_WITH_SLANG)
   #   as slang's master does.
   FetchContent_Declare(slang
     GIT_REPOSITORY https://github.com/MikePopoloski/slang.git
-    GIT_TAG v12.1
+    GIT_TAG v12.3
     GIT_SHALLOW TRUE
     PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/slang-patches.cmake)
   FetchContent_MakeAvailable(slang)
@@ -249,12 +249,13 @@ if(MINISIM_WITH_SLANG)
            COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
                    -P ${CMAKE_SOURCE_DIR}/tests/msim_vcdtasks.cmake)
   # Compiled mode: generated C++ prints the same as the interpreter. Each
-  # case is a C++ build of about 20 s, so the cases are split over eight
-  # tests that ctest -j runs side by side (one test took 20 minutes).
-  foreach(k RANGE 7)
+  # case is a C++ build of about 20 s, so the cases are split over ten
+  # tests that ctest -j runs side by side (with eight, a hosted runner
+  # took up to 25 minutes for one).
+  foreach(k RANGE 9)
     add_test(NAME msim_compile_${k}
              COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
-                     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_compile -DSHARD=${k} -DSHARDS=8
+                     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_compile -DSHARD=${k} -DSHARDS=10
                      -P ${CMAKE_SOURCE_DIR}/tests/msim_compile.cmake)
     set_tests_properties(msim_compile_${k} PROPERTIES LABELS "compile" TIMEOUT 1500)
   endforeach()
@@ -286,6 +287,16 @@ if(MINISIM_WITH_SLANG)
            COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
                    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_restore
                    -P ${CMAKE_SOURCE_DIR}/tests/msim_restore.cmake)
+  # Fork snapshots: the shared start once, then one forked run per test.
+  add_test(NAME msim_fork_runs
+           COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
+                   -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_fork_runs
+                   -P ${CMAKE_SOURCE_DIR}/tests/msim_fork_runs.cmake)
+  # Failure snapshots: a failed run replays its newest snapshot with waves.
+  add_test(NAME msim_fail_snapshot
+           COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
+                   -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_fail_snapshot
+                   -P ${CMAKE_SOURCE_DIR}/tests/msim_fail_snapshot.cmake)
   # The xrun / irun command line (msim run as xrun, or msim -xrun): vendor layer.
   if(MINISIM_VENDOR_COMPAT)
     add_test(NAME msim_xrun
@@ -418,6 +429,10 @@ if(MINISIM_WITH_SLANG)
              COMMAND ${CMAKE_COMMAND} -DPY=${Python3_EXECUTABLE} -DMSIM=$<TARGET_FILE:msim>
                      -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_cov_inst
                      -P ${CMAKE_SOURCE_DIR}/tests/msim_cov_inst.cmake)
+    add_test(NAME mcov_counts
+             COMMAND ${CMAKE_COMMAND} -DPY=${Python3_EXECUTABLE} -DMSIM=$<TARGET_FILE:msim>
+                     -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/mcov_counts
+                     -P ${CMAKE_SOURCE_DIR}/tests/mcov_counts.cmake)
     add_test(NAME msim_cond_modes
              COMMAND ${CMAKE_COMMAND} -DPY=${Python3_EXECUTABLE} -DMSIM=$<TARGET_FILE:msim>
                      -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_cond_modes
@@ -642,6 +657,7 @@ endif()
 #   include/svdpi.h          the DPI-C header for C code called from SystemVerilog
 #   include/vpi_user.h       the VPI header (clauses 36-38)
 #   include/msim_upf.h       power states for C/C++ (SystemC) models under -upf
+#   include/msim_snapshot.h  failure snapshots for C/C++ models (msim_snapshot_now, msim_fail)
 #   share/doc/minisim/       README, CHANGELOG, LICENSE, COVERAGE
 include(GNUInstallDirs)
 install(TARGETS minisim RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -712,7 +728,7 @@ if(MINISIM_WITH_SLANG AND MINISIM_WITH_FST)
                 ${FST_SRC}/lz4.c ${FST_SRC}/lz4.h ${FST_SRC}/fst_win_unistd.h ${libfst_SOURCE_DIR}/LICENSE
           DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/include/fst)
 endif()
-install(FILES include/svdpi.h include/vpi_user.h include/vpi_compatibility.h include/sv_vpi_user.h include/veriuser.h include/msim_upf.h
+install(FILES include/svdpi.h include/vpi_user.h include/vpi_compatibility.h include/sv_vpi_user.h include/veriuser.h include/msim_upf.h include/msim_snapshot.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 # UVM's C code for minisim: msim -uvm looks for it next to itself.
 install(FILES uvm/uvm_dpi_minisim.cc DESTINATION ${CMAKE_INSTALL_DATADIR}/minisim/uvm)
