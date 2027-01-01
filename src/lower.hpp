@@ -6545,8 +6545,32 @@ struct Lowerer {
         // as unsigned it could never name a bit of such a range.
         bool asInt = idx->type->isSigned() ||
                      (std::min(left, right) < 0 && idx->type->isIntegral() && idx->type->getBitWidth() == 32);
-        E ix = resize(expr(*idx), 64, asInt, true);
         auto K = [](int64_t v) { return konst(make((uint64_t)v, 0, 64, 0, true)); };
+        E ix;
+        const int iw = idx->type->isIntegral() ? (int)idx->type->getBitWidth() : 0;
+        if (iw > 64) {
+            // An index wider than 64 bits whose value does not fit int64_t is
+            // outside any vector: it becomes the index one past the end, so
+            // the select reads x (11.5.1), not the bits its low 64 bits name.
+            E raw = expr(*idx);
+            const bool sg = idx->type->isSigned();
+            E top = slice(raw, iw - 1, 63);
+            const int tw = iw - 63;
+            E fits = bin(Op::CaseEq, top, konst(make(0, 0, tw)));
+            if (sg) {
+                Val ones = make(~0ULL, 0, tw);
+                if (tw > 64) { ones = allx(tw); for (int b = 0; b < tw; b++) setBit(ones, b, 1); }
+                fits = bin(Op::LogOr, fits, bin(Op::CaseEq, top, konst(ones)));
+            }
+            int64_t past = 0;
+            switch (kind) {
+                case PSel::Index: past = desc ? right + n : right - n; break;
+                case PSel::Up:    past = desc ? right + n : right - count + 1 - n; break;
+                case PSel::Down:  past = desc ? n + count - 1 + right : right - n; break;
+                default: break;
+            }
+            ix = node(Op::Mux, {fits, resize(raw, 64, sg, true), K(past)});
+        } else ix = resize(expr(*idx), 64, asInt, true);
         E pos;
         switch (kind) {
             case PSel::Index: pos = desc ? bin(Op::Sub, ix, K(right)) : bin(Op::Sub, K(right), ix); break;

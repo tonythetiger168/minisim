@@ -1417,26 +1417,45 @@ inline Val v_slice(Val a, int hi, int lo) {
     copyBits(r, 0, a, lo, n);
     return finish(r);
 }
-// w bits of a starting at bit lo; a bit outside a reads x (11.5.1).
+// The first bit of a[s +: w] (s - w + 1 for a[s -: w]), plus off. An
+// extreme index puts the part outside int64_t: then INT64_MAX, a start
+// outside any vector.
+inline int64_t dynPartStart(int64_t s, int w, bool down, int off = 0) {
+    const __int128 l = (__int128)s - (down ? w - 1 : 0) + off;
+    return l < INT64_MIN || l > INT64_MAX ? INT64_MAX : (int64_t)l;
+}
+// w bits of a starting at bit lo; a bit outside a reads x (11.5.1). lo may
+// be anywhere in int64_t (a saturated wide index): the range is worked out
+// in 128 bits, so lo + w never overflows.
 inline Val v_dynslice(Val a, int64_t lo, int w) {
+    if (w <= 0) return allx(1);
+    const __int128 L = lo, E = L + w;   // bits [L, E) of a
+    if (L >= a.w || E <= 0) return allx(w);
     if (w <= 64 && a.w <= 64 && a.hi.empty()) {
         uint64_t v = 0, x = 0, z = 0;
         for (int b = 0; b < w; b++) {
-            int64_t s = lo + b;
+            const __int128 s = L + b;
             if (s < 0 || s >= a.w) { x |= 1ULL << b; continue; }
-            v |= ((a.v >> s) & 1) << b;
-            x |= ((a.x >> s) & 1) << b;
-            z |= ((a.z >> s) & 1) << b;
+            v |= ((a.v >> (int)s) & 1) << b;
+            x |= ((a.x >> (int)s) & 1) << b;
+            z |= ((a.z >> (int)s) & 1) << b;
         }
         return make(v, x, w, z);
     }
-    if (w <= 0) return allx(1);
-    Val r = allx(w);
-    for (int b = 0; b < w; b++) {
-        int64_t s = lo + b;
-        if (s < 0 || s >= a.w) continue;
-        setBit(r, b, bitAt(a, (int)s));
+    if (w <= 64 && L >= 0 && E <= a.w) {   // a narrow part inside a wide value
+        int q = (int)(lo >> 6), sh = (int)(lo & 63);
+        uint64_t m = w == 64 ? ~0ULL : (1ULL << w) - 1;
+        auto get = [&](uint64_t (*f)(const Val&, int)) {
+            uint64_t r = f(a, q) >> sh;
+            if (sh && sh + w > 64) r |= f(a, q + 1) << (64 - sh);
+            return r & m;
+        };
+        return make(get(limbV), get(limbX), w, get(limbZ));
     }
+    Val r = allx(w);
+    // The in-range bits, copied a word at a time over the x fill.
+    const int s0 = L < 0 ? 0 : (int)L, s1 = E < a.w ? (int)E : a.w;
+    if (s0 < s1) copyBits(r, (int)(s0 - L), a, s0, s1 - s0);
     return finish(r);
 }
 inline Val v_concat(const std::vector<Val>& parts) {
@@ -3529,7 +3548,7 @@ inline Val eval(const E& e, const Reader& rd) {
             Val a = k(0), i = k(1);
             if (shiftUnknown(i)) return allx(e->hi);
             int64_t s = v_to_i64(i);
-            return v_dynslice(a, e->lo ? s - e->hi + 1 : s, e->hi);
+            return v_dynslice(a, dynPartStart(s, e->hi, e->lo), e->hi);
         }
         case Op::ArrRead: {
             // An index with x/z bits, or one outside the bounds, reads the

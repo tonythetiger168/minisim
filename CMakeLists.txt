@@ -249,12 +249,13 @@ if(MINISIM_WITH_SLANG)
            COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
                    -P ${CMAKE_SOURCE_DIR}/tests/msim_vcdtasks.cmake)
   # Compiled mode: generated C++ prints the same as the interpreter. Each
-  # case is a C++ build of about 20 s, so the cases are split over eight
-  # tests that ctest -j runs side by side (one test took 20 minutes).
-  foreach(k RANGE 7)
+  # case is a C++ build of about 20 s, so the cases are split over ten
+  # tests that ctest -j runs side by side (with eight, a hosted runner
+  # took up to 25 minutes for one).
+  foreach(k RANGE 9)
     add_test(NAME msim_compile_${k}
              COMMAND ${CMAKE_COMMAND} -DMSIM=$<TARGET_FILE:msim> -DSRC=${CMAKE_SOURCE_DIR}
-                     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_compile -DSHARD=${k} -DSHARDS=8
+                     -DOUT=${CMAKE_CURRENT_BINARY_DIR}/msim_compile -DSHARD=${k} -DSHARDS=10
                      -P ${CMAKE_SOURCE_DIR}/tests/msim_compile.cmake)
     set_tests_properties(msim_compile_${k} PROPERTIES LABELS "compile" TIMEOUT 1500)
   endforeach()
