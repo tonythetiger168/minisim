@@ -5881,6 +5881,8 @@ static std::string actStatDef(bool hasCN) {
     struct Piece { int id, hi, lo; };
     std::vector<char> wide_;
     std::map<int, std::vector<Piece>> pieces_;   // per split signal, from bit 0 up
+    std::map<int, int> selfTmp_;                 // splitWide: a piece -> its temporary for comb writes that read the signal itself
+    const bool noSelfPieces_ = std::getenv("MSIM_NOSELFPIECES") != nullptr;   // MSIM_NOSELFPIECES=1: such signals stay whole (as before)
     std::vector<int> pieceOf_;                   // per piece id - sigs.size(): its signal
     std::deque<Prog> ownProgs_;
     size_t realSigs_ = 0;
@@ -6015,10 +6017,13 @@ private:
                     bool self = false;
                     each(in.e, [&](const Expr& x, bool sl) { self |= (sl ? x.kids[0]->sig : x.sig) == in.sig; });
                     int w = sigW_[in.sig];
-                    if (in.bidx || in.arr || !in.aidx.empty() || in.tmp || in.dyn >= 0 || in.nbaLater || in.de || !in.dly.empty() ||
-                        in.gate >= 0 || in.udp || (comb ? in.k != IK::Assign : in.k != IK::Nba) || (comb && self) || !isPure(in.e) ||
+                    if (in.bidx || in.arr || !in.aidx.empty() || in.dyn >= 0 || in.nbaLater || in.de || !in.dly.empty() ||
+                        in.gate >= 0 || in.udp || (comb ? in.k != IK::Assign : in.k != IK::Nba) ||
                         (in.hi >= 0 && (in.lo < 0 || in.hi >= w || in.lo > in.hi)))
                         drop(in.sig);
+                    else if (in.tmp) drop(in.sig);
+                    else if (comb && self && noSelfPieces_) drop(in.sig);
+                    else if (!isPure(in.e)) drop(in.sig);
                     else if (in.hi >= 0) { cuts[in.sig].insert(in.lo); cuts[in.sig].insert(in.hi + 1); }
                 }
                 exprs(in, [&](const Expr& x, bool sl) {
@@ -6120,13 +6125,41 @@ private:
                 if ((in.k == IK::Assign || in.k == IK::Nba) && split(in.sig)) {
                     int L = in.hi >= 0 ? in.lo : 0, H = in.hi >= 0 ? in.hi : sigW_[in.sig] - 1;
                     E val = in.e;
+                    // A comb write that reads the signal itself (v = v << 1)
+                    // and covers more than one piece: every new piece into a
+                    // temporary first, then the pieces, so that no piece
+                    // reads one already written. (An NBA reads the old
+                    // value anyway.)
+                    int touched = 0;
+                    std::set<int> mineP;
+                    for (auto& pc2 : pieces_[in.sig]) if (!(pc2.hi < L || pc2.lo > H)) { touched++; mineP.insert(pc2.id); }
+                    bool selfRd = false;
+                    if (touched > 1 && in.k == IK::Assign) each(val, [&](const Expr& x, bool sl) { selfRd |= mineP.count(sl ? x.kids[0]->sig : x.sig) > 0; });
+                    std::vector<Instr> cp;
                     for (auto& pc2 : pieces_[in.sig]) {
                         if (pc2.hi < L || pc2.lo > H) continue;
                         Instr w = in;
                         w.sig = pc2.id; w.hi = -1; w.lo = 0; w.drv = -1; w.s0 = w.s1 = STR_STRONG;
                         w.e = pc2.lo == L && pc2.hi == H ? val : sliceOf(val, pc2.hi - L, pc2.lo - L);
+                        if (selfRd) {
+                            auto it = selfTmp_.find(pc2.id);
+                            if (it == selfTmp_.end()) {
+                                const int t = (int)sigW_.size();
+                                sigW_.push_back(sigW_[pc2.id]);
+                                sigNet_.push_back(0);
+                                scratch_.push_back(1);
+                                priv_.push_back(1);
+                                pieceOf_.push_back(in.sig);
+                                it = selfTmp_.emplace(pc2.id, t).first;
+                            }
+                            Instr c = w;
+                            c.e = ref(it->second);
+                            w.sig = it->second;
+                            cp.push_back(std::move(c));
+                        }
                         q.code.push_back(std::move(w));
                     }
+                    for (auto& c : cp) q.code.push_back(std::move(c));
                     continue;
                 }
                 q.code.push_back(std::move(in));
