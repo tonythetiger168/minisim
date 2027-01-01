@@ -1402,6 +1402,72 @@ struct Sim {
         }
         set(s, hi >= 0 ? v_insert(get(s), nv, hi, lo) : nv);
     }
+    // Bits [hi:lo] of a signal wider than 64 bits, from a comb pass (any
+    // number of bits): compared where they are, and written there when
+    // setBitsV may write in place, without copying the whole value twice
+    // (a 72-bit field of a 17k-bit bus copied the bus at every write).
+    // Anything else: fw of the whole value, as before.
+    void fwPart(int s, const Val& nv, int hi, int lo) {
+        Sig& g = sigs[s];
+        const int n = hi - lo + 1;
+        if (__builtin_expect(lo >= 0 && n >= 1 && hi < g.w && !nv.real && !nv.str && !g.val.real && !g.val.str &&
+                             (int)g.val.hi.size() == limbCount(g.w) - 1, 1)) {
+            auto chunk = [&](int k, int m, uint64_t& V, uint64_t& X, uint64_t& Z) {   // bits [k+m-1:k] of nv
+                const int l = k >> 6, sh = k & 63;
+                V = limbV(nv, l) >> sh; X = limbX(nv, l) >> sh; Z = limbZ(nv, l) >> sh;
+                if (sh && sh + m > 64) { V |= limbV(nv, l + 1) << (64 - sh); X |= limbX(nv, l + 1) << (64 - sh); Z |= limbZ(nv, l + 1) << (64 - sh); }
+                const uint64_t mm = m == 64 ? ~0ULL : (1ULL << m) - 1;
+                V &= mm; X &= mm; Z &= mm;
+            };
+            auto cur = [&](int k, int m, uint64_t& V, uint64_t& X, uint64_t& Z) {   // bits [k+m-1:k] of the signal
+                const int l = k >> 6, sh = k & 63;
+                V = limbV(g.val, l) >> sh; X = limbX(g.val, l) >> sh; Z = limbZ(g.val, l) >> sh;
+                if (sh && sh + m > 64) { V |= limbV(g.val, l + 1) << (64 - sh); X |= limbX(g.val, l + 1) << (64 - sh); Z |= limbZ(g.val, l + 1) << (64 - sh); }
+                const uint64_t mm = m == 64 ? ~0ULL : (1ULL << m) - 1;
+                V &= mm; X &= mm; Z &= mm;
+            };
+            bool same = true;
+            for (int k = 0; k < n && same; k += 64) {
+                const int m = std::min(64, n - k);
+                uint64_t a, b, c, d, e, f;
+                chunk(k, m, a, b, c);
+                cur(lo + k, m, d, e, f);
+                same = a == d && b == e && c == f;
+            }
+            // fwSlow's no-change test for a wide signal, on these bits only.
+            if (same && !(g.fl & (SF_HELD | SF_PART | SF_PATHV)) && tlPart == nullptr) return;
+            if (!same && !g.fl && !g_cov && !observed && !edgeTrack && (!tlPart || !tlPart->wave) && waiters[s].empty() &&
+                pathIn.empty() && fmons.empty() && !mon.on && !noFwBit && g.drv.empty() && !noFwPart &&
+                ((size_t)s >= seqOf.size() || seqOf[s].empty())) {
+                // setBitsV's write, 64 bits at a time (its value bits under x are 0).
+                if (__builtin_expect(combDefer, 0) && !tlPart) deferNote(s);
+                for (int k = 0; k < n; k += 64) {
+                    const int m = std::min(64, n - k);
+                    uint64_t V, X, Z;
+                    chunk(k, m, V, X, Z);
+                    V &= ~X;
+                    const int b = lo + k, l0 = b >> 6, sh = b & 63;
+                    const uint64_t mm = m == 64 ? ~0ULL : (1ULL << m) - 1, m0 = mm << sh;
+                    setLimb(g.val, l0, (limbV(g.val, l0) & ~m0) | (V << sh), (limbX(g.val, l0) & ~m0) | (X << sh), (limbZ(g.val, l0) & ~m0) | (Z << sh));
+                    if (sh && sh + m > 64) {
+                        const uint64_t m1 = mm >> (64 - sh);
+                        setLimb(g.val, l0 + 1, (limbV(g.val, l0 + 1) & ~m1) | (V >> (64 - sh)), (limbX(g.val, l0 + 1) & ~m1) | (X >> (64 - sh)),
+                                (limbZ(g.val, l0 + 1) & ~m1) | (Z >> (64 - sh)));
+                    }
+                }
+                g.val.sgn = false;
+                if (tlPart) {
+                    for (int r : combOf[s]) { int k = combLocal[r]; if (k != tlPart->cur) tlPart->pend[k] = 1; }
+                    return;
+                }
+                if ((size_t)s < combOf.size() && !combDefer)
+                    for (int r : combOf[s]) if (r != curComb) markComb(r);
+                return;
+            }
+        }
+        fw(s, v_insert(get(s), nv, hi, lo));
+    }
+    const bool noFwPart = std::getenv("MSIM_NOFWPART") != nullptr;   // MSIM_NOFWPART=1: no in-place write in fwPart
     // The clocked processes waiting on s for this edge. A clock wakes many:
     // grow the queue once and fill it, rather than a push_back per process.
     void queueSeqs(int s, bool pos, bool neg) {
